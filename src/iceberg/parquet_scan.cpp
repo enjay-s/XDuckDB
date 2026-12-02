@@ -10,7 +10,7 @@ namespace {
 
 class Result {
 public:
-    Result(duckdb_connection connection, const std::string& sql, const std::string& path)
+    Result(duckdb_connection connection, const std::string& sql, const std::string& path, bool stream = false)
     {
         duckdb_prepared_statement prepared = nullptr;
         if (duckdb_prepare(connection, sql.c_str(), &prepared) != DuckDBSuccess) {
@@ -19,7 +19,8 @@ public:
         }
         const auto bound = duckdb_bind_varchar_length(prepared, 1, path.data(), path.size());
         const auto executed = bound == DuckDBSuccess
-            ? duckdb_execute_prepared(prepared, &value)
+            ? (stream ? duckdb_execute_prepared_streaming(prepared, &value)
+                      : duckdb_execute_prepared(prepared, &value))
             : DuckDBError;
         duckdb_destroy_prepare(&prepared);
         if (executed != DuckDBSuccess) {
@@ -74,8 +75,14 @@ std::string field_name(duckdb_connection connection, const std::string& path, st
 
 }
 
-std::vector<std::optional<std::int64_t>> scan_bigint(
-    duckdb_connection connection, const Split& split, std::int32_t field_id)
+struct BigintScan::State {
+    State(duckdb_connection connection, const std::string& sql, const std::string& path)
+        : result(connection, sql, path, true) {}
+
+    Result result;
+};
+
+BigintScan::BigintScan(duckdb_connection connection, const Split& split, std::int32_t field_id)
 {
     if (field_id <= 0 || split.path.empty() || split.path.find('\0') != std::string::npos ||
         split.path.find_first_of("*?[") != std::string::npos) {
@@ -97,26 +104,66 @@ std::vector<std::optional<std::int64_t>> scan_bigint(
     }
     const auto selected = select_row_groups(split, groups);
     if (selected.empty()) {
-        return {};
+        return;
     }
 
     std::string ids = std::to_string(selected.front());
     for (std::size_t i = 1; i < selected.size(); ++i) {
         ids += ", " + std::to_string(selected[i]);
     }
-    Result rows(connection,
+    state_ = std::make_unique<State>(connection,
         "SELECT " + column + " FROM read_parquet(?, hive_partitioning = false) "
         "WHERE file_row_group_number IN (" + ids + ")",
         split.path);
-    if (duckdb_column_type(&rows.value, 0) != DUCKDB_TYPE_BIGINT) {
+    if (duckdb_column_type(&state_->result.value, 0) != DUCKDB_TYPE_BIGINT) {
         throw std::invalid_argument("Expected a logical BIGINT Parquet field");
     }
-    std::vector<std::optional<std::int64_t>> output;
-    for (idx_t row = 0; row < duckdb_row_count(&rows.value); ++row) {
-        if (duckdb_value_is_null(&rows.value, 0, row)) {
-            output.emplace_back(std::nullopt);
-        } else {
-            output.emplace_back(duckdb_value_int64(&rows.value, 0, row));
+}
+
+BigintScan::~BigintScan() = default;
+
+std::optional<BigintRows> BigintScan::next()
+{
+    if (!state_) {
+        return std::nullopt;
+    }
+    auto chunk = duckdb_fetch_chunk(state_->result.value);
+    if (!chunk) {
+        if (duckdb_result_error(&state_->result.value)) {
+            throw std::runtime_error("DuckDB Parquet scan failed while fetching a chunk");
+        }
+        state_.reset();
+        return std::nullopt;
+    }
+    const auto size = duckdb_data_chunk_get_size(chunk);
+    const auto vector = duckdb_data_chunk_get_vector(chunk, 0);
+    const auto* values = static_cast<const std::int64_t*>(duckdb_vector_get_data(vector));
+    auto* validity = duckdb_vector_get_validity(vector);
+    BigintRows output;
+    try {
+        output.reserve(size);
+        for (idx_t row = 0; row < size; ++row) {
+            if (validity && !duckdb_validity_row_is_valid(validity, row)) {
+                output.emplace_back(std::nullopt);
+            } else {
+                output.emplace_back(values[row]);
+            }
+        }
+    } catch (...) {
+        duckdb_destroy_data_chunk(&chunk);
+        throw;
+    }
+    duckdb_destroy_data_chunk(&chunk);
+    return output;
+}
+
+BigintRows scan_bigint(duckdb_connection connection, const Split& split, std::int32_t field_id)
+{
+    BigintScan scan(connection, split, field_id);
+    BigintRows output;
+    while (auto chunk = scan.next()) {
+        for (const auto& value : *chunk) {
+            output.emplace_back(value);
         }
     }
     return output;

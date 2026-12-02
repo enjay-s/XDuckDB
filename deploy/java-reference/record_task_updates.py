@@ -1,0 +1,103 @@
+"""记录本机 Java 基线的 Task 请求。只转发到同机显式放行的 Worker 端口。"""
+
+import argparse
+import http.client
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+from pathlib import Path
+from threading import Lock
+from urllib.parse import urlsplit
+
+
+class Recorder(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
+    def do_CONNECT(self):
+        target = urlsplit("//" + self.path)
+        if (target.hostname != "127.0.0.1" or target.port not in self.server.worker_ports or
+                target.username or target.path or target.query or target.fragment):
+            self.send_error(400, "Expected a configured loopback Trino node")
+            return
+        self.worker_port = target.port
+        self.send_response_only(200, "Connection established")
+        self.end_headers()
+        self.close_connection = False
+
+    def forward(self):
+        target = urlsplit(self.path)
+        port = getattr(self, "worker_port", None)
+        if target.scheme == "http" and target.hostname == "127.0.0.1":
+            port = target.port
+        if port not in self.server.worker_ports or not target.path.startswith("/"):
+            self.send_error(400, "Expected a configured loopback Trino node")
+            return
+        path = target.path + ("?" + target.query if target.query else "")
+        length = int(self.headers.get("Content-Length", "0"))
+        if length < 0 or length > 8 * 1024 * 1024:
+            self.send_error(413)
+            return
+        body = self.rfile.read(length) if length else None
+        if self.command == "POST" and target.path.startswith("/v1/task/") and body:
+            try:
+                document = json.loads(body)
+            except (ValueError, TypeError):
+                document = None
+            if isinstance(document, dict) and "splitAssignments" in document:
+                self.record(document, target.path, port)
+
+        excluded = {"connection", "proxy-connection", "transfer-encoding"}
+        upstream = http.client.HTTPConnection("127.0.0.1", port, timeout=30)
+        try:
+            upstream.request(self.command, path, body, {
+                key: value for key, value in self.headers.items() if key.lower() not in excluded
+            })
+            response = upstream.getresponse()
+            payload = response.read()
+            self.send_response(response.status)
+            for key, value in response.getheaders():
+                if key.lower() not in excluded and key.lower() != "content-length":
+                    self.send_header(key, value)
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+        finally:
+            upstream.close()
+
+    def record(self, document, path, port):
+        # 捕获文件可能含查询输入，仅供自建 fixture 使用。凭据字段按合同清空。
+        session = document.pop("session", None)
+        if isinstance(session, dict):
+            document["session"] = {key: session[key] for key in ("queryId",) if key in session}
+        document["extraCredentials"] = {}
+        document["tableCredentials"] = {}
+        document.pop("exchangeEncryptionKey", None)
+        event = {"path": path, "worker_port": port, "request": document}
+        with self.server.output_lock:
+            with self.server.output.open("a") as output:
+                output.write(json.dumps(event, separators=(",", ":")) + "\n")
+
+    do_GET = forward
+    do_POST = forward
+    do_DELETE = forward
+
+    def log_message(self, *_):
+        pass
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--port", type=int, required=True)
+    parser.add_argument("--worker-port", dest="workers", type=int, action="append", required=True)
+    parser.add_argument("--output", type=Path, required=True)
+    args = parser.parse_args()
+    with args.output.open("x"):
+        pass
+    with ThreadingHTTPServer(("127.0.0.1", args.port), Recorder) as server:
+        server.worker_ports = set(args.workers)
+        server.output = args.output
+        server.output_lock = Lock()
+        server.serve_forever()
+
+
+if __name__ == "__main__":
+    main()

@@ -27,7 +27,14 @@ struct TaskUpdate {
     std::vector<SplitAssignment> assignments;
 };
 
+struct BigintScanPlan {
+    std::string source;
+    std::int32_t field_id;
+};
+
 // 当前接受追加表的 Parquet split。无法落实的输入与访问合同直接报错。
 TaskUpdate decode_iceberg_task_update(std::string_view json, std::string_view catalog_id);
+BigintScanPlan decode_bigint_scan_plan(std::string_view fragment, std::string_view catalog_id);
+void require_single_output_buffer(std::string_view json);
 
 }

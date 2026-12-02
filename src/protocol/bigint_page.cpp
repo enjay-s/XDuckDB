@@ -134,9 +134,18 @@ BigintColumn decode_bigint_page(std::string_view bytes)
 
 std::string encode_bigint_pages(const std::vector<BigintColumn>& pages, bool checksum)
 {
-    std::string payload;
+    std::vector<std::string> serialized;
+    serialized.reserve(pages.size());
     for (const auto& page : pages) {
-        const auto serialized = encode_bigint_page(page);
+        serialized.push_back(encode_bigint_page(page));
+    }
+    return frame_serialized_pages(serialized, checksum);
+}
+
+std::string frame_serialized_pages(const std::vector<std::string>& pages, bool checksum)
+{
+    std::string payload;
+    for (const auto& serialized : pages) {
         if (serialized.size() > max_response_bytes - 16 - payload.size()) {
             throw std::invalid_argument("Trino pages response exceeds the component byte limit");
         }

@@ -15,11 +15,23 @@ add_library(xduckdb_worker
     src/iceberg/parquet_scan.cpp
     src/protocol/bigint_page.cpp
     src/protocol/task_update.cpp
+    src/task/scan_task.cpp
     src/task/split_queue.cpp)
 target_include_directories(xduckdb_worker PUBLIC src PRIVATE
     third_party/duckdb/src/include
     third_party/duckdb/third_party/yyjson/include)
 target_link_libraries(xduckdb_worker PRIVATE duckdb duckdb_yyjson duckdb_zstd)
+
+find_package(Threads REQUIRED)
+add_library(xduckdb_local_http src/server/local_worker.cpp)
+target_include_directories(xduckdb_local_http PRIVATE
+    third_party/duckdb/src/include
+    third_party/duckdb/third_party/httplib)
+target_link_libraries(xduckdb_local_http PUBLIC xduckdb_worker PRIVATE duckdb Threads::Threads)
+
+add_executable(xduckdb-local-worker src/server/main.cpp)
+target_include_directories(xduckdb-local-worker PRIVATE third_party/duckdb/src/include)
+target_link_libraries(xduckdb-local-worker PRIVATE xduckdb_local_http duckdb)
 
 include(CTest)
 if(BUILD_TESTING)
@@ -27,4 +39,8 @@ if(BUILD_TESTING)
     target_include_directories(iceberg_split_test PRIVATE third_party/duckdb/src/include)
     target_link_libraries(iceberg_split_test PRIVATE xduckdb_worker duckdb)
     add_test(NAME iceberg_split COMMAND iceberg_split_test)
+    find_package(Python3 COMPONENTS Interpreter REQUIRED)
+    add_test(NAME local_worker_http COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/local_worker_http.py"
+        "$<TARGET_FILE:xduckdb-local-worker>" "$<TARGET_FILE:iceberg_split_test>")
 endif()

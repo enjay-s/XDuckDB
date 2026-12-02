@@ -33,9 +33,10 @@ def execute(endpoint, sql):
 def ready(endpoint):
     for attempt in range(60):
         try:
-            _, nodes = execute(endpoint, "SELECT count(*) FROM system.runtime.nodes WHERE NOT coordinator AND state = 'active'")
-            if nodes == [[2]]:
-                return
+            if not fetch(endpoint + "/v1/info")["starting"]:
+                _, nodes = execute(endpoint, "SELECT count(*) FROM system.runtime.nodes WHERE NOT coordinator AND state = 'active'")
+                if nodes == [[2]]:
+                    return
         except OSError:
             pass
         time.sleep(2)

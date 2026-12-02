@@ -3,6 +3,7 @@
 #include "yyjson.hpp"
 
 #include <cstdlib>
+#include <limits>
 #include <memory>
 #include <stdexcept>
 
@@ -64,6 +65,24 @@ yyjson_val* array_field(yyjson_val* object, const char* key)
         throw std::invalid_argument(std::string("Expected a Trino array: ") + key);
     }
     return value;
+}
+
+yyjson_val* only_element(yyjson_val* object, const char* key)
+{
+    const auto array = array_field(object, key);
+    if (yyjson_arr_size(array) != 1) {
+        throw std::invalid_argument(std::string("Expected one entry in Trino field: ") + key);
+    }
+    return yyjson_arr_get_first(array);
+}
+
+std::string_view bigint_symbol(yyjson_val* value)
+{
+    const auto name = string_field(value, "name");
+    if (name.empty() || string_field(value, "type") != "bigint") {
+        throw std::invalid_argument("Expected a named Trino BIGINT symbol");
+    }
+    return name;
 }
 
 IcebergSplit read_split(yyjson_val* scheduled, std::string_view node, std::string_view catalog)
@@ -139,6 +158,99 @@ TaskUpdate decode_iceberg_task_update(std::string_view json, std::string_view ca
         result.assignments.push_back(std::move(source));
     }
     return result;
+}
+
+BigintScanPlan decode_bigint_scan_plan(std::string_view fragment, std::string_view catalog_id)
+{
+    std::unique_ptr<yyjson_doc, decltype(&yyjson_doc_free)> doc(
+        yyjson_read(fragment.data(), fragment.size(), YYJSON_READ_NOFLAG), yyjson_doc_free);
+    if (!doc || catalog_id.empty()) {
+        throw std::invalid_argument("Invalid Trino PlanFragment or Iceberg catalog");
+    }
+    const auto root = yyjson_doc_get_root(doc.get());
+    require_empty_object(root, "languageFunctions");
+    const auto scheme = property(root, "outputPartitioningScheme");
+    const auto partitioning = property(scheme, "partitioning");
+    const auto handle = property(partitioning, "handle");
+    const auto system = property(handle, "connectorHandle");
+    const auto buckets = yyjson_obj_get(scheme, "bucketToPartition");
+    const auto first_partition = yyjson_arr_get_first(buckets);
+    const bool single_bucket = yyjson_arr_size(buckets) == 1 &&
+                               yyjson_is_uint(first_partition) && yyjson_get_uint(first_partition) == 0;
+    if (present(handle, "catalogHandle") || !yyjson_is_false(property(handle, "scaleWriters")) ||
+        string_field(system, "partitioning") != "SINGLE" || string_field(system, "function") != "SINGLE" ||
+        yyjson_arr_size(array_field(partitioning, "arguments")) != 0 ||
+        !yyjson_is_false(property(scheme, "replicateNullsAndAny")) ||
+        (present(scheme, "bucketToPartition") && !single_bucket)) {
+        throw std::invalid_argument("Expected a single unpartitioned Trino output");
+    }
+
+    const auto column = bigint_symbol(only_element(scheme, "outputLayout"));
+    auto scan = property(root, "root");
+    if (string_field(scan, "@type") == "output") {
+        if (bigint_symbol(only_element(scan, "outputs")) != column) {
+            throw std::invalid_argument("Trino output symbol differs from its partitioning layout");
+        }
+        scan = property(scan, "source");
+    }
+    if (string_field(scan, "@type") != "tableScan" || !yyjson_is_false(property(scan, "updateTarget")) ||
+        bigint_symbol(only_element(scan, "outputSymbols")) != column) {
+        throw std::invalid_argument("Expected a read-only Iceberg BIGINT TableScan");
+    }
+    const auto node = string_field(scan, "id");
+    if (node.empty() || value_string(only_element(root, "partitionedSources"), "partitionedSources") != node) {
+        throw std::invalid_argument("Trino Fragment does not declare the scan source");
+    }
+    const auto table = property(scan, "table");
+    const auto iceberg = property(table, "connectorHandle");
+    if (string_field(table, "catalogHandle") != catalog_id ||
+        string_field(iceberg, "tableType") != "DATA" || uint_field(iceberg, "formatVersion") != 2 ||
+        present(iceberg, "limit") || present(iceberg, "nameMappingJson")) {
+        throw std::invalid_argument("Expected an Iceberg v2 data table without pushed limit or name mapping");
+    }
+    for (const auto* key : {"enforcedPredicate", "unenforcedPredicate"}) {
+        if (yyjson_arr_size(array_field(property(iceberg, key), "columnDomains")) != 0) {
+            throw std::invalid_argument("Iceberg filter requires an executor that can enforce its predicates");
+        }
+    }
+    const auto storage = yyjson_obj_get(iceberg, "storageProperties");
+    if (storage && !yyjson_is_null(storage)) {
+        if (!yyjson_is_obj(storage) ||
+            (yyjson_obj_size(storage) != 0 &&
+             (yyjson_obj_size(storage) != 1 || string_field(storage, "write.format.default") != "PARQUET"))) {
+            throw std::invalid_argument("Unsupported Iceberg storage properties");
+        }
+    }
+    const auto assignments = property(scan, "assignments");
+    const auto symbol_key = "6|bigint|" + std::string(column);
+    const auto assignment = property(assignments, symbol_key.c_str());
+    if (yyjson_obj_size(assignments) != 1 || string_field(assignment, "type") != "bigint" ||
+        string_field(assignment, "baseType") != "bigint" || yyjson_arr_size(array_field(assignment, "path")) != 0) {
+        throw std::invalid_argument("Expected one top-level Iceberg BIGINT assignment");
+    }
+    const auto identity = property(assignment, "baseColumnIdentity");
+    const auto id = uint_field(identity, "id");
+    if (string_field(identity, "typeCategory") != "PRIMITIVE" ||
+        id == 0 || id > std::numeric_limits<std::int32_t>::max()) {
+        throw std::invalid_argument("Invalid Iceberg BIGINT field identity");
+    }
+    return {std::string(node), static_cast<std::int32_t>(id)};
+}
+
+void require_single_output_buffer(std::string_view json)
+{
+    std::unique_ptr<yyjson_doc, decltype(&yyjson_doc_free)> doc(
+        yyjson_read(json.data(), json.size(), YYJSON_READ_NOFLAG), yyjson_doc_free);
+    if (!doc) {
+        throw std::invalid_argument("Invalid Trino TaskUpdate JSON");
+    }
+    const auto output = property(yyjson_doc_get_root(doc.get()), "outputIds");
+    const auto buffers = property(output, "buffers");
+    if (string_field(output, "@type") != "pipelined" || string_field(output, "type") != "PARTITIONED" ||
+        !yyjson_is_true(property(output, "noMoreBufferIds")) || yyjson_obj_size(buffers) != 1 ||
+        uint_field(buffers, "0") != 0) {
+        throw std::invalid_argument("Expected the finalized Trino output buffer 0 on partition 0");
+    }
 }
 
 }

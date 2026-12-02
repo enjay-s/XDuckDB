@@ -3,6 +3,7 @@
 #include "protocol/bigint_page.hpp"
 #include "protocol/task_update.hpp"
 #include "task/split_queue.hpp"
+#include "task/scan_task.hpp"
 
 #include "duckdb.h"
 
@@ -186,6 +187,81 @@ void parquet(duckdb_connection connection)
     for (std::size_t i = 2; i < first.size(); ++i) {
         require(first[i] == static_cast<std::int64_t>(i), "Parquet row lost or duplicated across splits");
     }
+
+    const std::string fragment = R"({
+        "id":"1","partitionedSources":["17"],"languageFunctions":{},
+        "outputPartitioningScheme":{
+            "partitioning":{"handle":{"catalogHandle":null,"scaleWriters":false,
+                "connectorHandle":{"partitioning":"SINGLE","function":"SINGLE"}},"arguments":[]},
+            "outputLayout":[{"name":"id","type":"bigint"}],"replicateNullsAndAny":false
+        },
+        "root":{"@type":"tableScan","id":"17","updateTarget":false,
+            "outputSymbols":[{"name":"id","type":"bigint"}],
+            "table":{"catalogHandle":"lake:normal:example","connectorHandle":{
+                "tableType":"DATA","formatVersion":2,"limit":null,"nameMappingJson":null,
+                "enforcedPredicate":{"columnDomains":[]},"unenforcedPredicate":{"columnDomains":[]},
+                "storageProperties":{}
+            }},
+            "assignments":{"6|bigint|id":{"type":"bigint","baseType":"bigint","path":[],
+                "baseColumnIdentity":{"id":17,"typeCategory":"PRIMITIVE"}}}
+        }
+    })";
+    const std::string prefix = R"({"extraCredentials":{},"tableCredentials":{},"dynamicFilterDomains":{},
+        "speculative":false,"fragment":)";
+    const auto initial = prefix + fragment + R"(,"splitAssignments":[]})";
+    const auto request = [&](std::uint64_t sequence, std::uint64_t start, std::uint64_t bytes, bool last) {
+        return prefix + R"(null,"splitAssignments":[{"planNodeId":"17","noMoreSplits":)" +
+            (last ? "true" : "false") + R"(,"splits":[{"sequenceId":)" + std::to_string(sequence) +
+            R"(,"planNodeId":"17","split":{"catalogHandle":"lake:normal:example","connectorSplit":{
+                "path":")" + std::filesystem::absolute(path).string() + R"(","fileFormat":"PARQUET","start":)" +
+            std::to_string(start) + R"(,"length":)" + std::to_string(bytes) +
+            R"(,"fileSize":)" + std::to_string(length) + R"(,"deletes":[],"partitionValues":[]}}}]}]})";
+    };
+    using xduckdb::task::ScanState;
+    xduckdb::task::ScanTask task(connection, "lake:normal:example", ".", initial, 20 * 1024);
+    require(task.step() == ScanState::waiting_for_input, "Task must remain open before split delivery");
+    const auto early = request(1, 0, split, false);
+    task.update(early);
+    task.update(early);
+    task.update(request(2, split, length - split, true));
+    bool blocked = false;
+    bool complete = false;
+    std::uint64_t token = 0;
+    xduckdb::protocol::BigintColumn received;
+    for (int attempt = 0; attempt != 100 && !complete; ++attempt) {
+        const auto state = task.step();
+        if (state == ScanState::blocked_on_output || state == ScanState::draining) {
+            blocked |= state == ScanState::blocked_on_output;
+            const auto output = task.results(token, 20 * 1024);
+            for (const auto& page : output.pages) {
+                auto rows = decode_bigint_page(page);
+                received.insert(received.end(), rows.begin(), rows.end());
+            }
+            token = output.next_token;
+            task.acknowledge(token);
+            complete = output.complete;
+        }
+    }
+    require(complete && blocked, "Streaming task must exercise backpressure and eventually drain");
+    task.finish_results();
+    std::sort(received.begin(), received.end());
+    require(received == first && task.state() == ScanState::finished,
+            "Plan-to-Page task lost, duplicated, or reordered typed values incorrectly");
+
+    auto filtered = initial;
+    const auto domain = filtered.find("\"columnDomains\":[]");
+    filtered.insert(domain + std::string("\"columnDomains\":[").size(), "{}");
+    try {
+        xduckdb::task::ScanTask unsupported(connection, "lake:normal:example", ".", filtered, 20 * 1024);
+        throw std::runtime_error("The Task accepted an unimplemented Iceberg predicate");
+    } catch (const std::invalid_argument&) {
+    }
+    xduckdb::task::ScanTask canceled(connection, "lake:normal:example", ".", initial, 20 * 1024);
+    canceled.update(early);
+    require(canceled.step() == ScanState::running, "Task did not enter its first scan");
+    canceled.cancel();
+    require(canceled.step() == ScanState::canceled && canceled.results(0, 100).complete,
+            "Canceled task did not release scan and buffered output");
     std::filesystem::remove(path);
 }
 
@@ -226,7 +302,8 @@ int main(int argc, char** argv)
             require(static_cast<bool>(output_response), "Could not write the native exchange response");
             return 0;
         }
-        require(argc == 1, "Usage: iceberg_split_test [<java-page> <native-page>]");
+        require(argc == 1 || (argc == 2 && std::string_view(argv[1]) == "--make-fixture"),
+                "Usage: iceberg_split_test [--make-fixture | <java-page> <native-page>]");
         split_boundaries();
         protocol();
         result_buffer();
@@ -236,6 +313,14 @@ int main(int argc, char** argv)
         query(connection, "SET autoinstall_known_extensions = false");
         query(connection, "SET autoload_known_extensions = false");
         query(connection, "SET threads = 1");
+        if (argc == 2 && std::string_view(argv[1]) == "--make-fixture") {
+            query(connection,
+                "COPY (SELECT CASE WHEN i = 1 THEN NULL ELSE i END AS renamed_id FROM range(1000000) t(i)) "
+                "TO 'http-fixture.parquet' (FORMAT parquet, FIELD_IDS {renamed_id: 17}, ROW_GROUP_SIZE 2048)");
+            duckdb_disconnect(&connection);
+            duckdb_close(&database);
+            return 0;
+        }
         parquet(connection);
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';

@@ -17,5 +17,6 @@ BigintColumn decode_bigint_page(std::string_view bytes);
 // 484 结果响应体。默认启用与 Trino ABORT 模式一致的完整性校验。
 std::string encode_bigint_pages(const std::vector<BigintColumn>& pages, bool checksum = true);
 std::vector<BigintColumn> decode_bigint_pages(std::string_view body, bool checksum = true);
+std::string frame_serialized_pages(const std::vector<std::string>& pages, bool checksum = true);
 
 }
