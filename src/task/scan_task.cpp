@@ -93,10 +93,13 @@ ScanState ScanTask::step()
                 return state_ = ScanState::running;
             }
             pending_page_ = protocol::encode_bigint_page(*rows);
+            pending_rows_ = rows->size();
         }
         if (!results_.try_push(pending_page_)) {
             return state_ = ScanState::blocked_on_output;
         }
+        output_bytes_ += pending_page_.size();
+        output_rows_ += pending_rows_;
         pending_page_.clear();
         return state_ = ScanState::running;
     } catch (...) {

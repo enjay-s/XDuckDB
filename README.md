@@ -9,9 +9,11 @@ XDuckDB 的目标是在原版 Trino Coordinator 下运行独立的 C++ Worker。
 - C++ 组件解析 484 的追加表 Parquet split，按 Parquet 字段 ID 和 split 半开区间读取一个可空 BIGINT 列。
 - 未压缩、未加密的单 `LONG_ARRAY` 列已提供 Trino 484 Java 序列化器双向对照。
 - 单 Fragment 的 Iceberg 扫描支持增量 split、按页拉取、应答和背压。两份原版 Coordinator 生成的扫描任务已经过本机 HTTP 回放，与 Java Worker 对账。
-- 下一阶段验收原版 Coordinator 直连、分布式交换、对象存储读取和 HDFS。
+- 原版 Coordinator 已经在本机直接调度两个 C++ 进程扫描同一 Iceberg 快照，并读取它们的结果页。直连仅支持每进程一个活跃 Task 和单列追加表扫描。分布式交换、聚合、Join、对象存储和 HDFS 仍待实现或验收。
 
 ## 从源码构建和验证
+
+构建 HTTP Worker 需要 C++17 工具链、CMake、Ninja 和 OpenSSL Crypto 开发库。测试需要 Python 3。
 
 ```sh
 git submodule update --init --recursive
@@ -58,10 +60,24 @@ python3 deploy/java-reference/record_task_updates.py --port 18973 \
   --worker-port 18971 --worker-port 18972 --output captured.ndjson
 ```
 
-运行扫描 SQL 后，用 Java 返回的 Query ID 和原始行集运行回放。仓库目录对应 Trino `fs.local.location`。回放为每个 Task 启动一个仅监听本机的 `xduckdb-local-worker` 实例。
+运行扫描 SQL 后，用 Java 返回的 Query ID 和原始行集运行回放。仓库目录对应 Trino `local.location`。回放为每个 Task 启动一个仅监听本机的 `xduckdb-local-worker` 实例。
 
 ```sh
 python3 tests/replay_trino_scan.py --worker build/release/xduckdb-local-worker \
   --warehouse "$WAREHOUSE" --requests captured.ndjson \
   --query-id "$QUERY_ID" --expected "$EXPECTED_ROWS_JSON" --output replay.json
 ```
+
+### 由原版 Coordinator 派发本地 Iceberg 扫描
+
+先用原版 Java Worker 创建同一快照内的至少两个本地 Parquet 数据文件，例如通过两次 `INSERT`。启动一个专用的原版 Trino 484 Coordinator，沿用同一个 JDBC Catalog 和文件目录。Coordinator 中启用 `discovery.type=ANNOUNCE`，关闭 Coordinator 参与数据调度、动态过滤、HTTP/2、执行重试和交换压缩。将 `XDUCKDB_TRINO_SHARED_SECRET` 设为和该测试 Coordinator 一致的共享密钥。
+
+```sh
+python3 deploy/java-reference/verify_native_scan.py \
+  --worker build/release/xduckdb-local-worker --warehouse "$WAREHOUSE" \
+  --environment "$TRINO_ENVIRONMENT" --coordinator-port 18974 \
+  --sql 'SELECT id FROM lake.fixture.orders' \
+  --expected '[[1],[2],[3],[4],[5]]' --output native-scan.json
+```
+
+脚本启动两个仅监听 `127.0.0.1` 的 C++ Worker，通过 `/v1/announce` 注册。验收要求两个 Worker 都执行 Task 且进入 `FINISHED`，SQL 的无序行多重集与 Java 基线一致。任务和内存统计目前只覆盖本地协议所需字段。

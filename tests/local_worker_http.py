@@ -132,6 +132,13 @@ def check(port, file):
     unsupported = copy.deepcopy(update)
     unsupported["outputIds"]["buffers"]["1"] = 1
     require(fetch(port, "POST", TASK, unsupported)[0] == 400, "Multiple output partitions must be rejected")
+    update["tableCredentials"] = {"17": {
+        "@type": "iceberg:io.trino.plugin.iceberg.IcebergTableCredentials",
+        "fileIoProperties": {}, "storageCredentials": [],
+    }}
+    unsupported = copy.deepcopy(update)
+    unsupported["tableCredentials"]["17"]["storageCredentials"] = [{"prefix": "s3://fixture/", "config": {}}]
+    require(fetch(port, "POST", TASK, unsupported)[0] == 400, "Vended credentials must be rejected")
     expected = 0
     nulls = 0
     seen = bytearray(ROWS)

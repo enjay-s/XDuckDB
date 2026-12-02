@@ -69,7 +69,14 @@ class Recorder(BaseHTTPRequestHandler):
         if isinstance(session, dict):
             document["session"] = {key: session[key] for key in ("queryId",) if key in session}
         document["extraCredentials"] = {}
-        document["tableCredentials"] = {}
+        # 保留空的 Iceberg FileIO 凭据容器，以免回放掩盖真实的协议结构。
+        table_credentials = document.get("tableCredentials", {})
+        document["tableCredentials"] = {
+            source: credential for source, credential in table_credentials.items()
+            if isinstance(credential, dict)
+            and credential == {"@type": "iceberg:io.trino.plugin.iceberg.IcebergTableCredentials",
+                               "fileIoProperties": {}, "storageCredentials": []}
+        }
         document.pop("exchangeEncryptionKey", None)
         event = {"path": path, "worker_port": port, "request": document}
         with self.server.output_lock:

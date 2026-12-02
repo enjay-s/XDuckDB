@@ -118,8 +118,20 @@ TaskUpdate decode_iceberg_task_update(std::string_view json, std::string_view ca
     }
     const auto root = yyjson_doc_get_root(doc.get());
     require_empty_object(root, "extraCredentials");
-    // 484 新增。凭据需要独立的安全传递和生命周期实现。
-    require_empty_object(root, "tableCredentials");
+    const auto credentials = property(root, "tableCredentials");
+    if (!yyjson_is_obj(credentials)) {
+        throw std::invalid_argument("Expected tableCredentials grouped by plan node");
+    }
+    // 484 的本地 Iceberg FileIO 也会发送一个凭据对象，其中两个容器均为空。
+    yyjson_obj_iter credential_iter = yyjson_obj_iter_with(credentials);
+    while (auto key = yyjson_obj_iter_next(&credential_iter)) {
+        const auto credential = yyjson_obj_iter_get_val(key);
+        if (string_field(credential, "@type") != "iceberg:io.trino.plugin.iceberg.IcebergTableCredentials" ||
+            yyjson_obj_size(credential) != 3 || yyjson_arr_size(array_field(credential, "storageCredentials")) != 0) {
+            throw std::invalid_argument("Unsupported Iceberg storage credentials");
+        }
+        require_empty_object(credential, "fileIoProperties");
+    }
     require_empty_object(root, "dynamicFilterDomains");
     const auto speculative = property(root, "speculative");
     if (present(root, "exchangeEncryptionKey") || !yyjson_is_false(speculative)) {
@@ -237,7 +249,7 @@ BigintScanPlan decode_bigint_scan_plan(std::string_view fragment, std::string_vi
     return {std::string(node), static_cast<std::int32_t>(id)};
 }
 
-void require_single_output_buffer(std::string_view json)
+std::uint64_t require_single_output_buffer(std::string_view json)
 {
     std::unique_ptr<yyjson_doc, decltype(&yyjson_doc_free)> doc(
         yyjson_read(json.data(), json.size(), YYJSON_READ_NOFLAG), yyjson_doc_free);
@@ -251,6 +263,7 @@ void require_single_output_buffer(std::string_view json)
         uint_field(buffers, "0") != 0) {
         throw std::invalid_argument("Expected the finalized Trino output buffer 0 on partition 0");
     }
+    return uint_field(output, "version");
 }
 
 }
