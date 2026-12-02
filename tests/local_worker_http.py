@@ -241,11 +241,62 @@ def check_concurrent_tasks(executable, directory):
         require(status["taskInstanceId"] == instance and status["state"] == "FINISHED", "Retry replaced terminal Task identity")
 
 
+def check_partitioned_task(port, file):
+    document = request(file)
+    fragment = document["fragment"]
+    key = {"name": "id", "type": "bigint"}
+    fragment["root"] = {"@type": "aggregation", "id": "18", "step": "PARTIAL",
+                        "aggregations": {}, "preGroupedSymbols": [],
+                        "groupingSets": {"groupingKeys": [key], "groupingSetCount": 1, "globalGroupingSets": []},
+                        "source": fragment["root"]}
+    scheme = fragment["outputPartitioningScheme"]
+    scheme["partitioning"]["handle"]["connectorHandle"].update(partitioning="FIXED", function="HASH")
+    scheme["partitioning"]["arguments"] = [{"expression": {"@type": "reference", **key}}]
+    scheme["bucketToPartition"] = [0, 1]
+    document["outputIds"]["buffers"]["1"] = 1
+    require(fetch(port, "POST", TASK, document)[0] == 200, "HASH Task was rejected")
+    require(fetch(port, "GET", TASK + "/results/2/0")[0] == 404, "Undeclared buffer was opened")
+    update = copy.deepcopy(document)
+    update["outputIds"]["buffers"].pop("1")
+    require(fetch(port, "POST", TASK, update)[0] == 400, "A finalized buffer map was replaced")
+    second = TASK + "/results/1"
+    require(fetch(port, "GET", second + "/0")[0] == 200, "First partition prevented the second from publishing")
+    require(fetch(port, "DELETE", RESULT[:-1])[0] == 204, "Early close of the first partition failed")
+    require(json.loads(fetch(port, "GET", TASK + "/status")[2])["state"] != "FINISHED",
+            "Closing one output finalized the whole Task")
+
+    def expected_partition(value):
+        mask = (1 << 64) - 1
+        mixed = (value * 0xc2b2ae3d27d4eb4f) & mask
+        raw = (((mixed << 31) | (mixed >> 33)) * 0x9e3779b185ebca87) & mask
+        return ((raw ^ (raw >> 32)) & 0xffffffff) >> 31
+
+    expected = {value for value in range(170000) if expected_partition(value) == 1}
+    token = 0
+    for _ in range(250):
+        code, headers, payload = fetch(port, "GET", second + f"/{token}")
+        require(code in (200, 204) and headers["x-trino-task-failed"] == "false", "Second partition failed")
+        if code == 200:
+            for value in rows_in_response(payload):
+                require(value in expected, "Partition returned an unexpected or duplicate row")
+                expected.remove(value)
+            token = int(headers["x-trino-page-end-sequence-id"])
+        if headers["x-trino-buffer-complete"] == "true":
+            break
+    else:
+        raise RuntimeError("Remaining partition never reached EOS")
+    require(not expected, "Early close of another partition lost rows")
+    require(fetch(port, "DELETE", second)[0] == 204, "Second partition did not close")
+    require(json.loads(fetch(port, "GET", TASK + "/status")[2])["state"] == "FINISHED", "HASH Task did not finish")
+
+
 def main():
     with tempfile.TemporaryDirectory(prefix="local-http-", dir=os.getcwd()) as name:
         subprocess.run([sys.argv[2], "--make-fixture"], cwd=name, check=True, timeout=30)
         with running_worker(sys.argv[1], CATALOG, name) as port:
             check(port, Path(name) / "http-fixture.parquet")
+        with running_worker(sys.argv[1], CATALOG, name) as port:
+            check_partitioned_task(port, Path(name) / "hash-http-fixture.parquet")
         check_concurrent_tasks(sys.argv[1], Path(name))
 
 

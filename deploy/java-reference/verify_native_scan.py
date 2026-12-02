@@ -84,6 +84,7 @@ def main():
     expected_group.add_argument("--expected-error", help="Java 基线返回的 Trino errorName")
     parser.add_argument("--parallel-queries", type=int, choices=range(1, 5), default=1)
     parser.add_argument("--stages", type=int, choices=(1, 2), default=1)
+    parser.add_argument("--exchange-consumers", type=int, choices=(1, 2), default=1)
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
     if not os.environ.get("XDUCKDB_TRINO_SHARED_SECRET"):
@@ -135,8 +136,8 @@ def main():
             if args.stages > 1:
                 consumers = query["exchange_consumers"]
                 producers = query["exchange_producers"]
-                if len(consumers) != 1 or {row[1] for row in producers} != set(ids):
-                    raise RuntimeError(f"GATHER must consume pages produced on both Native Workers: {query}")
+                if len(consumers) != args.exchange_consumers or {row[1] for row in producers} != set(ids):
+                    raise RuntimeError(f"Expected {args.exchange_consumers} exchange consumers and both producers: {query}")
             print(f"{query['query_id']}: {len(tasks)} native tasks, {len(query['rows'])} rows")
 
 

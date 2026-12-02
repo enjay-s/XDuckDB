@@ -261,8 +261,8 @@ std::optional<task::RemotePage> fetch_remote(const TrinoNode& node, const protoc
     producer.set_connection_timeout(0, 250000);
     producer.set_read_timeout(1);
     producer.set_write_timeout(1);
-    const auto path = "/v1/task/" + split.producer + "/results/0";
-    const Headers headers{{"X-Trino-Internal-Bearer", node.token()}, {"X-Trino-Max-Size", "1MB"}};
+    const auto path = "/v1/task/" + split.producer + "/results/" + std::to_string(split.buffer);
+    const Headers headers{{"X-Trino-Internal-Bearer", node.token()}, {"X-Trino-Max-Size", "64kB"}};
     std::string body;
     bool oversized = false;
     const auto response = producer.Get(path + "/" + std::to_string(token), headers, [&](const char* data, std::size_t size) {
@@ -435,7 +435,7 @@ int serve_local(duckdb_database database, std::string catalog_id,
         }
     });
     server.Post(route, [&](const Request& request, Response& response) {
-        const auto buffer_version = protocol::require_single_output_buffer(request.body);
+        const auto buffer_version = protocol::decode_output_buffers(request.body).version;
         const auto id = task_id(request);
         if (id.empty() || id.size() > 150 || id.find_first_not_of("0123456789abcdefghijklmnopqrstuvwxyz_-.") != std::string::npos) {
             throw std::invalid_argument("Invalid Trino task ID");
@@ -499,22 +499,27 @@ int serve_local(duckdb_database database, std::string catalog_id,
     server.Get(route + "/status", [&](const Request& request, Response& response) {
         get_task(request, response, true);
     });
-    server.Get(route + "/results/0/:token", [&](const Request& request, Response& response) {
+    server.Get(route + "/results/:buffer/:token", [&](const Request& request, Response& response) {
         const auto task = lookup(request, true);
         if (!task) {
             response.status = node ? 503 : 404;
             return;
         }
         const auto maximum = response_limit(request);
+        const auto buffer = page_token(request.path_params.at("buffer"));
         const auto token = page_token(request.path_params.at("token"));
         std::unique_lock<std::mutex> lock(task->mutex);
-        auto result = task->scan.results(token, maximum);
+        if (buffer >= protocol::max_output_partitions || !task->scan.has_buffer(buffer)) {
+            response.status = 404;
+            return;
+        }
+        auto result = task->scan.results(buffer, token, maximum);
         if (task->scan.state() == ScanState::blocked_on_output) {
             schedule(executor, task);
         }
         if (result.pages.empty() && !result.complete && result.token == token) {
             task->updated.wait_for(lock, std::chrono::milliseconds(200), [&] {
-                result = task->scan.results(token, maximum);
+                result = task->scan.results(buffer, token, maximum);
                 return !result.pages.empty() || result.complete || task->ended();
             });
         }
@@ -530,23 +535,36 @@ int serve_local(duckdb_database database, std::string catalog_id,
             response.set_content(protocol::frame_serialized_pages(result.pages), "application/x-trino-pages");
         }
     });
-    server.Get(route + "/results/0/:token/acknowledge", [&](const Request& request, Response& response) {
+    server.Get(route + "/results/:buffer/:token/acknowledge", [&](const Request& request, Response& response) {
         const auto task = lookup(request);
         if (!task) {
             response.status = 404;
             return;
         }
+        const auto buffer = page_token(request.path_params.at("buffer"));
         const std::lock_guard<std::mutex> lock(task->mutex);
-        task->scan.acknowledge(page_token(request.path_params.at("token")));
+        if (buffer >= protocol::max_output_partitions || !task->scan.has_buffer(buffer)) {
+            response.status = 404;
+            return;
+        }
+        task->scan.acknowledge(buffer, page_token(request.path_params.at("token")));
         if (task->scan.state() == ScanState::blocked_on_output) {
             schedule(executor, task);
         }
         response.status = 200;
     });
-    server.Delete(route + "/results/0", [&](const Request& request, Response& response) {
+    server.Delete(route + "/results/:buffer", [&](const Request& request, Response& response) {
         if (const auto task = lookup(request)) {
+            const auto buffer = page_token(request.path_params.at("buffer"));
             const std::lock_guard<std::mutex> lock(task->mutex);
-            task->scan.finish_results();
+            if (buffer >= protocol::max_output_partitions || !task->scan.has_buffer(buffer)) {
+                response.status = 404;
+                return;
+            }
+            task->scan.finish_results(buffer);
+            if (task->scan.state() == ScanState::blocked_on_output) {
+                schedule(executor, task);
+            }
             task->changed();
         }
         response.status = 204;

@@ -210,6 +210,7 @@ void parquet(duckdb_connection connection)
         }
     })";
     const std::string prefix = R"({"extraCredentials":{},"tableCredentials":{},"dynamicFilterDomains":{},
+        "outputIds":{"@type":"pipelined","version":1,"type":"PARTITIONED","noMoreBufferIds":true,"buffers":{"0":0}},
         "speculative":false,"fragment":)";
     const auto initial = prefix + fragment + R"(,"splitAssignments":[]})";
     const auto request = [&](std::uint64_t sequence, std::uint64_t start, std::uint64_t bytes, bool last) {
@@ -333,6 +334,9 @@ int main(int argc, char** argv)
             query(connection,
                 "COPY (SELECT CASE WHEN i = 1 THEN NULL ELSE i END AS renamed_id FROM range(1000000) t(i)) "
                 "TO 'http-fixture.parquet' (FORMAT parquet, FIELD_IDS {renamed_id: 17}, ROW_GROUP_SIZE 2048)");
+            query(connection,
+                "COPY (SELECT i AS renamed_id FROM range(170000) t(i)) "
+                "TO 'hash-http-fixture.parquet' (FORMAT parquet, FIELD_IDS {renamed_id: 17}, ROW_GROUP_SIZE 2048)");
             duckdb_disconnect(&connection);
             duckdb_close(&database);
             return 0;

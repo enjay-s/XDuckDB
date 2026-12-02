@@ -9,7 +9,7 @@ XDuckDB 的目标是在原版 Trino Coordinator 下运行独立的 C++ Worker。
 - C++ 组件解析 484 的追加表 Parquet split，按 Parquet 字段 ID 和 split 半开区间读取一个可空 BIGINT 列。
 - 未压缩、未加密的单 `LONG_ARRAY` 列已提供 Trino 484 Java 序列化器双向对照。
 - 单 Fragment 的 Iceberg 扫描支持增量 split、按页拉取、应答和背压。两份原版 Coordinator 生成的扫描任务已经过本机 HTTP 回放，与 Java Worker 对账。
-- 原版 Coordinator 已经在本机直接调度两个 C++ 进程扫描同一 Iceberg 快照，并读取它们的结果页。支持单列追加表扫描，以及全局 `SUM(BIGINT)` 的部分聚合、HTTP `GATHER` 和最终聚合。HASH shuffle、分组聚合、Join、对象存储和 HDFS 仍待实现或验收。
+- 原版 Coordinator 已在本机直接调度两个 C++ 进程。支持单列追加表扫描、全局 `SUM(BIGINT)` 的 HTTP `GATHER`，以及单列 `DISTINCT BIGINT` 的 HTTP HASH shuffle。通用分组聚合、Join、对象存储和 HDFS 仍待实现或验收。
 
 ## 从源码构建和验证
 
@@ -82,4 +82,6 @@ python3 deploy/java-reference/verify_native_scan.py \
 
 脚本启动两个仅监听 `127.0.0.1` 的 C++ Worker，通过 `/v1/announce` 注册。验收要求两个 Worker 都执行 Task 且进入 `FINISHED`，SQL 的无序行多重集与 Java 基线一致。以 `SELECT sum(id) FROM lake.fixture.orders`、`--expected '[[15]]' --stages 2 --parallel-queries 2` 验证并发两阶段执行，最终 Task 必须报告读取到交换数据，且两台 Worker 都应产出部分聚合结果。
 
-每进程使用两个执行线程，每个 Task 独占一个 DuckDB 连接及 1 MiB 未确认输出页预算。当前最多准入 16 个活跃 Task，登记表上限为 128 条，过期终态在新任务准入时回收。任务和内存统计目前覆盖本地协议及交换验收所需字段。
+使用含跨文件重复值的表运行 `SELECT DISTINCT id`，传入 Java 基线行集及 `--stages 2 --exchange-consumers 2`，验收两个分区都读取交换页。当前 `DISTINCT` 每个 Task 最多接受 262144 个不同键。
+
+每进程使用两个执行线程，每个 Task 独占一个 DuckDB 连接及 1 MiB 未确认输出页预算。HASH Task 将预算平分给已声明的输出分区，各分区独立读取、确认和关闭。当前最多准入 16 个活跃 Task，登记表上限为 128 条，过期终态在新任务准入时回收。任务和内存统计目前覆盖本地协议及交换验收所需字段。

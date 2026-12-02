@@ -117,12 +117,12 @@ RemoteSplit read_remote_split(yyjson_val* scheduled, std::string_view node)
     const auto location = string_field(exchange, "location");
     constexpr std::string_view host = "http://127.0.0.1:";
     const auto slash = location.find('/', host.size());
-    const auto path = "/v1/task/" + std::string(producer) + "/results/0";
+    const auto path = "/v1/task/" + std::string(producer) + "/results/";
     if (string_field(scheduled, "planNodeId") != node || string_field(input, "@type") != "system:io.trino.split.RemoteSplit" ||
         string_field(exchange, "@type") != "direct" || producer.empty() || producer.size() > 150 ||
         producer.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789_.-") != std::string_view::npos ||
-        location.substr(0, host.size()) != host || slash == std::string_view::npos || location.substr(slash) != path) {
-        throw std::invalid_argument("Expected a direct loopback RemoteSplit for output buffer 0");
+        location.substr(0, host.size()) != host || slash == std::string_view::npos || location.substr(slash, path.size()) != path) {
+        throw std::invalid_argument("Expected a direct loopback RemoteSplit");
     }
     std::uint16_t port = 0;
     const auto end = location.data() + slash;
@@ -130,7 +130,65 @@ RemoteSplit read_remote_split(yyjson_val* scheduled, std::string_view node)
     if (parsed.ec != std::errc{} || parsed.ptr != end || port == 0) {
         throw std::invalid_argument("Invalid Trino RemoteSplit port");
     }
-    return {uint_field(scheduled, "sequenceId"), std::string(producer), port};
+    std::uint32_t buffer = 0;
+    const auto buffer_text = location.substr(slash + path.size());
+    const auto buffer_end = buffer_text.data() + buffer_text.size();
+    const auto buffer_parsed = std::from_chars(buffer_text.data(), buffer_end, buffer);
+    if (buffer_parsed.ec != std::errc{} || buffer_parsed.ptr != buffer_end ||
+        buffer >= max_output_partitions || std::to_string(buffer) != buffer_text) {
+        throw std::invalid_argument("Invalid Trino RemoteSplit buffer");
+    }
+    return {uint_field(scheduled, "sequenceId"), std::string(producer), port, buffer};
+}
+
+std::vector<std::uint32_t> output_buckets(yyjson_val* scheme, std::string_view column)
+{
+    const auto partitioning = property(scheme, "partitioning");
+    const auto handle = property(partitioning, "handle");
+    const auto system = property(handle, "connectorHandle");
+    const auto buckets = yyjson_obj_get(scheme, "bucketToPartition");
+    if (present(handle, "catalogHandle") || !yyjson_is_false(property(handle, "scaleWriters")) ||
+        !yyjson_is_false(property(scheme, "replicateNullsAndAny"))) {
+        throw std::invalid_argument("Unsupported Trino partitioning contract");
+    }
+    if (string_field(system, "partitioning") == "SINGLE" && string_field(system, "function") == "SINGLE" &&
+        yyjson_arr_size(array_field(partitioning, "arguments")) == 0 &&
+        (!present(scheme, "bucketToPartition") ||
+         (yyjson_arr_size(buckets) == 1 && yyjson_is_uint(yyjson_arr_get_first(buckets)) &&
+          yyjson_get_uint(yyjson_arr_get_first(buckets)) == 0))) {
+        return {};
+    }
+    if (string_field(system, "partitioning") != "FIXED" || string_field(system, "function") != "HASH") {
+        throw std::invalid_argument("Expected SINGLE or single-key FIXED/HASH Trino output");
+    }
+    const auto expression = property(only_element(partitioning, "arguments"), "expression");
+    if (string_field(expression, "@type") != "reference" || bigint_symbol(expression) != column ||
+        (present(scheme, "bucketToPartition") &&
+         (!yyjson_is_arr(buckets) || yyjson_arr_size(buckets) == 0 || yyjson_arr_size(buckets) > 4096))) {
+        throw std::invalid_argument("Unsupported Trino HASH key or bucket mapping");
+    }
+    std::vector<std::uint32_t> mapping;
+    size_t index, count;
+    yyjson_val* value;
+    yyjson_arr_foreach(buckets, index, count, value) {
+        if (!yyjson_is_uint(value) || yyjson_get_uint(value) >= max_output_partitions) {
+            throw std::invalid_argument("Invalid Trino bucket output partition");
+        }
+        mapping.push_back(yyjson_get_uint(value));
+    }
+    return mapping;
+}
+
+void require_distinct(yyjson_val* node, std::string_view column)
+{
+    const auto grouping = property(node, "groupingSets");
+    if (bigint_symbol(only_element(grouping, "groupingKeys")) != column ||
+        uint_field(grouping, "groupingSetCount") != 1 ||
+        yyjson_arr_size(array_field(grouping, "globalGroupingSets")) != 0 ||
+        yyjson_arr_size(array_field(node, "preGroupedSymbols")) != 0 ||
+        present(node, "groupIdSymbol")) {
+        throw std::invalid_argument("Expected a single BIGINT DISTINCT key");
+    }
 }
 
 std::string_view sum_input(yyjson_val* node, std::string_view output)
@@ -234,22 +292,12 @@ BigintScanPlan decode_bigint_scan_plan(std::string_view fragment, std::string_vi
     const auto root = yyjson_doc_get_root(doc.get());
     require_empty_object(root, "languageFunctions");
     const auto scheme = property(root, "outputPartitioningScheme");
-    const auto partitioning = property(scheme, "partitioning");
-    const auto handle = property(partitioning, "handle");
-    const auto system = property(handle, "connectorHandle");
-    const auto buckets = yyjson_obj_get(scheme, "bucketToPartition");
-    const auto first_partition = yyjson_arr_get_first(buckets);
-    const bool single_bucket = yyjson_arr_size(buckets) == 1 &&
-                               yyjson_is_uint(first_partition) && yyjson_get_uint(first_partition) == 0;
-    if (present(handle, "catalogHandle") || !yyjson_is_false(property(handle, "scaleWriters")) ||
-        string_field(system, "partitioning") != "SINGLE" || string_field(system, "function") != "SINGLE" ||
-        yyjson_arr_size(array_field(partitioning, "arguments")) != 0 ||
-        !yyjson_is_false(property(scheme, "replicateNullsAndAny")) ||
-        (present(scheme, "bucketToPartition") && !single_bucket)) {
-        throw std::invalid_argument("Expected a single unpartitioned Trino output");
-    }
-
     auto column = bigint_symbol(only_element(scheme, "outputLayout"));
+    auto buckets = output_buckets(scheme, column);
+    const auto output_handle = property(property(property(scheme, "partitioning"), "handle"), "connectorHandle");
+    if (string_field(output_handle, "function") == "HASH" && buckets.empty()) {
+        throw std::invalid_argument("Trino HASH output requires a bucket mapping");
+    }
     auto scan = property(root, "root");
     if (string_field(scan, "@type") == "output") {
         if (bigint_symbol(only_element(scan, "outputs")) != column) {
@@ -259,34 +307,46 @@ BigintScanPlan decode_bigint_scan_plan(std::string_view fragment, std::string_vi
     }
     auto operation = BigintScanPlan::Operation::scan;
     if (string_field(scan, "@type") == "aggregation") {
-        column = sum_input(scan, column);
+        const auto aggregations = property(scan, "aggregations");
+        const bool distinct = yyjson_is_obj(aggregations) && yyjson_obj_size(aggregations) == 0;
+        if (distinct) {
+            require_distinct(scan, column);
+        } else {
+            column = sum_input(scan, column);
+        }
         const auto step = string_field(scan, "step");
         scan = property(scan, "source");
         if (step == "PARTIAL") {
-            operation = BigintScanPlan::Operation::partial_sum;
+            operation = distinct ? BigintScanPlan::Operation::partial_distinct : BigintScanPlan::Operation::partial_sum;
         } else if (step == "FINAL") {
+            const auto exchange = distinct ? "REPARTITION" : "GATHER";
             if (string_field(scan, "@type") == "exchange") {
                 const auto inputs = only_element(scan, "inputs");
                 const auto partition = property(scan, "partitioningScheme");
-                if (string_field(scan, "scope") != "LOCAL" || string_field(scan, "type") != "GATHER" ||
+                if (string_field(scan, "scope") != "LOCAL" || string_field(scan, "type") != exchange ||
                     bigint_symbol(only_element(partition, "outputLayout")) != column ||
                     yyjson_arr_size(inputs) != 1 || bigint_symbol(yyjson_arr_get_first(inputs)) != column ||
                     present(scan, "orderingScheme")) {
-                    throw std::invalid_argument("Expected identity single-source local GATHER");
+                    throw std::invalid_argument("Expected identity single-source local exchange");
                 }
+                output_buckets(partition, column);
                 scan = only_element(scan, "sources");
             }
-            if (string_field(scan, "@type") != "remoteSource" || string_field(scan, "exchangeType") != "GATHER" ||
+            if (!buckets.empty() || string_field(scan, "@type") != "remoteSource" || string_field(scan, "exchangeType") != exchange ||
                 string_field(scan, "retryPolicy") != "NONE" || present(scan, "orderingScheme") ||
                 bigint_symbol(only_element(scan, "outputs")) != column ||
                 yyjson_arr_size(array_field(root, "partitionedSources")) != 0) {
-                throw std::invalid_argument("Expected a single unsorted RemoteSource for final sum");
+                throw std::invalid_argument("Expected a single unsorted RemoteSource for final aggregation");
             }
-            return {std::string(string_field(scan, "id")), 0, BigintScanPlan::Operation::final_sum,
-                    std::string(value_string(only_element(scan, "sourceFragmentIds"), "sourceFragmentIds"))};
+            return {std::string(string_field(scan, "id")), 0,
+                    distinct ? BigintScanPlan::Operation::final_distinct : BigintScanPlan::Operation::final_sum,
+                    std::string(value_string(only_element(scan, "sourceFragmentIds"), "sourceFragmentIds")), {}};
         } else {
             throw std::invalid_argument("Expected PARTIAL or FINAL BIGINT sum");
         }
+    }
+    if ((operation == BigintScanPlan::Operation::partial_distinct) != !buckets.empty()) {
+        throw std::invalid_argument("Unsupported Iceberg scan output partitioning");
     }
     if (string_field(scan, "@type") != "tableScan" || !yyjson_is_false(property(scan, "updateTarget")) ||
         bigint_symbol(only_element(scan, "outputSymbols")) != column) {
@@ -329,10 +389,10 @@ BigintScanPlan decode_bigint_scan_plan(std::string_view fragment, std::string_vi
         id == 0 || id > std::numeric_limits<std::int32_t>::max()) {
         throw std::invalid_argument("Invalid Iceberg BIGINT field identity");
     }
-    return {std::string(node), static_cast<std::int32_t>(id), operation, {}};
+    return {std::string(node), static_cast<std::int32_t>(id), operation, {}, std::move(buckets)};
 }
 
-std::uint64_t require_single_output_buffer(std::string_view json)
+OutputBuffers decode_output_buffers(std::string_view json)
 {
     std::unique_ptr<yyjson_doc, decltype(&yyjson_doc_free)> doc(
         yyjson_read(json.data(), json.size(), YYJSON_READ_NOFLAG), yyjson_doc_free);
@@ -341,12 +401,17 @@ std::uint64_t require_single_output_buffer(std::string_view json)
     }
     const auto output = property(yyjson_doc_get_root(doc.get()), "outputIds");
     const auto buffers = property(output, "buffers");
+    const auto count = yyjson_obj_size(buffers);
     if (string_field(output, "@type") != "pipelined" || string_field(output, "type") != "PARTITIONED" ||
-        !yyjson_is_true(property(output, "noMoreBufferIds")) || yyjson_obj_size(buffers) != 1 ||
-        uint_field(buffers, "0") != 0) {
-        throw std::invalid_argument("Expected the finalized Trino output buffer 0 on partition 0");
+        !yyjson_is_true(property(output, "noMoreBufferIds")) || count == 0 || count > max_output_partitions) {
+        throw std::invalid_argument("Expected finalized Trino partitioned output buffers");
     }
-    return uint_field(output, "version");
+    for (std::size_t partition = 0; partition < count; ++partition) {
+        if (uint_field(buffers, std::to_string(partition).c_str()) != partition) {
+            throw std::invalid_argument("Expected Trino output buffer IDs to match contiguous partition IDs");
+        }
+    }
+    return {uint_field(output, "version"), static_cast<std::uint32_t>(count)};
 }
 
 }

@@ -11,6 +11,7 @@
 namespace xduckdb::protocol {
 
 inline constexpr std::string_view trino_release = "484";
+inline constexpr std::uint32_t max_output_partitions = 32;
 
 struct IcebergSplit {
     std::uint64_t sequence;
@@ -21,10 +22,11 @@ struct RemoteSplit {
     std::uint64_t sequence;
     std::string producer;
     std::uint16_t port;
+    std::uint32_t buffer;
 
     bool operator==(const RemoteSplit& other) const
     {
-        return sequence == other.sequence && producer == other.producer && port == other.port;
+        return sequence == other.sequence && producer == other.producer && port == other.port && buffer == other.buffer;
     }
 };
 
@@ -42,16 +44,22 @@ struct TaskUpdate {
 };
 
 struct BigintScanPlan {
-    enum class Operation { scan, partial_sum, final_sum };
+    enum class Operation { scan, partial_sum, final_sum, partial_distinct, final_distinct };
     std::string source;
     std::int32_t field_id;
     Operation operation = Operation::scan;
     std::string remote_fragment;
+    std::vector<std::uint32_t> buckets;
+};
+
+struct OutputBuffers {
+    std::uint64_t version;
+    std::uint32_t count;
 };
 
 // 当前接受追加表的 Parquet split。无法落实的输入与访问合同直接报错。
 TaskUpdate decode_iceberg_task_update(std::string_view json, std::string_view catalog_id);
 BigintScanPlan decode_bigint_scan_plan(std::string_view fragment, std::string_view catalog_id);
-std::uint64_t require_single_output_buffer(std::string_view json);
+OutputBuffers decode_output_buffers(std::string_view json);
 
 }

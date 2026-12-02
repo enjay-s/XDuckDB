@@ -8,6 +8,7 @@
 #include <chrono>
 #include <filesystem>
 #include <functional>
+#include <unordered_set>
 
 namespace xduckdb::task {
 
@@ -34,8 +35,12 @@ public:
     void acknowledge(std::uint64_t token);
     void finish_results();
     void cancel();
+    bool has_buffer(std::uint32_t partition) const { return partition < results_.size(); }
+    exchange::ReadResult results(std::uint32_t partition, std::uint64_t token, std::size_t max_bytes);
+    void acknowledge(std::uint32_t partition, std::uint64_t token);
+    void finish_results(std::uint32_t partition);
     ScanState state() const { return state_; }
-    std::size_t buffered_bytes() const { return results_.buffered_bytes(); }
+    std::size_t buffered_bytes() const;
     std::uint64_t output_bytes() const { return output_bytes_; }
     std::uint64_t output_rows() const { return output_rows_; }
     const std::string& source() const { return plan_.source; }
@@ -44,29 +49,43 @@ public:
     bool numeric_overflow() const { return numeric_overflow_; }
 
 private:
+    struct Output {
+        explicit Output(std::size_t bytes) : buffer(bytes) {}
+        exchange::ResultBuffer buffer;
+        std::string pending;
+        std::size_t pending_rows = 0;
+        bool closed = false;
+    };
+    struct RemoteInput {
+        protocol::RemoteSplit split;
+        std::uint64_t token = 0;
+        std::string instance;
+        std::optional<std::chrono::steady_clock::time_point> wait_since;
+    };
     ScanState pull_remote();
     void sum_rows(const protocol::BigintColumn& rows);
+    void publish_rows(const protocol::BigintColumn& rows);
+    bool flush_pages();
+    void release();
+    void update_output(std::string_view request) const;
     _duckdb_connection* connection_;
     std::string catalog_id_;
     std::filesystem::path warehouse_;
     protocol::BigintScanPlan plan_;
     SplitQueue splits_;
-    exchange::ResultBuffer results_;
+    std::vector<std::unique_ptr<Output>> results_;
     std::string task_id_;
     FetchRemote fetch_;
     std::unique_ptr<iceberg::BigintScan> scan_;
-    std::optional<protocol::RemoteSplit> remote_;
-    std::uint64_t remote_token_ = 0;
-    std::string remote_instance_;
-    std::optional<std::chrono::steady_clock::time_point> remote_wait_;
+    std::deque<RemoteInput> remotes_;
+    std::unordered_set<std::optional<std::int64_t>> distinct_;
     std::optional<std::int64_t> sum_;
     bool sum_published_ = false;
     bool numeric_overflow_ = false;
-    std::string pending_page_;
+    bool pending_ = false;
     std::uint64_t output_bytes_ = 0;
     std::uint64_t output_rows_ = 0;
     std::uint64_t remote_bytes_ = 0;
-    std::size_t pending_rows_ = 0;
     ScanState state_ = ScanState::waiting_for_input;
 };
 

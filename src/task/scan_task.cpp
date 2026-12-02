@@ -1,11 +1,14 @@
 #include "task/scan_task.hpp"
 
-#include "protocol/bigint_page.hpp"
+#include "exchange/bigint_partition.hpp"
 
+#include <algorithm>
 #include <stdexcept>
 
 namespace xduckdb::task {
 namespace {
+
+using Operation = protocol::BigintScanPlan::Operation;
 
 protocol::BigintScanPlan read_plan(std::string_view first_update, std::string_view catalog_id)
 {
@@ -46,21 +49,26 @@ ScanTask::ScanTask(_duckdb_connection* connection, std::string catalog_id, std::
                    std::string_view first_update, std::size_t buffer_bytes, std::string task_id, FetchRemote fetch)
     : connection_(connection), catalog_id_(std::move(catalog_id)),
       warehouse_(std::filesystem::canonical(warehouse)), plan_(read_plan(first_update, catalog_id_)),
-      splits_({plan_.source}), results_(buffer_bytes), task_id_(std::move(task_id)), fetch_(std::move(fetch))
+      splits_({plan_.source}), task_id_(std::move(task_id)), fetch_(std::move(fetch))
 {
     if (!connection_ || !std::filesystem::is_directory(warehouse_)) {
         throw std::invalid_argument("Expected a DuckDB connection and a fixture warehouse directory");
     }
-    if (plan_.operation == protocol::BigintScanPlan::Operation::final_sum && (!fetch_ || task_id_.find('.') == std::string::npos)) {
+    if (!plan_.remote_fragment.empty() && (!fetch_ || task_id_.find('.') == std::string::npos)) {
         throw std::invalid_argument("RemoteSource requires a Trino node and task ID");
+    }
+    const auto partitions = plan_.buckets.empty() ? 1 : *std::max_element(plan_.buckets.begin(), plan_.buckets.end()) + 1;
+    for (std::uint32_t partition = 0; partition < partitions; ++partition) {
+        results_.push_back(std::make_unique<Output>(buffer_bytes / partitions));
     }
     update(first_update);
 }
 
 void ScanTask::update(std::string_view request)
 {
+    update_output(request);
     const auto update = protocol::decode_iceberg_task_update(request, catalog_id_);
-    const bool remote_source = plan_.operation == protocol::BigintScanPlan::Operation::final_sum;
+    const bool remote_source = !plan_.remote_fragment.empty();
     const auto query = task_id_.substr(0, task_id_.find('.'));
     const auto producer_prefix = query + "." + plan_.remote_fragment + ".";
     for (const auto& assignment : update.assignments) {
@@ -70,9 +78,24 @@ void ScanTask::update(std::string_view request)
                 (remote && remote->producer.compare(0, producer_prefix.size(), producer_prefix) != 0)) {
                 throw std::invalid_argument("Task split does not match its plan source");
             }
+            if (remote) {
+                const auto partition_end = task_id_.rfind('.');
+                const auto stage_end = task_id_.rfind('.', partition_end - 1);
+                const auto partition = task_id_.substr(stage_end + 1, partition_end - stage_end - 1);
+                if (partition != std::to_string(remote->buffer)) {
+                    throw std::invalid_argument("RemoteSplit output buffer differs from the consumer partition");
+                }
+            }
         }
     }
     splits_.apply(update);
+}
+
+void ScanTask::update_output(std::string_view request) const
+{
+    if (protocol::decode_output_buffers(request).count != results_.size()) {
+        throw std::invalid_argument("Task output buffers do not match the fragment partitioning");
+    }
 }
 
 void ScanTask::sum_rows(const protocol::BigintColumn& rows)
@@ -91,38 +114,94 @@ void ScanTask::sum_rows(const protocol::BigintColumn& rows)
 
 ScanState ScanTask::pull_remote()
 {
+    auto input = std::move(remotes_.front());
+    remotes_.pop_front();
     std::optional<RemotePage> response;
     try {
-        response = fetch_(*remote_, remote_token_, remote_instance_);
+        response = fetch_(input.split, input.token, input.instance);
     } catch (const std::overflow_error&) {
         numeric_overflow_ = true;
         throw;
     }
     if (!response || (response->rows.empty() && !response->complete)) {
         const auto now = std::chrono::steady_clock::now();
-        if (remote_wait_ && now - *remote_wait_ > std::chrono::seconds(30)) {
+        if (input.wait_since && now - *input.wait_since > std::chrono::seconds(30)) {
             throw std::runtime_error("Trino RemoteSource made no progress for 30 seconds");
         }
-        if (!remote_wait_) {
-            remote_wait_ = now;
+        if (!input.wait_since) {
+            input.wait_since = now;
         }
         if (response) {
-            remote_instance_ = response->instance;
+            input.instance = response->instance;
         }
+        remotes_.push_back(std::move(input));
         return ScanState::waiting_for_remote;
     }
-    remote_wait_.reset();
+    protocol::BigintColumn combined;
     for (const auto& rows : response->rows) {
-        sum_rows(rows);
+        if (plan_.operation == Operation::final_sum) {
+            sum_rows(rows);
+        } else {
+            combined.insert(combined.end(), rows.begin(), rows.end());
+        }
     }
+    publish_rows(combined);
     remote_bytes_ += response->bytes;
-    remote_instance_ = response->instance;
-    remote_token_ = response->next_token;
-    if (response->complete) {
-        remote_.reset();
-        return ScanState::running;
+    if (!response->complete) {
+        input.instance = response->instance;
+        input.token = response->next_token;
+        input.wait_since.reset();
+        remotes_.push_back(std::move(input));
     }
     return ScanState::running;
+}
+
+void ScanTask::publish_rows(const protocol::BigintColumn& rows)
+{
+    if (rows.empty()) {
+        return;
+    }
+    std::vector<protocol::BigintColumn> columns(results_.size());
+    for (const auto value : rows) {
+        if (plan_.operation == Operation::partial_distinct || plan_.operation == Operation::final_distinct) {
+            if (!distinct_.insert(value).second) {
+                continue;
+            }
+            if (distinct_.size() > 262144) {
+                throw std::runtime_error("Native BIGINT DISTINCT exceeded the per-Task key limit");
+            }
+        }
+        const auto partition = plan_.buckets.empty() ? 0 : exchange::bigint_partition(value, plan_.buckets);
+        if (!results_[partition]->closed) {
+            columns[partition].push_back(value);
+        }
+    }
+    for (std::size_t partition = 0; partition < columns.size(); ++partition) {
+        if (!columns[partition].empty()) {
+            auto& output = *results_[partition];
+            output.pending = protocol::encode_bigint_page(columns[partition]);
+            output.pending_rows = columns[partition].size();
+            pending_ = true;
+        }
+    }
+}
+
+bool ScanTask::flush_pages()
+{
+    pending_ = false;
+    for (auto& output : results_) {
+        if (output->pending.empty()) {
+            continue;
+        }
+        if (!output->buffer.try_push(output->pending)) {
+            pending_ = true;
+            continue;
+        }
+        output_bytes_ += output->pending.size();
+        output_rows_ += output->pending_rows;
+        output->pending.clear();
+    }
+    return !pending_;
 }
 
 ScanState ScanTask::step()
@@ -132,69 +211,53 @@ ScanState ScanTask::step()
         return state_;
     }
     try {
-        if (pending_page_.empty()) {
-            if (remote_) {
+        if (pending_) {
+            return state_ = flush_pages() ? ScanState::running : ScanState::blocked_on_output;
+        }
+        if (!plan_.remote_fragment.empty()) {
+            while (auto next = splits_.try_pop()) {
+                remotes_.push_back({std::get<protocol::RemoteSplit>(std::move(next->split))});
+            }
+            if (!remotes_.empty()) {
                 return state_ = pull_remote();
             }
-            if (!scan_) {
-                auto next = splits_.try_pop();
-                if (!next) {
-                    if (splits_.input_complete()) {
-                        if (plan_.operation == protocol::BigintScanPlan::Operation::scan || sum_published_) {
-                            results_.finish();
-                            return state_ = ScanState::draining;
-                        }
-                        pending_page_ = protocol::encode_bigint_page({sum_});
-                        pending_rows_ = 1;
-                        sum_published_ = true;
-                    } else {
-                        return state_ = ScanState::waiting_for_input;
-                    }
-                } else if (auto remote = std::get_if<protocol::RemoteSplit>(&next->split)) {
-                    remote_ = std::move(*remote);
-                    remote_token_ = 0;
-                    remote_instance_.clear();
-                    return state_ = ScanState::running;
-                } else {
-                    auto& split = std::get<protocol::IcebergSplit>(next->split).file;
-                    const auto file = authorized_file(warehouse_, split.path);
-                    if (std::filesystem::file_size(file) != split.file_size) {
-                        throw std::invalid_argument("Parquet file size differs from the Iceberg split");
-                    }
-                    split.path = file.string();
-                    scan_ = std::make_unique<iceberg::BigintScan>(connection_, split, plan_.field_id);
+        } else if (!scan_) {
+            if (auto next = splits_.try_pop()) {
+                auto& split = std::get<protocol::IcebergSplit>(next->split).file;
+                const auto file = authorized_file(warehouse_, split.path);
+                if (std::filesystem::file_size(file) != split.file_size) {
+                    throw std::invalid_argument("Parquet file size differs from the Iceberg split");
                 }
-            }
-            if (scan_) {
-                const auto rows = scan_->next();
-                if (!rows) {
-                    scan_.reset();
-                    return state_ = ScanState::running;
-                }
-                if (plan_.operation == protocol::BigintScanPlan::Operation::partial_sum) {
-                    sum_rows(*rows);
-                    return state_ = ScanState::running;
-                }
-                if (rows->empty()) {
-                    return state_ = ScanState::running;
-                }
-                pending_page_ = protocol::encode_bigint_page(*rows);
-                pending_rows_ = rows->size();
+                split.path = file.string();
+                scan_ = std::make_unique<iceberg::BigintScan>(connection_, split, plan_.field_id);
             }
         }
-        if (!results_.try_push(pending_page_)) {
-            return state_ = ScanState::blocked_on_output;
+        if (scan_) {
+            const auto rows = scan_->next();
+            if (!rows) {
+                scan_.reset();
+            } else if (plan_.operation == Operation::partial_sum) {
+                sum_rows(*rows);
+            } else {
+                publish_rows(*rows);
+            }
+            return state_ = flush_pages() ? ScanState::running : ScanState::blocked_on_output;
         }
-        output_bytes_ += pending_page_.size();
-        output_rows_ += pending_rows_;
-        pending_page_.clear();
-        return state_ = ScanState::running;
+        if (!splits_.input_complete()) {
+            return state_ = ScanState::waiting_for_input;
+        }
+        if ((plan_.operation == Operation::partial_sum || plan_.operation == Operation::final_sum) && !sum_published_) {
+            publish_rows({sum_});
+            sum_published_ = true;
+            return state_ = flush_pages() ? ScanState::running : ScanState::blocked_on_output;
+        }
+        distinct_.clear();
+        for (auto& output : results_) {
+            output->buffer.finish();
+        }
+        return state_ = ScanState::draining;
     } catch (...) {
-        scan_.reset();
-        remote_.reset();
-        pending_page_.clear();
-        splits_.cancel();
-        results_.destroy();
+        release();
         state_ = ScanState::failed;
         throw;
     }
@@ -202,33 +265,70 @@ ScanState ScanTask::step()
 
 exchange::ReadResult ScanTask::results(std::uint64_t token, std::size_t max_bytes)
 {
-    return results_.read(token, max_bytes);
+    return results(0, token, max_bytes);
 }
 
 void ScanTask::acknowledge(std::uint64_t token)
 {
-    results_.acknowledge(token);
+    acknowledge(0, token);
 }
 
 void ScanTask::finish_results()
 {
-    if (state_ == ScanState::draining) {
-        results_.destroy();
-        splits_.cancel();
-        state_ = ScanState::finished;
-    } else if (state_ != ScanState::finished && state_ != ScanState::failed) {
-        cancel();
+    finish_results(0);
+}
+
+exchange::ReadResult ScanTask::results(std::uint32_t partition, std::uint64_t token, std::size_t max_bytes)
+{
+    return results_.at(partition)->buffer.read(token, max_bytes);
+}
+
+void ScanTask::acknowledge(std::uint32_t partition, std::uint64_t token)
+{
+    results_.at(partition)->buffer.acknowledge(token);
+}
+
+void ScanTask::finish_results(std::uint32_t partition)
+{
+    if (state_ == ScanState::finished || state_ == ScanState::failed || state_ == ScanState::canceled) {
+        return;
+    }
+    auto& output = *results_.at(partition);
+    output.closed = true;
+    output.pending.clear();
+    output.buffer.destroy();
+    if (std::all_of(results_.begin(), results_.end(), [](const auto& entry) { return entry->closed; })) {
+        const bool drained = state_ == ScanState::draining;
+        release();
+        state_ = drained ? ScanState::finished : ScanState::canceled;
+    }
+}
+
+std::size_t ScanTask::buffered_bytes() const
+{
+    std::size_t bytes = 0;
+    for (const auto& output : results_) {
+        bytes += output->buffer.buffered_bytes();
+    }
+    return bytes;
+}
+
+void ScanTask::release()
+{
+    scan_.reset();
+    remotes_.clear();
+    std::unordered_set<std::optional<std::int64_t>>().swap(distinct_);
+    splits_.cancel();
+    for (auto& output : results_) {
+        output->pending.clear();
+        output->buffer.destroy();
     }
 }
 
 void ScanTask::cancel()
 {
     if (state_ != ScanState::finished && state_ != ScanState::failed) {
-        scan_.reset();
-        remote_.reset();
-        pending_page_.clear();
-        splits_.cancel();
-        results_.destroy();
+        release();
         state_ = ScanState::canceled;
     }
 }
