@@ -51,6 +51,8 @@ python3 deploy/java-reference/run_local_iceberg.py \
 
 加上 `--position-delete` 会由 Java Worker 在脚本生成的样本表上删除 `id=4`，检查 Iceberg 保留原有数据行并增加一份 Parquet 位置删除文件，再对照旧快照、删除后投影、过滤及 SUM。Worker 按原始数据文件路径及文件内绝对行号应用删除，每个 split 最多接受 64 个删除文件、合计 262144 条删除记录。等值删除与 v3 deletion vector 仍会显式拒绝。
 
+加上 `--schema-evolution` 会改名 `region`，新增可空 BIGINT 和 VARCHAR 列，再追加一份新数据文件。脚本使用原版 Trino 对照旧快照和新快照，并检查过滤及 SUM。旧文件按 Iceberg 字段 ID 读取改名前的列。对于只有新文件包含的字段，Worker 根据 Coordinator 固定的 Iceberg schema 给旧文件补类型正确的 NULL。缺列补值限于无初始默认值的可空顶层字段，要求 Parquet 顶层字段 ID 完整。
+
 纯 Java REST/S3 基线可独立运行。
 
 ```sh

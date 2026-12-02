@@ -626,7 +626,15 @@ BigintScanPlan decode_bigint_scan_plan(std::string_view fragment, std::string_vi
     if (yyjson_obj_size(assignments) != declared.size()) {
         throw std::invalid_argument("Iceberg scan assignments differ from its declared symbols");
     }
-    const auto field_id = [&](ScanSymbol symbol) {
+    std::unique_ptr<yyjson_doc, decltype(&yyjson_doc_free)> schema(nullptr, yyjson_doc_free);
+    if (present(iceberg, "tableSchemaJson")) {
+        const auto schema_json = string_field(iceberg, "tableSchemaJson");
+        schema.reset(yyjson_read(schema_json.data(), schema_json.size(), YYJSON_READ_NOFLAG));
+        if (!schema || string_field(yyjson_doc_get_root(schema.get()), "type") != "struct") {
+            throw std::invalid_argument("Expected an Iceberg table schema");
+        }
+    }
+    const auto field_projection = [&](ScanSymbol symbol) {
         if (std::count(declared.begin(), declared.end(), symbol) != 1) {
             throw std::invalid_argument("Iceberg scan does not declare the projected symbol");
         }
@@ -642,7 +650,22 @@ BigintScanPlan decode_bigint_scan_plan(std::string_view fragment, std::string_vi
             id == 0 || id > std::numeric_limits<std::int32_t>::max()) {
             throw std::invalid_argument("Invalid Iceberg BIGINT field identity");
         }
-        return static_cast<std::int32_t>(id);
+        const auto type = symbol.type == "bigint" ? iceberg::ColumnType::bigint : iceberg::ColumnType::varchar;
+        iceberg::ColumnProjection result{static_cast<std::int32_t>(id), type};
+        if (schema) {
+            const auto fields = array_field(yyjson_doc_get_root(schema.get()), "fields");
+            std::size_t index, count;
+            yyjson_val* field;
+            yyjson_arr_foreach(fields, index, count, field) {
+                if (uint_field(field, "id") == id) {
+                    const auto expected = type == iceberg::ColumnType::bigint ? "long" : "string";
+                    result.missing_is_null = yyjson_equals_str(yyjson_obj_get(field, "type"), expected) &&
+                        yyjson_is_false(property(field, "required")) && !present(field, "initial-default");
+                    break;
+                }
+            }
+        }
+        return result;
     };
     if (!varchar_projection) {
         layout.clear();
@@ -652,11 +675,12 @@ BigintScanPlan decode_bigint_scan_plan(std::string_view fragment, std::string_vi
     }
     std::vector<iceberg::ColumnProjection> columns;
     for (const auto symbol : layout) {
-        columns.push_back({field_id(symbol), symbol.type == "bigint" ? iceberg::ColumnType::bigint : iceberg::ColumnType::varchar});
+        columns.push_back(field_projection(symbol));
     }
     std::optional<iceberg::BigintPredicate> predicate;
     if (filter) {
-        predicate = iceberg::BigintPredicate{field_id({filter->left, "bigint"}), field_id({filter->right, "bigint"}), filter->operation};
+        predicate = iceberg::BigintPredicate{field_projection({filter->left, "bigint"}),
+                                            field_projection({filter->right, "bigint"}), filter->operation};
     }
     return {std::string(node), std::move(columns), operation, {}, std::move(buckets), predicate, hash_channel, {}, varchar_projection};
 }

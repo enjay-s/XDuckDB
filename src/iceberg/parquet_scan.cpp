@@ -2,6 +2,9 @@
 
 #include "engine/bigint_chunk.hpp"
 
+#include <algorithm>
+#include <cctype>
+#include <limits>
 #include <stdexcept>
 #include <string_view>
 #include <unordered_map>
@@ -52,42 +55,86 @@ std::string quote_identifier(std::string_view name)
     return quoted + '"';
 }
 
-std::unordered_map<std::int32_t, std::string> field_names(
-    duckdb_connection connection, const std::string& path, const std::vector<ColumnProjection>& columns)
+std::unordered_map<std::int32_t, std::string> field_expressions(
+    duckdb_connection connection, const std::string& path, const std::vector<ColumnProjection>& columns,
+    bool data_file = false, bool has_deletes = false)
 {
-    std::string filter;
-    std::unordered_map<std::int32_t, ColumnType> requested;
-    for (const auto& [id, type] : columns) {
-        if (id <= 0) {
-            throw std::invalid_argument("Expected a positive Iceberg field ID");
-        }
-        const auto [entry, added] = requested.emplace(id, type);
-        if (!added && entry->second != type) {
-            throw std::invalid_argument("Iceberg field ID has conflicting projection types");
-        }
-        if (!filter.empty()) {
-            filter += ", ";
-        }
-        filter += std::to_string(id);
-    }
     Result schema(connection,
-        "SELECT field_id, name, duckdb_type = 'VARCHAR' FROM parquet_schema(?) WHERE coalesce(num_children, 0) = 0 "
-        "AND ((type = 'INT64' AND duckdb_type = 'BIGINT') OR (type = 'BYTE_ARRAY' AND duckdb_type = 'VARCHAR')) "
-        "AND field_id IN (" + filter + ")", path);
-    std::unordered_map<std::int32_t, std::string> names;
-    for (idx_t row = 0; row < duckdb_row_count(&schema.value); ++row) {
-        const auto id = duckdb_value_int32(&schema.value, 0, row);
-        const auto value = duckdb_value_string(&schema.value, 1, row);
-        std::unique_ptr<char, decltype(&duckdb_free)> name(value.data, duckdb_free);
-        const auto type = duckdb_value_boolean(&schema.value, 2, row) ? ColumnType::varchar : ColumnType::bigint;
-        if (requested.at(id) != type || !name || !names.emplace(id, quote_identifier({name.get(), value.size})).second) {
-            throw std::invalid_argument("Parquet field ID must identify one scalar field");
+        "SELECT field_id, name, coalesce(num_children, 0), type, duckdb_type, repetition_type "
+        "FROM parquet_schema(?) ORDER BY column_id", path);
+    const auto size = duckdb_row_count(&schema.value);
+    if (size < 2 || duckdb_value_int64(&schema.value, 2, 0) <= 0) {
+        throw std::invalid_argument("Expected a nonempty Parquet schema");
+    }
+    const auto text = [&](idx_t column, idx_t row) {
+        const auto value = duckdb_value_string(&schema.value, column, row);
+        std::unique_ptr<char, decltype(&duckdb_free)> owner(value.data, duckdb_free);
+        return owner ? std::string(owner.get(), value.size) : std::string{};
+    };
+    std::unordered_map<std::int32_t, idx_t> fields;
+    std::unordered_set<std::int64_t> nested_fields;
+    std::unordered_set<std::string> column_names;
+    bool all_top_level_ids = true;
+    std::uint64_t descendants = 0;
+    std::uint64_t top_level_columns = 0;
+    for (idx_t row = 1; row < size; ++row) {
+        const auto children = duckdb_value_int64(&schema.value, 2, row);
+        if (children < 0 || static_cast<std::uint64_t>(children) > size - row - 1) {
+            throw std::invalid_argument("Invalid Parquet schema tree");
+        }
+        const auto id = duckdb_value_int64(&schema.value, 0, row);
+        if (descendants != 0) {
+            descendants = descendants - 1 + children;
+            if (id > 0) {
+                nested_fields.insert(id);
+            }
+            continue;
+        }
+        descendants = children;
+        ++top_level_columns;
+        auto name = text(1, row);
+        std::transform(name.begin(), name.end(), name.begin(), [](unsigned char ch) { return std::tolower(ch); });
+        if (name.empty() || !column_names.insert(name).second ||
+            (data_file && (name == "file_row_group_number" || (has_deletes && name == "file_row_number")))) {
+            throw std::invalid_argument("Ambiguous Parquet column name");
+        }
+        if (id <= 0 || id > std::numeric_limits<std::int32_t>::max()) {
+            all_top_level_ids = false;
+        } else if (!fields.emplace(id, row).second) {
+            throw std::invalid_argument("Duplicate top-level Parquet field ID");
         }
     }
-    if (names.size() != requested.size()) {
-        throw std::invalid_argument("Expected a scalar BIGINT or VARCHAR Parquet field");
+    if (descendants != 0 || top_level_columns != duckdb_value_uint64(&schema.value, 2, 0)) {
+        throw std::invalid_argument("Invalid Parquet schema tree");
     }
-    return names;
+    std::unordered_map<std::int32_t, std::string> expressions;
+    for (const auto& column : columns) {
+        const auto id = column.field_id;
+        if (id <= 0 || nested_fields.count(id) != 0) {
+            throw std::invalid_argument("Expected a positive top-level Iceberg field ID");
+        }
+        const bool varchar = column.type == ColumnType::varchar;
+        const auto found = fields.find(id);
+        if (found == fields.end()) {
+            if (!column.missing_is_null || !all_top_level_ids) {
+                throw std::invalid_argument("Required Parquet field is absent or file field IDs are incomplete");
+            }
+            const std::string_view expression = varchar ? "NULL::VARCHAR" : "NULL::BIGINT";
+            const auto [entry, inserted] = expressions.emplace(id, expression);
+            if (!inserted && entry->second != expression) {
+                throw std::invalid_argument("Missing Iceberg field ID has conflicting types");
+            }
+            continue;
+        }
+        const auto row = found->second;
+        if (duckdb_value_int64(&schema.value, 2, row) != 0 || text(5, row) == "REPEATED" ||
+            text(3, row) != (varchar ? "BYTE_ARRAY" : "INT64") ||
+            text(4, row) != (varchar ? "VARCHAR" : "BIGINT")) {
+            throw std::invalid_argument("Parquet field ID has an incompatible physical or logical type");
+        }
+        expressions.emplace(id, quote_identifier(text(1, row)));
+    }
+    return expressions;
 }
 
 const char* comparison_operator(Comparison operation)
@@ -145,7 +192,7 @@ struct DeletePositions {
             if (parquet_record_count(connection, file.path, file.file_size) != file.record_count) {
                 throw std::invalid_argument("Iceberg position delete record count differs from the Parquet footer");
             }
-            const auto names = field_names(connection, file.path, fields);
+            const auto names = field_expressions(connection, file.path, fields);
             Result rows(connection, "SELECT " + names.at(fields[0].field_id) + ", " + names.at(fields[1].field_id) +
                         " FROM read_parquet(?, hive_partitioning = false)", file.path, true);
             std::uint64_t seen = 0;
@@ -222,10 +269,10 @@ ParquetScan::ParquetScan(duckdb_connection connection, const Split& split, const
     }
     auto ids_to_read = projection;
     if (predicate) {
-        ids_to_read.push_back({predicate->left_field, ColumnType::bigint});
-        ids_to_read.push_back({predicate->right_field, ColumnType::bigint});
+        ids_to_read.push_back(predicate->left);
+        ids_to_read.push_back(predicate->right);
     }
-    const auto names = field_names(connection, split.path, ids_to_read);
+    const auto names = field_expressions(connection, split.path, ids_to_read, true, has_deletes);
     std::string columns;
     for (const auto& field : projection) {
         if (!columns.empty()) {
@@ -258,19 +305,12 @@ ParquetScan::ParquetScan(duckdb_connection connection, const Split& split, const
     auto sql = "SELECT " + columns + " FROM read_parquet(?, hive_partitioning = false) "
                "WHERE file_row_group_number IN (" + ids + ")";
     if (predicate) {
-        const auto& left = names.at(predicate->left_field);
-        const auto& right = names.at(predicate->right_field);
+        const auto& left = names.at(predicate->left.field_id);
+        const auto& right = names.at(predicate->right.field_id);
         sql += " AND " + left + " " + comparison_operator(predicate->operation) + " " + right;
     }
     DeletePositions positions;
     if (has_deletes) {
-        // 物理列可以与虚拟列同名。先拒绝歧义，避免按业务列值误删行。
-        Result collision(connection,
-            "SELECT 1 FROM parquet_schema(?) WHERE lower(name) IN ('file_row_number', 'file_row_group_number') LIMIT 1",
-            split.path);
-        if (duckdb_row_count(&collision.value) != 0) {
-            throw std::invalid_argument("Parquet column conflicts with a virtual row-number or row-group column");
-        }
         positions.load(connection, split);
         if (positions.list) {
             sql += " AND file_row_number NOT IN (SELECT unnest(?::BIGINT[]))";

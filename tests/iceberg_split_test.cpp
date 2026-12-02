@@ -230,6 +230,35 @@ void varchar_projection(duckdb_connection connection)
     std::filesystem::remove(path);
 }
 
+void nullable_field_evolution(duckdb_connection connection)
+{
+    using xduckdb::iceberg::ColumnType;
+    using xduckdb::iceberg::ParquetScan;
+    const std::filesystem::path path = "iceberg-old-schema-fixture.parquet";
+    query(connection,
+        "COPY (SELECT 7::BIGINT AS old_name, 'old' AS payload) TO 'iceberg-old-schema-fixture.parquet' "
+        "(FORMAT parquet, FIELD_IDS {old_name: 17, payload: 18})");
+    const auto size = std::filesystem::file_size(path);
+    const xduckdb::iceberg::Split split{path.string(), 0, size, size};
+    const auto rows = xduckdb::iceberg::scan_bigint(connection, split, 17);
+    require(rows == xduckdb::protocol::BigintColumn{7}, "Existing fields are bound by ID");
+    ParquetScan scan(connection, split, {{99, ColumnType::bigint, true}, {100, ColumnType::varchar, true}});
+    const auto page = scan.next_projection(1024);
+    const xduckdb::protocol::BigintColumn number{std::nullopt};
+    const xduckdb::protocol::VarcharColumn text{std::nullopt};
+    require(page && page->rows == 1 && page->bytes == xduckdb::protocol::encode_projection({number, text}, 1)
+            && !scan.next_projection(1024), "A file missing all selected optional fields must still contribute its row");
+    for (const auto& field : {xduckdb::iceberg::ColumnProjection{99, ColumnType::bigint},
+                              xduckdb::iceberg::ColumnProjection{18, ColumnType::bigint, true}}) {
+        try {
+            ParquetScan invalid(connection, split, {field});
+            throw std::runtime_error("A missing required or physically incompatible field was accepted");
+        } catch (const std::invalid_argument&) {
+        }
+    }
+    std::filesystem::remove(path);
+}
+
 void parquet(duckdb_connection connection)
 {
     const std::filesystem::path path = "iceberg-split-fixture.parquet";
@@ -313,6 +342,18 @@ void parquet(duckdb_connection connection)
                 "baseColumnIdentity":{"id":17,"typeCategory":"PRIMITIVE"}}}
         }
     })";
+    const auto schema_plan = [&](std::string_view field_properties) {
+        auto with_schema = fragment;
+        const std::string marker = "\"storageProperties\":{}";
+        const std::string schema = R"("tableSchemaJson":"{\"type\":\"struct\",\"fields\":[{\"id\":17,\"type\":\"long\",)" +
+            std::string(field_properties) + R"(}]}","storageProperties":{})";
+        with_schema.replace(with_schema.find(marker), marker.size(), schema);
+        return xduckdb::protocol::decode_bigint_scan_plan(with_schema, "lake:normal:example");
+    };
+    require(schema_plan(R"(\"required\":false)").columns.at(0).missing_is_null &&
+            !schema_plan(R"(\"required\":true)").columns.at(0).missing_is_null &&
+            !schema_plan(R"(\"required\":false,\"initial-default\":42)").columns.at(0).missing_is_null,
+            "Only optional Iceberg fields without an initial default may synthesize a missing NULL");
     const std::string prefix = R"({"extraCredentials":{},"tableCredentials":{},"dynamicFilterDomains":{},
         "outputIds":{"@type":"pipelined","version":1,"type":"PARTITIONED","noMoreBufferIds":true,"buffers":{"0":0}},
         "speculative":false,"fragment":)";
@@ -466,6 +507,7 @@ int main(int argc, char** argv)
         parquet(connection);
         partitioned_join(database);
         varchar_projection(connection);
+        nullable_field_evolution(connection);
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
         duckdb_disconnect(&connection);

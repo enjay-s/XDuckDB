@@ -10,11 +10,12 @@ enum class ColumnType { bigint, varchar };
 struct ColumnProjection {
     std::int32_t field_id;
     ColumnType type;
+    bool missing_is_null = false;
 };
 
 struct BigintPredicate {
-    std::int32_t left_field;
-    std::int32_t right_field;
+    ColumnProjection left;
+    ColumnProjection right;
     Comparison operation;
 };
 

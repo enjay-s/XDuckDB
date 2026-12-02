@@ -24,6 +24,7 @@ def main():
     parser.add_argument("--table", required=True, help="包含 BIGINT id、amount 的 Iceberg 测试表")
     parser.add_argument("--varchar-column", help="在同一快照上加验给定 VARCHAR 列和 BIGINT id")
     parser.add_argument("--position-delete", action="store_true", help="修改专用样本表，由 Java 删除 id=4 并对照前后快照")
+    parser.add_argument("--schema-evolution", action="store_true", help="修改专用样本表，验证改名、新增可空字段与时间旅行")
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
     if not re.fullmatch(r"[a-z][a-z0-9_]*(?:\.[a-z][a-z0-9_]*){2}", args.table):
@@ -36,8 +37,8 @@ def main():
     java = args.java_endpoint.rstrip("/")
     native = f"http://127.0.0.1:{args.coordinator_port}"
     table = args.table
-    catalog_schema, name = table.rsplit(".", 1)
-    snapshot_query = f'SELECT snapshot_id FROM {catalog_schema}."{name}$snapshots" ORDER BY committed_at DESC LIMIT 1'
+    catalog_schema, table_name = table.rsplit(".", 1)
+    snapshot_query = f'SELECT snapshot_id FROM {catalog_schema}."{table_name}$snapshots" ORDER BY committed_at DESC LIMIT 1'
     _, before = execute(java, snapshot_query)
     if len(before) != 1 or not isinstance(before[0][0], int):
         raise RuntimeError("Fixture has no Iceberg snapshot")
@@ -106,10 +107,11 @@ def main():
         if after != before:
             raise RuntimeError("Iceberg snapshot changed during the differential run")
         deletion = None
+        evolution = None
         if args.position_delete:
-            files_sql = f'SELECT content, sum(record_count) FROM {catalog_schema}."{name}$files" GROUP BY content'
+            files_sql = f'SELECT content, sum(record_count) FROM {catalog_schema}."{table_name}$files" GROUP BY content'
             _, files_before = execute(java, files_sql)
-            data_files_sql = f'SELECT file_path FROM {catalog_schema}."{name}$files" WHERE content = 0'
+            data_files_sql = f'SELECT file_path FROM {catalog_schema}."{table_name}$files" WHERE content = 0'
             _, data_files_before = execute(java, data_files_sql)
             _, rows_before = execute(java, f"SELECT id FROM {snapshot}")
             if sorted(files_before) != [[0, 5]] or sorted(rows_before) != [[1], [2], [3], [4], [5]]:
@@ -123,7 +125,7 @@ def main():
             deleted_snapshot = snapshots[0][0]
             if deleted_snapshot == snapshot_id:
                 raise RuntimeError("DELETE did not produce a new snapshot")
-            _, delete_files = execute(java, f'SELECT file_format, record_count FROM {catalog_schema}."{name}$files" WHERE content = 1')
+            _, delete_files = execute(java, f'SELECT file_format, record_count FROM {catalog_schema}."{table_name}$files" WHERE content = 1')
             if delete_files != [["PARQUET", 1]]:
                 raise RuntimeError(f"Expected one Parquet position-delete file: {delete_files}")
             deleted = f"{table} FOR VERSION AS OF {deleted_snapshot}"
@@ -144,10 +146,45 @@ def main():
                 if sorted(baseline[name][1]) != expected:
                     raise RuntimeError(f"{name}: unexpected Java rows {baseline[name]}")
                 deletion["queries"].append(run((name, sql, stages, consumers)))
+        if args.schema_evolution:
+            ids = [1, 2, 3, 5] if deletion else [1, 2, 3, 4, 5]
+            _, existing = execute(java, f"SELECT id FROM {table}")
+            if sorted(existing) != [[value] for value in ids]:
+                raise RuntimeError("Schema evolution requires the generated fixture")
+            files_sql = f'SELECT file_path FROM {catalog_schema}."{table_name}$files" WHERE content = 0'
+            _, old_files = execute(java, files_sql)
+            execute(java, f"ALTER TABLE {table} RENAME COLUMN region TO market")
+            execute(java, f"ALTER TABLE {table} ADD COLUMN bonus BIGINT")
+            execute(java, f"ALTER TABLE {table} ADD COLUMN note VARCHAR")
+            execute(java, f"INSERT INTO {table} (id, market, amount, label, bonus, note) VALUES (6, 'north', 20, 'new', 40, '新列')")
+            _, files = execute(java, files_sql)
+            if len(files) != len(old_files) + 1 or any(path not in files for path in old_files):
+                raise RuntimeError("Schema evolution must retain old data files and add one new file")
+            _, snapshots = execute(java, snapshot_query)
+            evolved_snapshot = snapshots[0][0]
+            evolved = f"{table} FOR VERSION AS OF {evolved_snapshot}"
+            old_rows = [[value, "east" if value < 4 else "west"] for value in range(1, 6)]
+            new_rows = [[value, "east" if value < 4 else "west", None, None] for value in ids]
+            new_rows.append([6, "north", 40, "新列"])
+            cases = [
+                ("old_schema", f"SELECT id, region FROM {snapshot}", old_rows, 1, 0),
+                ("evolved_schema", f"SELECT id, market, bonus, note FROM {evolved}", new_rows, 1, 0),
+                ("evolved_filter", f"SELECT id, bonus FROM {evolved} WHERE bonus > id", [[6, 40]], 1, 0),
+                ("evolved_sum", f"SELECT sum(bonus) FROM {evolved}", [[40]], 2, 1),
+            ]
+            evolution = {"snapshot_id": evolved_snapshot, "data_files_before": len(old_files),
+                         "data_files_after": len(files), "queries": []}
+            for name, sql, expected, stages, consumers in cases:
+                baseline[name] = execute(java, sql)
+                if sorted(baseline[name][1]) != expected:
+                    raise RuntimeError(f"{name}: unexpected Java rows {baseline[name]}")
+                evolution["queries"].append(run((name, sql, stages, consumers)))
     with args.output.open("x") as output:
         report = {"snapshot_id": snapshot_id, "queries": results}
         if deletion:
             report["position_delete"] = deletion
+        if evolution:
+            report["schema_evolution"] = evolution
         json.dump(report, output, indent=2)
         output.write("\n")
     for result in results:
@@ -155,6 +192,9 @@ def main():
     if deletion:
         for result in deletion["queries"]:
             print(f"position_delete/{result['name']}: {result['query_id']}, {len(result['rows'])} rows")
+    if evolution:
+        for result in evolution["queries"]:
+            print(f"schema_evolution/{result['name']}: {result['query_id']}, {len(result['rows'])} rows")
 
 
 if __name__ == "__main__":

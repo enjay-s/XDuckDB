@@ -103,6 +103,7 @@ def main():
     parser.add_argument("--worker", type=Path, required=True)
     parser.add_argument("--output-dir", type=Path, required=True, help="尚未创建的目录，用于配置、日志和差分结果")
     parser.add_argument("--position-delete", action="store_true", help="额外验证 Java 写入的 Parquet 位置删除")
+    parser.add_argument("--schema-evolution", action="store_true", help="验证旧文件与新文件混读及时间旅行")
     args = parser.parse_args()
     server = args.trino_server.resolve()
     worker = args.worker.resolve()
@@ -150,6 +151,8 @@ def main():
                         "--table", table, "--varchar-column", "label", "--output", str(root / "native-differential.json")]
         if args.position_delete:
             suite.append("--position-delete")
+        if args.schema_evolution:
+            suite.append("--schema-evolution")
         subprocess.run(suite, env=env, check=True, timeout=360)
     identity = {"trino": "484", "worker_sha256": sha256(worker),
                 "files": {name: sha256(root / name) for name in ("java-fixture.json", "native-differential.json")}}
