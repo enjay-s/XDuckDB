@@ -21,3 +21,26 @@ jobs:
         run: CMAKE_BUILD_PARALLEL_LEVEL=2 cmake --build build/release --parallel 2
       - name: 组件测试
         run: ctest --test-dir build/release --output-on-failure
+
+  java-reference:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: 启动原版 Trino Iceberg 对照
+        run: docker compose -f deploy/java-reference/compose.yaml up -d
+      - name: 核对行集和任务落点
+        run: python3 deploy/java-reference/verify.py --output test/localrun/java-reference/result.json
+      - name: 收集容器日志
+        if: always()
+        run: |
+          mkdir -p test/localrun/java-reference
+          docker compose -f deploy/java-reference/compose.yaml logs --no-color > test/localrun/java-reference/compose.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: trino-484-iceberg-reference
+          path: test/localrun/java-reference/
+      - name: 停止对照容器
+        if: always()
+        run: docker compose -f deploy/java-reference/compose.yaml down -v

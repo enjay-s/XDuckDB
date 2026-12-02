@@ -32,3 +32,12 @@ bash tests/page-oracle.sh /path/to/trino-server-484/lib \
 
 - [XDuckDB](https://github.com/enjay-s/XDuckDB) 存放 Worker 实现、测试和构建入口。
 - [Trino](https://github.com/enjay-s/trino) 用于跟踪公开 Trino 基线与需要独立评审的兼容工作。上游为 [trinodb/trino](https://github.com/trinodb/trino)。
+
+## 原版 Trino 的 Iceberg 对照入口
+
+```sh
+docker compose -f deploy/java-reference/compose.yaml up -d
+python3 deploy/java-reference/verify.py --output test/localrun/java-reference/result.json
+```
+
+对照入口用一个 Coordinator、两个 Java Worker、公开 Iceberg REST fixture 和 SeaweedFS 建立独立实验环境。脚本验证结果、快照、文件和 Task 落点，用于给后续 XDuckDB 端到端测试提供真实基线。实验栈的固定凭据仅用于 Compose 内部，Coordinator 只绑定本机端口。

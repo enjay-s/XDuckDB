@@ -1,0 +1,58 @@
+name: xduckdb-java-reference
+
+x-trino: &trino
+  image: trinodb/trino:484@sha256:0d22d9d4333a49dbb3194118d9a14e6726ed90f7eb76afdfe883df90a8b6ece1
+  depends_on:
+    catalog:
+      condition: service_healthy
+  environment:
+    CATALOG_MANAGEMENT: static
+
+services:
+  coordinator:
+    <<: *trino
+    hostname: coordinator
+    ports:
+      - "127.0.0.1:${TRINO_REFERENCE_PORT:-18080}:8080"
+    volumes:
+      - ./config/coordinator.properties:/etc/trino/config.properties:ro
+      - ./config/iceberg.properties:/etc/trino/catalog/lake.properties:ro
+
+  worker-a:
+    <<: *trino
+    hostname: worker-a
+    volumes:
+      - ./config/worker.properties:/etc/trino/config.properties:ro
+      - ./config/iceberg.properties:/etc/trino/catalog/lake.properties:ro
+
+  worker-b:
+    <<: *trino
+    hostname: worker-b
+    volumes:
+      - ./config/worker.properties:/etc/trino/config.properties:ro
+      - ./config/iceberg.properties:/etc/trino/catalog/lake.properties:ro
+
+  catalog:
+    image: apache/iceberg-rest-fixture:1.10.1@sha256:f7d679d30ac9c640bdeb2c015dff533cd3c8f1c7d491ebcb5d436f9a42db1d6f
+    environment:
+      AWS_ACCESS_KEY_ID: xduckdb-fixture
+      AWS_SECRET_ACCESS_KEY: xduckdb-local-fixture
+      AWS_REGION: us-east-1
+      CATALOG_WAREHOUSE: s3://warehouse/
+      CATALOG_IO__IMPL: org.apache.iceberg.aws.s3.S3FileIO
+      CATALOG_S3_ENDPOINT: http://storage:8333
+      CATALOG_S3_PATH__STYLE__ACCESS: "true"
+    depends_on:
+      - storage
+
+  storage:
+    image: chrislusf/seaweedfs:4.25@sha256:c42a5268ca13fcb65e0fae925886b107f4bf294d8db15e1be5509d55104eb509
+    command: ["mini", "-dir=/data", "-bucket=warehouse"]
+    environment:
+      AWS_ACCESS_KEY_ID: xduckdb-fixture
+      AWS_SECRET_ACCESS_KEY: xduckdb-local-fixture
+    volumes:
+      - warehouse:/data
+
+volumes:
+  warehouse:
