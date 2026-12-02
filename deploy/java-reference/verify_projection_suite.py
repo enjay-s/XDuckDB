@@ -1,6 +1,7 @@
 """在同一 Iceberg 快照上对照扫描、聚合及双路 HASH 交换的分区 Join。"""
 
 import argparse
+import ipaddress
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 import json
@@ -18,6 +19,9 @@ def main():
     parser.add_argument("--worker", required=True)
     parser.add_argument("--warehouse", type=Path, required=True)
     parser.add_argument("--coordinator-port", type=int, required=True)
+    parser.add_argument("--coordinator-host", default="127.0.0.1")
+    parser.add_argument("--native-endpoints", nargs=2, metavar=("WORKER_A", "WORKER_B"), help="两组固定 IPv4:port")
+    parser.add_argument("--worker-netns-pids", nargs=2, type=int, metavar=("PID_A", "PID_B"))
     parser.add_argument("--environment", required=True)
     parser.add_argument("--catalog-id", default="lake:normal:default")
     parser.add_argument("--java-endpoint", required=True)
@@ -35,9 +39,31 @@ def main():
         parser.error("Expected an unquoted VARCHAR column")
     if args.output.exists() or not os.environ.get("XDUCKDB_TRINO_SHARED_SECRET"):
         parser.error("An unused output path and a local Trino shared secret are required")
+    try:
+        args.coordinator_host = str(ipaddress.IPv4Address(args.coordinator_host))
+        worker_addresses = [("127.0.0.1", 0)] * 2
+        if args.native_endpoints:
+            worker_addresses = []
+            for endpoint in args.native_endpoints:
+                host, port = endpoint.split(":")
+                worker_addresses.append((str(ipaddress.IPv4Address(host)), int(port)))
+            if len(set(worker_addresses)) != 2 or any(not 1 <= port <= 65535 for _, port in worker_addresses):
+                raise ValueError("Expected two distinct fixed Worker endpoints")
+    except ValueError as error:
+        parser.error(str(error))
+    if args.coordinator_host != "127.0.0.1" and not args.native_endpoints:
+        parser.error("A non-loopback Coordinator requires explicit Worker endpoints")
+    if args.worker_netns_pids and (not args.native_endpoints or any(pid <= 1 for pid in args.worker_netns_pids)):
+        parser.error("Worker network namespaces require valid process IDs and fixed Worker endpoints")
+    namespaces = {}
+    if args.worker_netns_pids:
+        namespaces = {node: os.readlink(f"/proc/{pid}/ns/net") for node, pid in zip(
+            ("coordinator", "native-a", "native-b"), (os.getpid(), *args.worker_netns_pids))}
+        if len(set(namespaces.values())) != 3:
+            parser.error("Coordinator and Workers must use three different network namespaces")
 
     java = args.java_endpoint.rstrip("/")
-    native = f"http://127.0.0.1:{args.coordinator_port}"
+    native = f"http://{args.coordinator_host}:{args.coordinator_port}"
     table = args.table
     catalog_schema, table_name = table.rsplit(".", 1)
     snapshot_query = f'SELECT snapshot_id FROM {catalog_schema}."{table_name}$snapshots" ORDER BY committed_at DESC LIMIT 1'
@@ -60,8 +86,12 @@ def main():
 
     nodes = ("native-a", "native-b")
     with ExitStack() as stack:
-        ports = [start_worker(stack, args, node) for node in nodes]
-        uris = {f"http://127.0.0.1:{port}" for port in ports}
+        peers = ",".join(f"{host}:{port}" for host, port in worker_addresses) if args.native_endpoints else ""
+        endpoints = {}
+        for node, (host, port), pid in zip(nodes, worker_addresses, args.worker_netns_pids or [None, None]):
+            bound_port = start_worker(stack, args, node, host, port, peers, pid)
+            endpoints[node] = f"http://{host}:{bound_port}"
+        uris = set(endpoints.values())
         deadline = time.monotonic() + 45
         announced_at = None
         while True:
@@ -89,6 +119,8 @@ def main():
             valid_nodes = len(tasks) == 1 and actual_nodes <= set(nodes) if single_partition else actual_nodes == set(nodes)
             if not valid_nodes or any(task[3] != "FINISHED" for task in tasks):
                 raise RuntimeError(f"{name}: unexpected task placement or state {tasks}")
+            if any(result["task_endpoints"].get(task[1]) != f"{endpoints[task[2]]}/v1/task/{task[1]}" for task in tasks):
+                raise RuntimeError(f"{name}: TaskInfo self does not match the announced Worker endpoints")
             if len({task[0] for task in tasks}) != stages or len(result["exchange_consumers"]) != consumers:
                 raise RuntimeError(f"{name}: unexpected stage or exchange consumer count")
             if consumers and {producer[1] for producer in result["exchange_producers"]} != set(nodes):
@@ -215,7 +247,9 @@ def main():
                     raise RuntimeError(f"{name}: unexpected Java rows {baseline[name]}")
                 partitioned["queries"].append(run((name, sql, stages, consumers), single_partition))
     with args.output.open("x") as output:
-        report = {"snapshot_id": snapshot_id, "queries": results}
+        report = {"snapshot_id": snapshot_id, "worker_endpoints": endpoints, "queries": results}
+        if namespaces:
+            report["network_namespaces"] = namespaces
         if deletion:
             report["position_delete"] = deletion
         if evolution:

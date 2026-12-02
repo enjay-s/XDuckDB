@@ -14,11 +14,16 @@ from urllib.error import HTTPError
 from verify import execute, fetch
 
 
-def start_worker(stack, args, node_id):
+def start_worker(stack, args, node_id, host="127.0.0.1", listen_port=0, peers="", netns_pid=None):
+    env = dict(os.environ, XDUCKDB_WORKER_HOST=host, XDUCKDB_EXCHANGE_PEERS=peers)
+    env["XDUCKDB_COORDINATOR_HOST"] = getattr(args, "coordinator_host", "127.0.0.1")
+    command = [args.worker, str(listen_port), args.catalog_id, str(args.warehouse), str(args.coordinator_port),
+               node_id, args.environment]
+    if netns_pid is not None:
+        command = ["nsenter", f"--net=/proc/{netns_pid}/ns/net", "--", *command]
     worker = subprocess.Popen(
-        [args.worker, "0", args.catalog_id, str(args.warehouse), str(args.coordinator_port),
-         node_id, args.environment],
-        stdout=subprocess.PIPE, text=True,
+        command,
+        stdout=subprocess.PIPE, text=True, env=env,
     )
 
     def stop():
@@ -42,12 +47,14 @@ def run_query(endpoint, sql, session=None):
     if query["state"] != "FINISHED":
         raise RuntimeError(f"{query_id}: expected FINISHED, got {query['state']}")
     tasks = []
+    task_endpoints = {}
     edges = []
     producers = []
     for stage in query["stages"]["stages"]:
         for item in stage["tasks"]:
             status = item["taskStatus"]
             tasks.append([stage["stageId"], status["taskId"], status["nodeId"], status["state"]])
+            task_endpoints[status["taskId"]] = status["self"]
             stats = item["stats"]
             size = stats["internalNetworkInputDataSize"]
             if size != "0B":
@@ -55,6 +62,7 @@ def run_query(endpoint, sql, session=None):
             if stage["stageId"] != query["stages"]["outputStageId"] and stats["outputPositions"]:
                 producers.append([status["taskId"], status["nodeId"], stats["outputPositions"]])
     return {"query_id": query_id, "rows": actual, "output_stage": query["stages"]["outputStageId"], "tasks": sorted(tasks),
+            "task_endpoints": task_endpoints,
             "exchange_consumers": sorted(edges), "exchange_producers": sorted(producers)}
 
 

@@ -102,6 +102,39 @@ void protocol()
     }
 }
 
+void direct_exchange_location()
+{
+    using xduckdb::protocol::decode_iceberg_task_update;
+    using xduckdb::protocol::RemoteSplit;
+    const auto request = [](const std::string& uri) {
+        return R"({"extraCredentials":{},"tableCredentials":{},"dynamicFilterDomains":{},"speculative":false,
+            "fragment":{"id":"0"},"splitAssignments":[{"planNodeId":"17","noMoreSplits":true,"splits":[{
+            "sequenceId":1,"planNodeId":"17","split":{"catalogHandle":"$remote:normal:remote","connectorSplit":{
+            "@type":"system:io.trino.split.RemoteSplit","exchangeInput":{"@type":"direct",
+            "taskId":"fixture.1.0.0","location":")" + uri + R"("}}}}]}]})";
+    };
+    const auto valid = decode_iceberg_task_update(
+        request("http://192.0.2.2:8080/v1/task/fixture.1.0.0/results/1"), "lake:normal:default");
+    const auto split = std::get<RemoteSplit>(valid.assignments.at(0).splits.at(0));
+    require(split.host == "192.0.2.2" && split.port == 8080 && split.buffer == 1,
+            "Direct exchange must retain the producer endpoint and partition");
+    auto changed = split;
+    changed.host = "192.0.2.3";
+    require(!(changed == split), "An endpoint change must invalidate a replayed split");
+    for (const std::string uri : {
+             "http://192.0.2.2:8080/v1/task/fixture.2.0.0/results/1",
+             "http://192.0.2.2:8080/v1/task/fixture.1.0.0/results/1?debug=1",
+             "http://worker.example:8080/v1/task/fixture.1.0.0/results/1",
+             "http://192.0.2.2@192.0.2.3:8080/v1/task/fixture.1.0.0/results/1",
+             "http://192.0.2.2:65536/v1/task/fixture.1.0.0/results/1"}) {
+        try {
+            decode_iceberg_task_update(request(uri), "lake:normal:default");
+            throw std::runtime_error("Invalid direct exchange URI was accepted");
+        } catch (const std::invalid_argument&) {
+        }
+    }
+}
+
 void result_buffer()
 {
     xduckdb::exchange::ResultBuffer buffer(6);
@@ -532,6 +565,7 @@ int main(int argc, char** argv)
                 "Usage: iceberg_split_test [--make-fixture | <java-page> <native-page>]");
         split_boundaries();
         protocol();
+        direct_exchange_location();
         result_buffer();
         identity_partitions();
         task_splits();

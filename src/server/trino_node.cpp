@@ -1,10 +1,12 @@
 #include "server/trino_node.hpp"
+#include "protocol/ipv4.hpp"
 
 #include "httplib.hpp"
 #include "yyjson.hpp"
 
 #include <algorithm>
 #include <chrono>
+#include <charconv>
 #include <cstdint>
 #include <memory>
 #include <stdexcept>
@@ -86,12 +88,43 @@ bool node_name(std::string_view name)
 }
 
 TrinoNode::TrinoNode(int coordinator_port, std::string node_id, std::string environment,
-                     std::string_view shared_secret)
-    : coordinator_port_(coordinator_port), node_id_(std::move(node_id)), environment_(std::move(environment))
+                     std::string_view shared_secret, std::string coordinator_host, std::string worker_host,
+                     std::string_view exchange_peers)
+    : coordinator_port_(coordinator_port), node_id_(std::move(node_id)), environment_(std::move(environment)),
+      coordinator_host_(std::move(coordinator_host)), worker_host_(std::move(worker_host))
 {
     if (coordinator_port < 1 || coordinator_port > 65535 || !node_name(node_id_) ||
         !node_name(environment_) || shared_secret.empty() || shared_secret.size() > 4096) {
         throw std::invalid_argument("Invalid Trino coordinator port, node identity, environment or shared secret");
+    }
+    if (!protocol::valid_ipv4(coordinator_host_) || !protocol::valid_ipv4(worker_host_)) {
+        throw std::invalid_argument("Expected numeric IPv4 addresses for Coordinator and Worker");
+    }
+    if (exchange_peers.size() > 4096) {
+        throw std::invalid_argument("Exchange peer configuration exceeds the size limit");
+    }
+    while (!exchange_peers.empty()) {
+        const auto comma = exchange_peers.find(',');
+        const auto endpoint = exchange_peers.substr(0, comma);
+        const auto colon = endpoint.find(':');
+        if (colon == std::string_view::npos || !protocol::valid_ipv4(std::string(endpoint.substr(0, colon)))) {
+            throw std::invalid_argument("Expected IPv4:port in the exchange peer list");
+        }
+        int port = 0;
+        const auto end = endpoint.data() + endpoint.size();
+        const auto parsed = std::from_chars(endpoint.data() + colon + 1, end, port);
+        if (parsed.ec != std::errc{} || parsed.ptr != end || port <= 0 || port > 65535 ||
+            std::to_string(port) != endpoint.substr(colon + 1)) {
+            throw std::invalid_argument("Invalid exchange peer port");
+        }
+        exchange_peers_.emplace(endpoint);
+        if (comma == std::string_view::npos) {
+            break;
+        }
+        exchange_peers.remove_prefix(comma + 1);
+        if (exchange_peers.empty()) {
+            throw std::invalid_argument("Empty exchange peer endpoint");
+        }
     }
     // Trino 484 的 HKDF-SHA256，无显式 salt，输出为一个 SHA-256 块。
     const Key salt{};
@@ -140,12 +173,25 @@ bool TrinoNode::authenticate(std::string_view jwt) const
 
 bool TrinoNode::announce(int worker_port) const
 {
-    duckdb_httplib::Client coordinator("127.0.0.1", coordinator_port_);
+    duckdb_httplib::Client coordinator(coordinator_host_, coordinator_port_);
     coordinator.set_connection_timeout(2);
     coordinator.set_read_timeout(2);
     const auto result = coordinator.Post("/v1/announce", {{"X-Trino-Internal-Bearer", token()}},
-                                         "http://127.0.0.1:" + std::to_string(worker_port), "text/plain");
+                                         uri(worker_port), "text/plain");
     return result && result->status >= 200 && result->status < 300;
+}
+
+std::string TrinoNode::uri(int port) const
+{
+    return "http://" + worker_host_ + ":" + std::to_string(port);
+}
+
+bool TrinoNode::allows_exchange(const std::string& host, int port) const
+{
+    if (exchange_peers_.empty()) {
+        return worker_host_ == "127.0.0.1" && host == "127.0.0.1";
+    }
+    return exchange_peers_.count(host + ":" + std::to_string(port)) != 0;
 }
 
 std::string TrinoNode::info() const

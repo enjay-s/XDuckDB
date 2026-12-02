@@ -26,10 +26,12 @@ struct RemoteSplit {
     std::string producer;
     std::uint16_t port;
     std::uint32_t buffer;
+    std::string host = "127.0.0.1";
 
     bool operator==(const RemoteSplit& other) const
     {
-        return sequence == other.sequence && producer == other.producer && port == other.port && buffer == other.buffer;
+        return sequence == other.sequence && producer == other.producer && port == other.port &&
+               buffer == other.buffer && host == other.host;
     }
 };
 

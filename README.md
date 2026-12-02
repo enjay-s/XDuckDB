@@ -55,6 +55,24 @@ python3 deploy/java-reference/run_local_iceberg.py \
 
 加上 `--identity-partitions` 会生成包含三个分区文件的独立样本表，并对照分区列投影、等值筛选、`IS NULL` 和 SUM。Worker 按 `specId` 将 split 中的单值 Block 绑定到源字段 ID，再检查 Coordinator 下发的等值或 `IS NULL` 分区约束。当前支持顶层 BIGINT 和 VARCHAR identity 字段，其他 transform 与范围约束会拒绝。
 
+### 验证独立网络中的 Direct Exchange
+
+Linux 上可以用 `unshare`、`nsenter` 和 `ip` 在隔离网络中运行同一套对照。测试需要允许非特权用户命名空间，并支持 bridge 和 veth。
+
+```sh
+bash deploy/java-reference/run_network_iceberg.sh \
+  --trino-server /path/to/trino-server-484 \
+  --worker build/release/xduckdb-local-worker \
+  --output-dir test/localrun/iceberg-network \
+  --position-delete --schema-evolution --identity-partitions
+```
+
+脚本将 Native Coordinator 和两个 Worker 放入不同网络命名空间，经 veth 和桥接网络通信。报告核对各 Task 的 HTTP `self` 地址与注册端点。默认回放和本机注册仍使用 `127.0.0.1`。
+
+注册模式用 `XDUCKDB_COORDINATOR_HOST` 指定 Coordinator 的 IPv4，用 `XDUCKDB_WORKER_HOST` 指定 Worker 的监听和通告地址。非回环 Worker 需要固定监听端口和 `XDUCKDB_EXCHANGE_PEERS`，后者为逗号分隔的 `IPv4:port` 对端列表，包含当前查询可能访问的全部生产者端点。节点通信当前使用带 Trino 内部认证的 HTTP，适用于隔离的测试网络。生产 TLS 和跨物理主机仍待验收。
+
+### 纯 Java 对照
+
 纯 Java REST/S3 基线可独立运行。
 
 ```sh

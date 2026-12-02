@@ -178,12 +178,12 @@ void schedule(task::Executor& executor, const std::shared_ptr<TaskEntry>& task,
 }
 
 std::string task_status(const task::ScanTask& scan, const TaskWire& wire, std::string_view node,
-                        int port, std::string_view instance)
+                        std::string_view worker_uri, std::string_view instance)
 {
     std::ostringstream json;
     json << "{\"taskId\":\"" << wire.id << "\",\"taskInstanceId\":" << instance
          << ",\"version\":" << wire.version << ",\"state\":\"" << state_name(scan.state())
-         << "\",\"self\":\"http://127.0.0.1:" << port << "/v1/task/" << wire.id
+         << "\",\"self\":\"" << worker_uri << "/v1/task/" << wire.id
          << "\",\"nodeId\":\"" << node << "\",\"speculative\":false,\"failures\":";
     if (scan.numeric_overflow()) {
         json << R"([{"type":"XDuckDBNumericOverflow","message":"BIGINT sum overflow","suppressed":[],"stack":[],)"
@@ -280,7 +280,10 @@ void set_result_headers(Response& response, const std::string& instance, std::ui
 std::optional<task::RemotePage> fetch_remote(const TrinoNode& node, const protocol::RemoteSplit& split,
                                           std::uint64_t token, std::string_view previous_instance)
 {
-    Client producer("127.0.0.1", split.port);
+    if (!node.allows_exchange(split.host, split.port)) {
+        throw std::invalid_argument("RemoteSource endpoint is outside the configured exchange peers");
+    }
+    Client producer(split.host, split.port);
     producer.set_connection_timeout(0, 250000);
     producer.set_read_timeout(1);
     producer.set_write_timeout(1);
@@ -420,7 +423,7 @@ int serve_local(duckdb_database database, std::string catalog_id,
             respond_state(task.scan, response);
             return;
         }
-        auto status = task_status(task.scan, task.wire, node->id(), port, task.instance_id);
+        auto status = task_status(task.scan, task.wire, node->id(), node->uri(port), task.instance_id);
         response.set_content(status_only ? std::move(status) : task_info(task.scan, task.wire, status), "application/json");
     };
 
@@ -641,12 +644,13 @@ int serve_local(duckdb_database database, std::string catalog_id,
         respond(*task, response, false);
     });
 
+    const auto host = node ? node->host() : "127.0.0.1";
     if (port == 0) {
-        port = server.bind_to_any_port("127.0.0.1");
+        port = server.bind_to_any_port(host);
         if (port < 1) {
             return 1;
         }
-    } else if (!server.bind_to_port("127.0.0.1", port)) {
+    } else if (!server.bind_to_port(host, port)) {
         return 1;
     }
     std::mutex announce_mutex;

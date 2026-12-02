@@ -99,7 +99,15 @@ int main(int argc, char** argv)
         std::optional<xduckdb::server::TrinoNode> node;
         if (argc == 7) {
             const auto secret = std::getenv("XDUCKDB_TRINO_SHARED_SECRET");
-            node.emplace(parse_port(argv[4]), argv[5], argv[6], secret ? secret : "");
+            auto coordinator = environment("XDUCKDB_COORDINATOR_HOST");
+            auto worker = environment("XDUCKDB_WORKER_HOST");
+            const auto peers = environment("XDUCKDB_EXCHANGE_PEERS");
+            if (!worker.empty() && worker != "127.0.0.1" && (port == 0 || peers.empty())) {
+                throw std::invalid_argument("A non-loopback Worker requires a fixed port and explicit exchange peers");
+            }
+            node.emplace(parse_port(argv[4]), argv[5], argv[6], secret ? secret : "",
+                         coordinator.empty() ? "127.0.0.1" : coordinator,
+                         worker.empty() ? "127.0.0.1" : worker, peers);
         }
         if (duckdb_create_config(&config) != DuckDBSuccess ||
             duckdb_set_config(config, "autoinstall_known_extensions", "false") != DuckDBSuccess ||
