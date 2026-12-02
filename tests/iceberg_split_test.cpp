@@ -1,3 +1,4 @@
+#include "exchange/bigint_partition.hpp"
 #include "exchange/result_buffer.hpp"
 #include "iceberg/parquet_scan.hpp"
 #include "protocol/bigint_page.hpp"
@@ -302,6 +303,19 @@ int main(int argc, char** argv)
             output_response << xduckdb::protocol::encode_bigint_pages(batch);
             output_response.close();
             require(static_cast<bool>(output_response), "Could not write the native exchange response");
+            const xduckdb::protocol::BigintColumn keys{0, std::nullopt, -1, INT64_MIN, INT64_MAX, 1, -5, 5, 8, 123456789012345};
+            std::ofstream partitions(std::string(argv[2]) + ".partitions");
+            for (const std::uint32_t buckets : {2, 3, 8, 127}) {
+                std::vector<std::uint32_t> mapping;
+                for (std::uint32_t bucket = 0; bucket < buckets; ++bucket) {
+                    mapping.push_back((buckets - bucket) * 7);
+                }
+                for (const auto key : keys) {
+                    partitions << xduckdb::exchange::bigint_partition(key, mapping) << '\n';
+                }
+            }
+            partitions.close();
+            require(static_cast<bool>(partitions), "Could not write the native hash partitions");
             return 0;
         }
         require(argc == 1 || (argc == 2 && std::string_view(argv[1]) == "--make-fixture"),

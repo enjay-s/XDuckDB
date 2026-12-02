@@ -10,6 +10,7 @@ set(DUCKDB_EXPLICIT_VERSION v2.0.0 CACHE STRING "")
 add_subdirectory(third_party/duckdb EXCLUDE_FROM_ALL)
 
 add_library(xduckdb_worker
+    src/exchange/bigint_partition.cpp
     src/exchange/result_buffer.cpp
     src/iceberg/split.cpp
     src/iceberg/parquet_scan.cpp
