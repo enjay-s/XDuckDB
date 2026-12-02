@@ -1,0 +1,96 @@
+#include "exchange/result_buffer.hpp"
+
+#include <stdexcept>
+#include <utility>
+
+namespace xduckdb::exchange {
+
+ResultBuffer::ResultBuffer(std::size_t max_buffered_bytes) : limit_(max_buffered_bytes)
+{
+    if (limit_ == 0) {
+        throw std::invalid_argument("A Trino result buffer needs a positive byte limit");
+    }
+}
+
+bool ResultBuffer::try_push(std::string page)
+{
+    const std::lock_guard<std::mutex> lock(mutex_);
+    if (finished_ || destroyed_) {
+        throw std::logic_error("Cannot write to a closed Trino result buffer");
+    }
+    if (page.empty() || page.size() > limit_) {
+        throw std::invalid_argument("Page size cannot fit in the Trino result buffer");
+    }
+    if (page.size() > limit_ - bytes_) {
+        return false;
+    }
+    pages_.push_back(std::move(page));
+    bytes_ += pages_.back().size();
+    return true;
+}
+
+ReadResult ResultBuffer::read(std::uint64_t token, std::size_t max_bytes)
+{
+    const std::lock_guard<std::mutex> lock(mutex_);
+    acknowledge_locked(token);
+    if (token < first_token_) {
+        return {token, token, false, {}};
+    }
+    if (pages_.empty()) {
+        return {first_token_, first_token_, finished_ || destroyed_, {}};
+    }
+    ReadResult result{token, token, false, {}};
+    auto remaining = max_bytes;
+    for (const auto& page : pages_) {
+        if (!result.pages.empty() && page.size() > remaining) {
+            break;
+        }
+        result.pages.push_back(page);
+        ++result.next_token;
+        remaining = page.size() < remaining ? remaining - page.size() : 0;
+    }
+    return result;
+}
+
+void ResultBuffer::acknowledge(std::uint64_t token)
+{
+    const std::lock_guard<std::mutex> lock(mutex_);
+    acknowledge_locked(token);
+}
+
+void ResultBuffer::acknowledge_locked(std::uint64_t token)
+{
+    if (destroyed_ || token <= first_token_) {
+        return;
+    }
+    if (token - first_token_ > pages_.size()) {
+        throw std::invalid_argument("Trino result token is beyond the published pages");
+    }
+    while (first_token_ < token) {
+        bytes_ -= pages_.front().size();
+        pages_.pop_front();
+        ++first_token_;
+    }
+}
+
+void ResultBuffer::finish()
+{
+    const std::lock_guard<std::mutex> lock(mutex_);
+    finished_ = true;
+}
+
+void ResultBuffer::destroy()
+{
+    const std::lock_guard<std::mutex> lock(mutex_);
+    destroyed_ = true;
+    pages_.clear();
+    bytes_ = 0;
+}
+
+std::size_t ResultBuffer::buffered_bytes() const
+{
+    const std::lock_guard<std::mutex> lock(mutex_);
+    return bytes_;
+}
+
+}

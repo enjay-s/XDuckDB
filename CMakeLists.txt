@@ -10,6 +10,7 @@ set(DUCKDB_EXPLICIT_VERSION v2.0.0 CACHE STRING "")
 add_subdirectory(third_party/duckdb EXCLUDE_FROM_ALL)
 
 add_library(xduckdb_worker
+    src/exchange/result_buffer.cpp
     src/iceberg/split.cpp
     src/iceberg/parquet_scan.cpp
     src/protocol/bigint_page.cpp
@@ -17,7 +18,7 @@ add_library(xduckdb_worker
 target_include_directories(xduckdb_worker PUBLIC src PRIVATE
     third_party/duckdb/src/include
     third_party/duckdb/third_party/yyjson/include)
-target_link_libraries(xduckdb_worker PRIVATE duckdb duckdb_yyjson)
+target_link_libraries(xduckdb_worker PRIVATE duckdb duckdb_yyjson duckdb_zstd)
 
 include(CTest)
 if(BUILD_TESTING)

@@ -1,12 +1,15 @@
 import io.airlift.slice.Slices;
+import io.trino.FeaturesConfig;
 import io.trino.execution.buffer.CompressionCodec;
 import io.trino.execution.buffer.PagesSerdes;
 import io.trino.metadata.InternalBlockEncodingSerde;
+import io.trino.server.PagesInputStreamFactory;
 import io.trino.spi.Page;
 import io.trino.spi.block.LongArrayBlock;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.List;
 import java.util.Optional;
 
 final class Trino484PageOracle {
@@ -19,7 +22,13 @@ final class Trino484PageOracle {
         var source = new LongArrayBlock(4, Optional.of(new long[] {13}), new long[] {0, 0, -1, Long.MIN_VALUE});
         var path = Path.of(args[1]);
         switch (args[0]) {
-            case "write" -> Files.write(path, serde.createSerializer(Optional.empty()).serialize(new Page(source)).getBytes());
+            case "write" -> {
+                var serializer = serde.createSerializer(Optional.empty());
+                var encoded = serializer.serialize(new Page(source));
+                Files.write(path, encoded.getBytes());
+                new PagesInputStreamFactory(new FeaturesConfig())
+                        .write(Files.newOutputStream(Path.of(args[1] + ".response")), List.of(encoded, encoded));
+            }
             case "verify" -> {
                 var page = serde.createDeserializer(Optional.empty()).deserialize(Slices.wrappedBuffer(Files.readAllBytes(path)));
                 if (page.getPositionCount() != 4 || page.getChannelCount() != 1 ||

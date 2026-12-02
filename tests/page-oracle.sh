@@ -23,3 +23,4 @@ java --add-modules=jdk.incubator.vector -cp "$oracle_lib/*" "$script_dir/Trino48
 java --add-modules=jdk.incubator.vector -cp "$oracle_lib/*" "$script_dir/Trino484PageOracle.java" \
     verify "$output_dir/native.page"
 cmp -- "$output_dir/java.page" "$output_dir/native.page"
+cmp -- "$output_dir/java.page.response" "$output_dir/native.page.response"

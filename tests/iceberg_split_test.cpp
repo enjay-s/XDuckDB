@@ -1,3 +1,4 @@
+#include "exchange/result_buffer.hpp"
 #include "iceberg/parquet_scan.hpp"
 #include "protocol/bigint_page.hpp"
 #include "protocol/task_update.hpp"
@@ -86,6 +87,32 @@ void protocol()
     }
 }
 
+void result_buffer()
+{
+    xduckdb::exchange::ResultBuffer buffer(6);
+    require(!buffer.read(0, 6).complete, "An empty running buffer is not complete");
+    require(buffer.try_push("one") && buffer.try_push("two") && !buffer.try_push("end"),
+            "The buffer must apply byte-based backpressure");
+    const auto read = buffer.read(0, 1);
+    require(read.pages == std::vector<std::string>{"one"} && read.next_token == 1 && !read.complete,
+            "The first page must be returned even when it exceeds the requested budget");
+    require(buffer.read(0, 1).pages == read.pages && buffer.buffered_bytes() == 6,
+            "Reads at the same token must preserve all unacknowledged pages");
+    require(buffer.read(1, 6).pages == std::vector<std::string>{"two"} && buffer.buffered_bytes() == 3,
+            "A read implicitly acknowledges the prior prefix");
+    require(buffer.read(0, 6).pages.empty(), "A stale token cannot replay acknowledged pages");
+    buffer.acknowledge(1);
+    require(buffer.try_push("end"), "Acknowledgements must release buffer credit");
+    buffer.finish();
+    require(!buffer.read(1, 6).complete, "The final nonempty response must not mark completion");
+    const auto drained = buffer.read(3, 6);
+    require(drained.complete && drained.next_token == 3 && drained.pages.empty(),
+            "The empty response after the final acknowledgement must complete");
+    buffer.destroy();
+    require(buffer.read(4, 6).complete && buffer.buffered_bytes() == 0,
+            "Destroyed buffers must release all payloads and complete later reads");
+}
+
 void parquet(duckdb_connection connection)
 {
     const std::filesystem::path path = "iceberg-split-fixture.parquet";
@@ -142,15 +169,33 @@ int main(int argc, char** argv)
             require(input.is_open(), "Could not open the Java-generated page");
             const std::string page((std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());
             require(xduckdb::protocol::decode_bigint_page(page) == expected, "Different Java-generated page values");
+            const std::string java_response = std::string(argv[1]) + ".response";
+            std::ifstream response(java_response, std::ios::binary);
+            require(response.is_open(), "Could not open the Java-generated exchange response");
+            const std::string body((std::istreambuf_iterator<char>(response)), std::istreambuf_iterator<char>());
+            const std::vector<xduckdb::protocol::BigintColumn> batch{expected, expected};
+            require(xduckdb::protocol::decode_bigint_pages(body) == batch, "Different Java-generated exchange response");
+            auto corrupted = body;
+            corrupted.back() ^= 1;
+            try {
+                xduckdb::protocol::decode_bigint_pages(corrupted);
+                throw std::runtime_error("Corrupted exchange checksum was accepted");
+            } catch (const std::invalid_argument&) {
+            }
             std::ofstream output(argv[2], std::ios::binary);
             output << xduckdb::protocol::encode_bigint_page(expected);
             output.close();
             require(static_cast<bool>(output), "Could not write the native page");
+            std::ofstream output_response(std::string(argv[2]) + ".response", std::ios::binary);
+            output_response << xduckdb::protocol::encode_bigint_pages(batch);
+            output_response.close();
+            require(static_cast<bool>(output_response), "Could not write the native exchange response");
             return 0;
         }
         require(argc == 1, "Usage: iceberg_split_test [<java-page> <native-page>]");
         split_boundaries();
         protocol();
+        result_buffer();
         require(duckdb_open(nullptr, &database) == DuckDBSuccess, "DuckDB startup failed");
         require(duckdb_connect(database, &connection) == DuckDBSuccess, "Could not open DuckDB connection");
         query(connection, "SET autoinstall_known_extensions = false");
