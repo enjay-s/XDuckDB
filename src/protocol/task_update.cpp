@@ -1,7 +1,9 @@
 #include "protocol/task_update.hpp"
+#include "protocol/bigint_page.hpp"
 
 #include "yyjson.hpp"
 
+#include <algorithm>
 #include <charconv>
 #include <cstdlib>
 #include <limits>
@@ -84,6 +86,21 @@ std::string_view bigint_symbol(yyjson_val* value)
         throw std::invalid_argument("Expected a named Trino BIGINT symbol");
     }
     return name;
+}
+
+std::vector<std::string_view> bigint_symbols(yyjson_val* object, const char* key)
+{
+    const auto values = array_field(object, key);
+    const auto size = yyjson_arr_size(values);
+    if (size == 0 || size > max_bigint_channels) {
+        throw std::invalid_argument("Trino BIGINT projection exceeds the supported channel count");
+    }
+    std::vector<std::string_view> symbols;
+    symbols.reserve(size);
+    for (std::size_t index = 0; index < size; ++index) {
+        symbols.push_back(bigint_symbol(yyjson_arr_get(values, index)));
+    }
+    return symbols;
 }
 
 IcebergSplit read_split(yyjson_val* scheduled, std::string_view node, std::string_view catalog)
@@ -191,7 +208,43 @@ void require_distinct(yyjson_val* node, std::string_view column)
     }
 }
 
-std::string_view sum_input(yyjson_val* node, std::string_view output)
+struct SymbolComparison {
+    std::string_view left;
+    std::string_view right;
+    iceberg::Comparison operation;
+};
+
+SymbolComparison filter_input(yyjson_val* node)
+{
+    const auto predicate = property(node, "predicate");
+    const auto function = property(predicate, "function");
+    const auto signature = property(function, "signature");
+    const auto args = array_field(predicate, "arguments");
+    const auto types = array_field(signature, "argumentTypes");
+    if (string_field(predicate, "@type") != "call" || string_field(function, "catalogHandle") != "system:normal:system" ||
+        string_field(function, "functionKind") != "SCALAR" || string_field(signature, "returnType") != "boolean" ||
+        yyjson_arr_size(args) != 2 || yyjson_arr_size(types) != 2 ||
+        !yyjson_equals_str(yyjson_arr_get(types, 0), "bigint") || !yyjson_equals_str(yyjson_arr_get(types, 1), "bigint")) {
+        throw std::invalid_argument("Expected a built-in BIGINT comparison filter");
+    }
+    const auto left = yyjson_arr_get(args, 0);
+    const auto right = yyjson_arr_get(args, 1);
+    if (string_field(left, "@type") != "reference" || string_field(right, "@type") != "reference") {
+        throw std::invalid_argument("Expected BIGINT comparison operands bound to scan columns");
+    }
+    const auto id = string_field(function, "functionId");
+    auto operation = iceberg::Comparison::equal;
+    if (id == "$operator$less_than<t:orderable>(t,t):boolean") {
+        operation = iceberg::Comparison::less;
+    } else if (id == "$operator$less_than_or_equal<t:orderable>(t,t):boolean") {
+        operation = iceberg::Comparison::less_equal;
+    } else if (id != "$operator$equal<t:comparable>(t,t):boolean") {
+        throw std::invalid_argument("Unsupported Trino BIGINT comparison function");
+    }
+    return {bigint_symbol(left), bigint_symbol(right), operation};
+}
+
+std::string_view sum_input(yyjson_val* node, std::string_view output, bool grouped)
 {
     const auto aggregations = property(node, "aggregations");
     const auto key = "6|bigint|" + std::string(output);
@@ -199,15 +252,20 @@ std::string_view sum_input(yyjson_val* node, std::string_view output)
     const auto resolved = property(function, "resolvedFunction");
     const auto argument = only_element(function, "arguments");
     const auto grouping = property(node, "groupingSets");
-    const auto global = only_element(grouping, "globalGroupingSets");
     if (yyjson_obj_size(aggregations) != 1 || string_field(resolved, "functionId") != "sum(bigint):bigint" ||
         string_field(resolved, "catalogHandle") != "system:normal:system" ||
         string_field(argument, "@type") != "reference" || !yyjson_is_false(property(function, "distinct")) ||
         present(function, "filter") || present(function, "orderingScheme") || present(function, "mask") ||
-        yyjson_arr_size(array_field(grouping, "groupingKeys")) != 0 || uint_field(grouping, "groupingSetCount") != 1 ||
-        !yyjson_is_uint(global) || yyjson_get_uint(global) != 0 ||
+        yyjson_arr_size(array_field(grouping, "groupingKeys")) != (grouped ? 1 : 0) ||
+        uint_field(grouping, "groupingSetCount") != 1 || present(node, "groupIdSymbol") ||
         yyjson_arr_size(array_field(node, "preGroupedSymbols")) != 0) {
-        throw std::invalid_argument("Expected one unfiltered global BIGINT sum");
+        throw std::invalid_argument("Expected one unfiltered BIGINT sum");
+    }
+    const auto globals = array_field(grouping, "globalGroupingSets");
+    const auto global = yyjson_arr_get_first(globals);
+    if (grouped ? yyjson_arr_size(globals) != 0 :
+        (yyjson_arr_size(globals) != 1 || !yyjson_is_uint(global) || yyjson_get_uint(global) != 0)) {
+        throw std::invalid_argument("Unsupported BIGINT sum grouping sets");
     }
     return bigint_symbol(argument);
 }
@@ -297,7 +355,8 @@ BigintScanPlan decode_bigint_scan_plan(std::string_view fragment, std::string_vi
     const auto root = yyjson_doc_get_root(doc.get());
     require_empty_object(root, "languageFunctions");
     const auto scheme = property(root, "outputPartitioningScheme");
-    auto column = bigint_symbol(only_element(scheme, "outputLayout"));
+    auto output = bigint_symbols(scheme, "outputLayout");
+    auto column = output.front();
     auto buckets = output_buckets(scheme, column);
     const auto output_handle = property(property(property(scheme, "partitioning"), "handle"), "connectorHandle");
     if (string_field(output_handle, "function") == "HASH" && buckets.empty()) {
@@ -305,7 +364,7 @@ BigintScanPlan decode_bigint_scan_plan(std::string_view fragment, std::string_vi
     }
     auto scan = property(root, "root");
     if (string_field(scan, "@type") == "output") {
-        if (bigint_symbol(only_element(scan, "outputs")) != column) {
+        if (bigint_symbols(scan, "outputs") != output) {
             throw std::invalid_argument("Trino output symbol differs from its partitioning layout");
         }
         scan = property(scan, "source");
@@ -314,47 +373,69 @@ BigintScanPlan decode_bigint_scan_plan(std::string_view fragment, std::string_vi
     if (string_field(scan, "@type") == "aggregation") {
         const auto aggregations = property(scan, "aggregations");
         const bool distinct = yyjson_is_obj(aggregations) && yyjson_obj_size(aggregations) == 0;
+        const bool grouped_sum = !distinct && output.size() == 2;
+        if (output.size() != 1 && !grouped_sum) {
+            throw std::invalid_argument("Expected one BIGINT output or one BIGINT grouping key and result");
+        }
         if (distinct) {
             require_distinct(scan, column);
+        } else if (grouped_sum) {
+            const auto grouping = property(scan, "groupingSets");
+            if (bigint_symbol(only_element(grouping, "groupingKeys")) != column) {
+                throw std::invalid_argument("Expected the BIGINT grouping key in the first output channel");
+            }
+            output = {column, sum_input(scan, output[1], true)};
         } else {
-            column = sum_input(scan, column);
+            column = sum_input(scan, column, false);
+            output = {column};
         }
         const auto step = string_field(scan, "step");
         scan = property(scan, "source");
         if (step == "PARTIAL") {
-            operation = distinct ? BigintScanPlan::Operation::partial_distinct : BigintScanPlan::Operation::partial_sum;
+            operation = distinct ? BigintScanPlan::Operation::partial_distinct :
+                        grouped_sum ? BigintScanPlan::Operation::partial_group_sum : BigintScanPlan::Operation::partial_sum;
         } else if (step == "FINAL") {
-            const auto exchange = distinct ? "REPARTITION" : "GATHER";
+            const auto exchange = distinct || grouped_sum ? "REPARTITION" : "GATHER";
             if (string_field(scan, "@type") == "exchange") {
                 const auto inputs = only_element(scan, "inputs");
                 const auto partition = property(scan, "partitioningScheme");
                 if (string_field(scan, "scope") != "LOCAL" || string_field(scan, "type") != exchange ||
-                    bigint_symbol(only_element(partition, "outputLayout")) != column ||
-                    yyjson_arr_size(inputs) != 1 || bigint_symbol(yyjson_arr_get_first(inputs)) != column ||
+                    bigint_symbols(partition, "outputLayout") != output ||
+                    yyjson_arr_size(inputs) != output.size() ||
                     present(scan, "orderingScheme")) {
                     throw std::invalid_argument("Expected identity single-source local exchange");
+                }
+                for (std::size_t channel = 0; channel < output.size(); ++channel) {
+                    if (bigint_symbol(yyjson_arr_get(inputs, channel)) != output[channel]) {
+                        throw std::invalid_argument("Expected identity local exchange channel mapping");
+                    }
                 }
                 output_buckets(partition, column);
                 scan = only_element(scan, "sources");
             }
             if (!buckets.empty() || string_field(scan, "@type") != "remoteSource" || string_field(scan, "exchangeType") != exchange ||
                 string_field(scan, "retryPolicy") != "NONE" || present(scan, "orderingScheme") ||
-                bigint_symbol(only_element(scan, "outputs")) != column ||
+                bigint_symbols(scan, "outputs") != output ||
                 yyjson_arr_size(array_field(root, "partitionedSources")) != 0) {
                 throw std::invalid_argument("Expected a single unsorted RemoteSource for final aggregation");
             }
-            return {std::string(string_field(scan, "id")), 0,
-                    distinct ? BigintScanPlan::Operation::final_distinct : BigintScanPlan::Operation::final_sum,
-                    std::string(value_string(only_element(scan, "sourceFragmentIds"), "sourceFragmentIds")), {}};
+            return {std::string(string_field(scan, "id")), {},
+                    distinct ? BigintScanPlan::Operation::final_distinct :
+                    grouped_sum ? BigintScanPlan::Operation::final_group_sum : BigintScanPlan::Operation::final_sum,
+                    std::string(value_string(only_element(scan, "sourceFragmentIds"), "sourceFragmentIds")), {}, {}};
         } else {
             throw std::invalid_argument("Expected PARTIAL or FINAL BIGINT sum");
         }
     }
-    if ((operation == BigintScanPlan::Operation::partial_distinct) != !buckets.empty()) {
+    if ((operation == BigintScanPlan::Operation::partial_distinct || operation == BigintScanPlan::Operation::partial_group_sum) != !buckets.empty()) {
         throw std::invalid_argument("Unsupported Iceberg scan output partitioning");
     }
-    if (string_field(scan, "@type") != "tableScan" || !yyjson_is_false(property(scan, "updateTarget")) ||
-        bigint_symbol(only_element(scan, "outputSymbols")) != column) {
+    std::optional<SymbolComparison> filter;
+    if (string_field(scan, "@type") == "filter") {
+        filter = filter_input(scan);
+        scan = property(scan, "source");
+    }
+    if (string_field(scan, "@type") != "tableScan" || !yyjson_is_false(property(scan, "updateTarget"))) {
         throw std::invalid_argument("Expected a read-only Iceberg BIGINT TableScan");
     }
     const auto node = string_field(scan, "id");
@@ -382,19 +463,37 @@ BigintScanPlan decode_bigint_scan_plan(std::string_view fragment, std::string_vi
         }
     }
     const auto assignments = property(scan, "assignments");
-    const auto symbol_key = "6|bigint|" + std::string(column);
-    const auto assignment = property(assignments, symbol_key.c_str());
-    if (yyjson_obj_size(assignments) != 1 || string_field(assignment, "type") != "bigint" ||
-        string_field(assignment, "baseType") != "bigint" || yyjson_arr_size(array_field(assignment, "path")) != 0) {
-        throw std::invalid_argument("Expected one top-level Iceberg BIGINT assignment");
+    const auto declared = bigint_symbols(scan, "outputSymbols");
+    if (yyjson_obj_size(assignments) != declared.size()) {
+        throw std::invalid_argument("Iceberg scan assignments differ from its declared symbols");
     }
-    const auto identity = property(assignment, "baseColumnIdentity");
-    const auto id = uint_field(identity, "id");
-    if (string_field(identity, "typeCategory") != "PRIMITIVE" ||
-        id == 0 || id > std::numeric_limits<std::int32_t>::max()) {
-        throw std::invalid_argument("Invalid Iceberg BIGINT field identity");
+    const auto field_id = [&](std::string_view symbol) {
+        if (std::find(declared.begin(), declared.end(), symbol) == declared.end()) {
+            throw std::invalid_argument("Iceberg scan does not declare the projected symbol");
+        }
+        const auto symbol_key = "6|bigint|" + std::string(symbol);
+        const auto assignment = property(assignments, symbol_key.c_str());
+        if (string_field(assignment, "type") != "bigint" || string_field(assignment, "baseType") != "bigint" ||
+            yyjson_arr_size(array_field(assignment, "path")) != 0) {
+            throw std::invalid_argument("Expected a top-level Iceberg BIGINT assignment");
+        }
+        const auto identity = property(assignment, "baseColumnIdentity");
+        const auto id = uint_field(identity, "id");
+        if (string_field(identity, "typeCategory") != "PRIMITIVE" ||
+            id == 0 || id > std::numeric_limits<std::int32_t>::max()) {
+            throw std::invalid_argument("Invalid Iceberg BIGINT field identity");
+        }
+        return static_cast<std::int32_t>(id);
+    };
+    std::vector<std::int32_t> field_ids;
+    for (const auto symbol : output) {
+        field_ids.push_back(field_id(symbol));
     }
-    return {std::string(node), static_cast<std::int32_t>(id), operation, {}, std::move(buckets)};
+    std::optional<iceberg::BigintPredicate> predicate;
+    if (filter) {
+        predicate = iceberg::BigintPredicate{field_id(filter->left), field_id(filter->right), filter->operation};
+    }
+    return {std::string(node), std::move(field_ids), operation, {}, std::move(buckets), predicate};
 }
 
 OutputBuffers decode_output_buffers(std::string_view json)

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "iceberg/split.hpp"
+#include "iceberg/projection.hpp"
 
 #include <cstdint>
 #include <optional>
@@ -44,12 +45,13 @@ struct TaskUpdate {
 };
 
 struct BigintScanPlan {
-    enum class Operation { scan, partial_sum, final_sum, partial_distinct, final_distinct };
+    enum class Operation { scan, partial_sum, final_sum, partial_distinct, final_distinct, partial_group_sum, final_group_sum };
     std::string source;
-    std::int32_t field_id;
+    std::vector<std::int32_t> field_ids;
     Operation operation = Operation::scan;
     std::string remote_fragment;
     std::vector<std::uint32_t> buckets;
+    std::optional<iceberg::BigintPredicate> predicate;
 };
 
 struct OutputBuffers {

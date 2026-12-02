@@ -25,6 +25,7 @@ final class Trino484PageOracle {
         var serde = PagesSerdes.createSpillingPagesSerdeFactory(
                 InternalBlockEncodingSerde.TESTING_BLOCK_ENCODING_SERDE, CompressionCodec.NONE);
         var source = new LongArrayBlock(4, Optional.of(new long[] {13}), new long[] {0, 0, -1, Long.MIN_VALUE});
+        var other = new LongArrayBlock(4, Optional.of(new long[] {10}), new long[] {0, Long.MAX_VALUE, 0, 42});
         var path = Path.of(args[1]);
         switch (args[0]) {
             case "write" -> {
@@ -33,6 +34,10 @@ final class Trino484PageOracle {
                 Files.write(path, encoded.getBytes());
                 new PagesInputStreamFactory(new FeaturesConfig())
                         .write(Files.newOutputStream(Path.of(args[1] + ".response")), List.of(encoded, encoded));
+                var columns = serializer.serialize(new Page(source, other));
+                Files.write(Path.of(args[1] + ".columns"), columns.getBytes());
+                new PagesInputStreamFactory(new FeaturesConfig())
+                        .write(Files.newOutputStream(Path.of(args[1] + ".columns.response")), List.of(columns));
                 var hash = InterpretedHashGenerator.createPagePrefixHashGenerator(
                         List.of(BigintType.BIGINT), new NullSafeHashCompiler(new TypeOperators()));
                 long[] values = {0, 0, -1, Long.MIN_VALUE, Long.MAX_VALUE, 1, -5, 5, 8, 123456789012345L};
@@ -55,6 +60,24 @@ final class Trino484PageOracle {
                 for (int i = 0; i < 4; i++) {
                     if (source.isNull(i) != result.isNull(i) || (!source.isNull(i) && source.getLong(i) != result.getLong(i))) {
                         throw new AssertionError("Different value at position " + i);
+                    }
+                }
+                var columns = serde.createDeserializer(Optional.empty()).deserialize(
+                        Slices.wrappedBuffer(Files.readAllBytes(Path.of(args[1] + ".columns"))));
+                if (columns.getPositionCount() != 4 || columns.getChannelCount() != 2) {
+                    throw new AssertionError("Expected four positions and two BIGINT columns");
+                }
+                var expected = List.of(source, other);
+                for (int channel = 0; channel < 2; channel++) {
+                    if (!(columns.getBlock(channel) instanceof LongArrayBlock actual)) {
+                        throw new AssertionError("Expected LONG_ARRAY in channel " + channel);
+                    }
+                    var wanted = expected.get(channel);
+                    for (int row = 0; row < 4; row++) {
+                        if (actual.isNull(row) != wanted.isNull(row) ||
+                                (!actual.isNull(row) && actual.getLong(row) != wanted.getLong(row))) {
+                            throw new AssertionError("Different value at channel " + channel + ", position " + row);
+                        }
                     }
                 }
             }

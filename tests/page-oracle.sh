@@ -25,3 +25,5 @@ java --add-modules=jdk.incubator.vector -cp "$oracle_lib/*" "$script_dir/Trino48
 cmp -- "$output_dir/java.page" "$output_dir/native.page"
 cmp -- "$output_dir/java.page.response" "$output_dir/native.page.response"
 cmp -- "$output_dir/java.page.partitions" "$output_dir/native.page.partitions"
+cmp -- "$output_dir/java.page.columns" "$output_dir/native.page.columns"
+cmp -- "$output_dir/java.page.columns.response" "$output_dir/native.page.columns.response"

@@ -312,12 +312,12 @@ std::optional<task::RemotePage> fetch_remote(const TrinoNode& node, const protoc
         }
         throw std::runtime_error("Trino RemoteSource producer failed");
     }
-    std::vector<protocol::BigintColumn> rows;
+    std::vector<protocol::BigintPage> rows;
     if (response->status == 200) {
         if (response->get_header_value("Content-Type") != "application/x-trino-pages") {
             throw std::runtime_error("Invalid Trino RemoteSource page response");
         }
-        rows = protocol::decode_bigint_pages(body);
+        rows = protocol::decode_bigint_column_pages(body);
     }
     if (next - current != rows.size() || (response->status == 200 && rows.empty()) ||
         (complete == "true" && !rows.empty())) {

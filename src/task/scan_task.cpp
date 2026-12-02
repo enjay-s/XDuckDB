@@ -124,13 +124,51 @@ void ScanTask::update_output(std::string_view request) const
 void ScanTask::sum_rows(const protocol::BigintColumn& rows)
 {
     for (const auto value : rows) {
-        if (value) {
-            std::int64_t next;
-            if (__builtin_add_overflow(sum_.value_or(0), *value, &next)) {
-                numeric_overflow_ = true;
-                throw std::overflow_error("Trino BIGINT sum overflow");
-            }
-            sum_ = next;
+        add_sum(sum_, value);
+    }
+}
+
+void ScanTask::add_sum(std::optional<std::int64_t>& sum, std::optional<std::int64_t> value)
+{
+    if (value) {
+        std::int64_t next;
+        if (__builtin_add_overflow(sum.value_or(0), *value, &next)) {
+            numeric_overflow_ = true;
+            throw std::overflow_error("Trino BIGINT sum overflow");
+        }
+        sum = next;
+    }
+}
+
+void ScanTask::group_rows(const protocol::BigintPage& page)
+{
+    for (std::size_t row = 0; row < page[0].size(); ++row) {
+        add_sum(groups_[page[0][row]], page[1][row]);
+        if (groups_.size() > 262144) {
+            throw std::runtime_error("Native BIGINT grouped sum exceeded the per-Task key limit");
+        }
+    }
+}
+
+void ScanTask::publish_groups()
+{
+    std::vector<protocol::BigintPage> pages(results_.size(), protocol::BigintPage(2));
+    // 小页可放入最窄的输出分区预算。
+    for (std::size_t count = 0; count < 1024 && !groups_.empty(); ++count) {
+        const auto it = groups_.begin();
+        const auto partition = plan_.buckets.empty() ? 0 : exchange::bigint_partition(it->first, plan_.buckets);
+        if (!results_[partition]->closed) {
+            pages[partition][0].push_back(it->first);
+            pages[partition][1].push_back(it->second);
+        }
+        groups_.erase(it);
+    }
+    for (std::size_t partition = 0; partition < results_.size(); ++partition) {
+        if (!pages[partition][0].empty()) {
+            auto& output = *results_[partition];
+            output.pending = protocol::encode_bigint_columns(pages[partition]);
+            output.pending_rows = pages[partition][0].size();
+            pending_ = true;
         }
     }
 }
@@ -161,11 +199,17 @@ ScanState ScanTask::pull_remote()
         return ScanState::waiting_for_remote;
     }
     protocol::BigintColumn combined;
-    for (const auto& rows : response->rows) {
-        if (plan_.operation == Operation::final_sum) {
-            sum_rows(rows);
+    for (const auto& page : response->rows) {
+        const auto required = plan_.operation == Operation::final_group_sum ? 2 : 1;
+        if (page.size() != required) {
+            throw std::invalid_argument("RemoteSource BIGINT channel count differs from the fragment");
+        }
+        if (plan_.operation == Operation::final_group_sum) {
+            group_rows(page);
+        } else if (plan_.operation == Operation::final_sum) {
+            sum_rows(page.front());
         } else {
-            combined.insert(combined.end(), rows.begin(), rows.end());
+            combined.insert(combined.end(), page.front().begin(), page.front().end());
         }
     }
     publish_rows(combined);
@@ -248,7 +292,7 @@ ScanState ScanTask::step()
             if (auto next = splits_.try_pop()) {
                 auto& split = std::get<protocol::IcebergSplit>(next->split).file;
                 authorize_split(split, warehouse_, s3_prefix_);
-                scan_ = std::make_unique<iceberg::BigintScan>(connection_, split, plan_.field_id);
+                scan_ = std::make_unique<iceberg::BigintScan>(connection_, split, plan_.field_ids, plan_.predicate);
             }
         }
         if (scan_) {
@@ -256,14 +300,25 @@ ScanState ScanTask::step()
             if (!rows) {
                 scan_.reset();
             } else if (plan_.operation == Operation::partial_sum) {
-                sum_rows(*rows);
+                sum_rows(rows->front());
+            } else if (plan_.operation == Operation::partial_group_sum) {
+                group_rows(*rows);
+            } else if (rows->size() > 1 && !rows->front().empty()) {
+                auto& output = *results_.front();
+                output.pending = protocol::encode_bigint_columns(*rows);
+                output.pending_rows = rows->front().size();
+                pending_ = true;
             } else {
-                publish_rows(*rows);
+                publish_rows(rows->front());
             }
             return state_ = flush_pages() ? ScanState::running : ScanState::blocked_on_output;
         }
         if (!splits_.input_complete()) {
             return state_ = ScanState::waiting_for_input;
+        }
+        if (!groups_.empty()) {
+            publish_groups();
+            return state_ = flush_pages() ? ScanState::running : ScanState::blocked_on_output;
         }
         if ((plan_.operation == Operation::partial_sum || plan_.operation == Operation::final_sum) && !sum_published_) {
             publish_rows({sum_});
@@ -337,6 +392,7 @@ void ScanTask::release()
     scan_.reset();
     remotes_.clear();
     std::unordered_set<std::optional<std::int64_t>>().swap(distinct_);
+    decltype(groups_)().swap(groups_);
     splits_.cancel();
     for (auto& output : results_) {
         output->pending.clear();

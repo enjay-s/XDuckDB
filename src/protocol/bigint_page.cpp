@@ -50,13 +50,8 @@ std::uint64_t pages_checksum(std::string_view serialized_pages, bool enabled)
     return checksum == no_checksum ? checksum + 1 : checksum;
 }
 
-}
-
-std::string encode_bigint_page(const BigintColumn& values)
+void append_column(std::string& body, const BigintColumn& values)
 {
-    if (values.size() > max_positions) {
-        throw std::invalid_argument("Trino BIGINT page exceeds the component position limit");
-    }
     std::size_t valid_count = 0;
     std::vector<std::uint64_t> validity((values.size() + 63) / 64);
     for (std::size_t i = 0; i < values.size(); ++i) {
@@ -65,8 +60,6 @@ std::string encode_bigint_page(const BigintColumn& values)
             ++valid_count;
         }
     }
-    std::string body;
-    append(body, 1, 4);
     append(body, encoding_name.size(), 4);
     body += encoding_name;
     append(body, values.size(), 4);
@@ -83,21 +76,11 @@ std::string encode_bigint_page(const BigintColumn& values)
             append(body, static_cast<std::uint64_t>(*value), 8);
         }
     }
-    std::string output;
-    append(output, values.size(), 4);
-    append(output, body.size(), 4);
-    append(output, body.size(), 4);
-    output += body;
-    return output;
 }
 
-BigintColumn decode_bigint_page(std::string_view bytes)
+BigintColumn read_column(std::string_view& bytes, std::uint64_t positions)
 {
-    const auto positions = read(bytes, 4);
-    const auto raw_size = read(bytes, 4);
-    const auto stored_size = read(bytes, 4);
-    if (positions > max_positions || raw_size != stored_size || stored_size != bytes.size() ||
-        read(bytes, 4) != 1 || read(bytes, 4) != encoding_name.size() ||
+    if (read(bytes, 4) != encoding_name.size() ||
         take(bytes, encoding_name.size()) != encoding_name || read(bytes, 4) != positions) {
         throw std::invalid_argument("Unsupported Trino BIGINT page encoding");
     }
@@ -112,13 +95,16 @@ BigintColumn decode_bigint_page(std::string_view bytes)
         }
     }
     const auto expected = nullable ? read(bytes, 4) : positions;
-    if (expected > positions || expected * 8 != bytes.size()) {
+    if (expected > positions || expected * 8 > bytes.size()) {
         throw std::invalid_argument("Invalid Trino BIGINT column size");
     }
     BigintColumn result(positions);
     std::size_t actual = 0;
     for (std::size_t i = 0; i < positions; ++i) {
         if ((validity[i / 64] >> (i % 64)) & 1) {
+            if (actual == expected) {
+                throw std::invalid_argument("Invalid Trino BIGINT validity bitmap");
+            }
             const auto bits = read(bytes, 8);
             std::int64_t value;
             std::memcpy(&value, &bits, sizeof(value));
@@ -130,6 +116,79 @@ BigintColumn decode_bigint_page(std::string_view bytes)
         throw std::invalid_argument("Invalid Trino BIGINT validity bitmap");
     }
     return result;
+}
+
+}
+
+std::string encode_bigint_columns(const BigintPage& columns)
+{
+    if (columns.empty() || columns.size() > max_bigint_channels || columns.front().size() > max_positions) {
+        throw std::invalid_argument("Trino BIGINT page exceeds the component size limit");
+    }
+    const auto positions = columns.front().size();
+    std::string body;
+    append(body, columns.size(), 4);
+    for (const auto& column : columns) {
+        if (column.size() != positions) {
+            throw std::invalid_argument("Trino BIGINT columns have different position counts");
+        }
+        append_column(body, column);
+    }
+    std::string output;
+    append(output, positions, 4);
+    append(output, body.size(), 4);
+    append(output, body.size(), 4);
+    output += body;
+    return output;
+}
+
+BigintPage decode_bigint_columns(std::string_view bytes)
+{
+    const auto positions = read(bytes, 4);
+    const auto raw_size = read(bytes, 4);
+    const auto stored_size = read(bytes, 4);
+    if (positions > max_positions || raw_size != stored_size || stored_size != bytes.size()) {
+        throw std::invalid_argument("Unsupported Trino BIGINT page header");
+    }
+    const auto channels = read(bytes, 4);
+    if (channels == 0 || channels > max_bigint_channels) {
+        throw std::invalid_argument("Unsupported Trino BIGINT channel count");
+    }
+    BigintPage columns;
+    columns.reserve(channels);
+    for (std::size_t channel = 0; channel < channels; ++channel) {
+        columns.push_back(read_column(bytes, positions));
+    }
+    if (!bytes.empty()) {
+        throw std::invalid_argument("Unexpected bytes after Trino BIGINT columns");
+    }
+    return columns;
+}
+
+std::string encode_bigint_page(const BigintColumn& values)
+{
+    // 保留单列热路径，避免把已有列复制成一页。
+    if (values.size() > max_positions) {
+        throw std::invalid_argument("Trino BIGINT page exceeds the component position limit");
+    }
+    std::string body;
+    append(body, 1, 4);
+    append_column(body, values);
+    std::string output;
+    append(output, values.size(), 4);
+    append(output, body.size(), 4);
+    append(output, body.size(), 4);
+    output += body;
+    return output;
+}
+
+BigintColumn decode_bigint_page(std::string_view bytes)
+{
+    auto columns = decode_bigint_columns(bytes);
+    if (columns.size() != 1) {
+        throw std::invalid_argument("Expected one Trino BIGINT channel");
+    }
+    return std::move(columns.front());
 }
 
 std::string encode_bigint_pages(const std::vector<BigintColumn>& pages, bool checksum)
@@ -159,7 +218,7 @@ std::string frame_serialized_pages(const std::vector<std::string>& pages, bool c
     return body;
 }
 
-std::vector<BigintColumn> decode_bigint_pages(std::string_view body, bool checksum)
+std::vector<BigintPage> decode_bigint_column_pages(std::string_view body, bool checksum)
 {
     if (body.size() > max_response_bytes || read(body, 4) != pages_magic) {
         throw std::invalid_argument("Unsupported Trino pages response");
@@ -170,7 +229,7 @@ std::vector<BigintColumn> decode_bigint_pages(std::string_view body, bool checks
     if (count > body.size() / header_size || expected_checksum != pages_checksum(body, checksum)) {
         throw std::invalid_argument("Invalid Trino pages count or checksum");
     }
-    std::vector<BigintColumn> pages;
+    std::vector<BigintPage> pages;
     for (std::size_t i = 0; i < count; ++i) {
         auto probe = body;
         read(probe, 8);
@@ -178,10 +237,24 @@ std::vector<BigintColumn> decode_bigint_pages(std::string_view body, bool checks
         if (payload_size > probe.size()) {
             throw std::invalid_argument("Truncated Trino page payload");
         }
-        pages.push_back(decode_bigint_page(take(body, header_size + payload_size)));
+        pages.push_back(decode_bigint_columns(take(body, header_size + payload_size)));
     }
     if (!body.empty()) {
         throw std::invalid_argument("Unexpected bytes after Trino pages");
+    }
+    return pages;
+}
+
+std::vector<BigintColumn> decode_bigint_pages(std::string_view body, bool checksum)
+{
+    auto decoded = decode_bigint_column_pages(body, checksum);
+    std::vector<BigintColumn> pages;
+    pages.reserve(decoded.size());
+    for (auto& page : decoded) {
+        if (page.size() != 1) {
+            throw std::invalid_argument("Expected one Trino BIGINT channel");
+        }
+        pages.push_back(std::move(page.front()));
     }
     return pages;
 }

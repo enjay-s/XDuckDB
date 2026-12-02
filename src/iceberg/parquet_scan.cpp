@@ -4,6 +4,7 @@
 
 #include <stdexcept>
 #include <string_view>
+#include <unordered_map>
 
 namespace xduckdb::iceberg {
 namespace {
@@ -48,29 +49,47 @@ std::string quote_identifier(std::string_view name)
     return quoted + '"';
 }
 
-std::string field_name(duckdb_connection connection, const std::string& path, std::int32_t id)
+std::unordered_map<std::int32_t, std::string> field_names(
+    duckdb_connection connection, const std::string& path, const std::vector<std::int32_t>& ids)
 {
+    std::string filter;
+    for (const auto id : ids) {
+        if (id <= 0) {
+            throw std::invalid_argument("Expected a positive Iceberg field ID");
+        }
+        if (!filter.empty()) {
+            filter += ", ";
+        }
+        filter += std::to_string(id);
+    }
     Result schema(connection,
-        "SELECT name, type, coalesce(num_children, 0) FROM parquet_schema(?) WHERE field_id = " +
-            std::to_string(id),
-        path);
-    if (duckdb_row_count(&schema.value) != 1 ||
-        duckdb_value_int64(&schema.value, 2, 0) != 0) {
-        throw std::invalid_argument("Parquet field ID must identify one scalar field");
+        "SELECT field_id, name FROM parquet_schema(?) WHERE type = 'INT64' AND duckdb_type = 'BIGINT' "
+        "AND coalesce(num_children, 0) = 0 AND field_id IN (" + filter + ")", path);
+    std::unordered_map<std::int32_t, std::string> names;
+    for (idx_t row = 0; row < duckdb_row_count(&schema.value); ++row) {
+        const auto id = duckdb_value_int32(&schema.value, 0, row);
+        const auto value = duckdb_value_string(&schema.value, 1, row);
+        std::unique_ptr<char, decltype(&duckdb_free)> name(value.data, duckdb_free);
+        if (!name || !names.emplace(id, quote_identifier({name.get(), value.size})).second) {
+            throw std::invalid_argument("Parquet field ID must identify one scalar field");
+        }
     }
-    const auto type = duckdb_value_string(&schema.value, 1, 0);
-    const bool bigint = type.data && std::string_view(type.data, type.size) == "INT64";
-    duckdb_free(type.data);
-    if (!bigint) {
-        throw std::invalid_argument("Expected a physical INT64 Parquet field");
+    for (const auto id : ids) {
+        if (names.count(id) == 0) {
+            throw std::invalid_argument("Expected a physical INT64 and logical BIGINT Parquet field");
+        }
     }
-    const auto name = duckdb_value_string(&schema.value, 0, 0);
-    if (name.data == nullptr) {
-        throw std::invalid_argument("Parquet field has no name");
+    return names;
+}
+
+const char* comparison_operator(Comparison operation)
+{
+    switch (operation) {
+        case Comparison::equal: return "=";
+        case Comparison::less: return "<";
+        case Comparison::less_equal: return "<=";
     }
-    std::string quoted = quote_identifier({name.data, name.size});
-    duckdb_free(name.data);
-    return quoted;
+    throw std::invalid_argument("Unknown Iceberg BIGINT comparison");
 }
 
 }
@@ -82,9 +101,11 @@ struct BigintScan::State {
     Result result;
 };
 
-BigintScan::BigintScan(duckdb_connection connection, const Split& split, std::int32_t field_id)
+BigintScan::BigintScan(duckdb_connection connection, const Split& split, const std::vector<std::int32_t>& field_ids,
+                       std::optional<BigintPredicate> predicate)
 {
-    if (field_id <= 0 || split.path.empty() || split.path.find('\0') != std::string::npos ||
+    if (field_ids.empty() || field_ids.size() > protocol::max_bigint_channels ||
+        split.path.empty() || split.path.find('\0') != std::string::npos ||
         split.path.find_first_of("*?[") != std::string::npos) {
         throw std::invalid_argument("Expected an Iceberg field ID and one exact Parquet path");
     }
@@ -96,7 +117,19 @@ BigintScan::BigintScan(duckdb_connection connection, const Split& split, std::in
             throw std::invalid_argument("S3 Parquet file size differs from the Iceberg split");
         }
     }
-    const auto column = field_name(connection, split.path, field_id);
+    auto ids_to_read = field_ids;
+    if (predicate) {
+        ids_to_read.push_back(predicate->left_field);
+        ids_to_read.push_back(predicate->right_field);
+    }
+    const auto names = field_names(connection, split.path, ids_to_read);
+    std::string columns;
+    for (const auto id : field_ids) {
+        if (!columns.empty()) {
+            columns += ", ";
+        }
+        columns += names.at(id);
+    }
     Result footer(connection,
         "SELECT row_group_id, least(data_page_offset, "
         "CASE WHEN dictionary_page_offset > 0 THEN dictionary_page_offset END) "
@@ -119,18 +152,24 @@ BigintScan::BigintScan(duckdb_connection connection, const Split& split, std::in
     for (std::size_t i = 1; i < selected.size(); ++i) {
         ids += ", " + std::to_string(selected[i]);
     }
-    state_ = std::make_unique<State>(connection,
-        "SELECT " + column + " FROM read_parquet(?, hive_partitioning = false) "
-        "WHERE file_row_group_number IN (" + ids + ")",
-        split.path);
-    if (duckdb_column_type(&state_->result.value, 0) != DUCKDB_TYPE_BIGINT) {
-        throw std::invalid_argument("Expected a logical BIGINT Parquet field");
+    auto sql = "SELECT " + columns + " FROM read_parquet(?, hive_partitioning = false) "
+               "WHERE file_row_group_number IN (" + ids + ")";
+    if (predicate) {
+        const auto& left = names.at(predicate->left_field);
+        const auto& right = names.at(predicate->right_field);
+        sql += " AND " + left + " " + comparison_operator(predicate->operation) + " " + right;
+    }
+    state_ = std::make_unique<State>(connection, sql, split.path);
+    for (idx_t index = 0; index < field_ids.size(); ++index) {
+        if (duckdb_column_type(&state_->result.value, index) != DUCKDB_TYPE_BIGINT) {
+            throw std::invalid_argument("Expected a logical BIGINT Parquet field");
+        }
     }
 }
 
 BigintScan::~BigintScan() = default;
 
-std::optional<BigintRows> BigintScan::next()
+std::optional<protocol::BigintPage> BigintScan::next()
 {
     if (!state_) {
         return std::nullopt;
@@ -144,17 +183,21 @@ std::optional<BigintRows> BigintScan::next()
         return std::nullopt;
     }
     const auto size = duckdb_data_chunk_get_size(chunk);
-    const auto vector = duckdb_data_chunk_get_vector(chunk, 0);
-    const auto* values = static_cast<const std::int64_t*>(duckdb_vector_get_data(vector));
-    auto* validity = duckdb_vector_get_validity(vector);
-    BigintRows output;
+    protocol::BigintPage output;
     try {
-        output.reserve(size);
-        for (idx_t row = 0; row < size; ++row) {
-            if (validity && !duckdb_validity_row_is_valid(validity, row)) {
-                output.emplace_back(std::nullopt);
-            } else {
-                output.emplace_back(values[row]);
+        const auto count = duckdb_data_chunk_get_column_count(chunk);
+        output.resize(count);
+        for (idx_t column = 0; column < count; ++column) {
+            const auto vector = duckdb_data_chunk_get_vector(chunk, column);
+            const auto* values = static_cast<const std::int64_t*>(duckdb_vector_get_data(vector));
+            auto* validity = duckdb_vector_get_validity(vector);
+            output[column].reserve(size);
+            for (idx_t row = 0; row < size; ++row) {
+                if (validity && !duckdb_validity_row_is_valid(validity, row)) {
+                    output[column].emplace_back(std::nullopt);
+                } else {
+                    output[column].emplace_back(values[row]);
+                }
             }
         }
     } catch (...) {
@@ -167,10 +210,10 @@ std::optional<BigintRows> BigintScan::next()
 
 BigintRows scan_bigint(duckdb_connection connection, const Split& split, std::int32_t field_id)
 {
-    BigintScan scan(connection, split, field_id);
+    BigintScan scan(connection, split, {field_id});
     BigintRows output;
     while (auto chunk = scan.next()) {
-        for (const auto& value : *chunk) {
+        for (const auto& value : chunk->front()) {
             output.emplace_back(value);
         }
     }

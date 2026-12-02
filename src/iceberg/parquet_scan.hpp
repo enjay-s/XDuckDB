@@ -1,6 +1,8 @@
 #pragma once
 
 #include "iceberg/split.hpp"
+#include "iceberg/projection.hpp"
+#include "protocol/bigint_page.hpp"
 
 #include <memory>
 #include <optional>
@@ -13,9 +15,10 @@ using BigintRows = std::vector<std::optional<std::int64_t>>;
 
 class BigintScan {
 public:
-    BigintScan(_duckdb_connection* connection, const Split& split, std::int32_t field_id);
+    BigintScan(_duckdb_connection* connection, const Split& split, const std::vector<std::int32_t>& field_ids,
+               std::optional<BigintPredicate> predicate = {});
     ~BigintScan();
-    std::optional<BigintRows> next();
+    std::optional<protocol::BigintPage> next();
 
 private:
     struct State;

@@ -304,6 +304,20 @@ int main(int argc, char** argv)
             output_response << xduckdb::protocol::encode_bigint_pages(batch);
             output_response.close();
             require(static_cast<bool>(output_response), "Could not write the native exchange response");
+            const xduckdb::protocol::BigintPage columns{expected, {std::nullopt, INT64_MAX, std::nullopt, 42}};
+            const auto read_file = [](const std::string& path) {
+                std::ifstream file(path, std::ios::binary);
+                require(file.is_open(), "Could not read the Java multi-column fixture");
+                return std::string(std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>());
+            };
+            require(xduckdb::protocol::decode_bigint_columns(read_file(std::string(argv[1]) + ".columns")) == columns,
+                    "Java multi-column page did not decode");
+            require(xduckdb::protocol::decode_bigint_column_pages(read_file(std::string(argv[1]) + ".columns.response")) ==
+                    std::vector<xduckdb::protocol::BigintPage>{columns}, "Java multi-column exchange response did not decode");
+            const auto multi = xduckdb::protocol::encode_bigint_columns(columns);
+            std::ofstream(std::string(argv[2]) + ".columns", std::ios::binary) << multi;
+            std::ofstream(std::string(argv[2]) + ".columns.response", std::ios::binary)
+                << xduckdb::protocol::frame_serialized_pages({multi});
             const xduckdb::protocol::BigintColumn keys{0, std::nullopt, -1, INT64_MIN, INT64_MAX, 1, -5, 5, 8, 123456789012345};
             std::ofstream partitions(std::string(argv[2]) + ".partitions");
             for (const std::uint32_t buckets : {2, 3, 8, 127}) {

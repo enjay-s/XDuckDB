@@ -8,6 +8,7 @@
 #include <chrono>
 #include <filesystem>
 #include <functional>
+#include <unordered_map>
 #include <unordered_set>
 
 namespace xduckdb::task {
@@ -18,7 +19,7 @@ struct RemotePage {
     std::string instance;
     std::uint64_t next_token;
     bool complete;
-    std::vector<protocol::BigintColumn> rows;
+    std::vector<protocol::BigintPage> rows;
     std::size_t bytes;
 };
 
@@ -65,6 +66,9 @@ private:
     };
     ScanState pull_remote();
     void sum_rows(const protocol::BigintColumn& rows);
+    void add_sum(std::optional<std::int64_t>& sum, std::optional<std::int64_t> value);
+    void group_rows(const protocol::BigintPage& page);
+    void publish_groups();
     void publish_rows(const protocol::BigintColumn& rows);
     bool flush_pages();
     void release();
@@ -81,6 +85,7 @@ private:
     std::unique_ptr<iceberg::BigintScan> scan_;
     std::deque<RemoteInput> remotes_;
     std::unordered_set<std::optional<std::int64_t>> distinct_;
+    std::unordered_map<std::optional<std::int64_t>, std::optional<std::int64_t>> groups_;
     std::optional<std::int64_t> sum_;
     bool sum_published_ = false;
     bool numeric_overflow_ = false;
