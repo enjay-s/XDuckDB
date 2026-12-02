@@ -1,0 +1,23 @@
+name: 构建与 Iceberg split 验证
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - name: 配置
+        run: cmake -S . -B build/release -G Ninja -DCMAKE_BUILD_TYPE=Release
+      - name: 编译
+        run: CMAKE_BUILD_PARALLEL_LEVEL=2 cmake --build build/release --parallel 2
+      - name: 组件测试
+        run: ctest --test-dir build/release --output-on-failure

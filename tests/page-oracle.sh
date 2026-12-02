@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+if [[ $# -ne 3 ]]; then
+    printf '用法: %s <Trino 484 lib 目录> <组件测试程序> <证据输出目录>\n' "$0" >&2
+    exit 2
+fi
+
+oracle_lib=$1
+native_test=$2
+output_dir=$3
+script_dir=$(cd -- "$(dirname -- "$0")" && pwd)
+
+shopt -s nullglob
+main_jar=("$oracle_lib"/trino-main-484.jar "$oracle_lib"/io.trino_trino-main-484.jar)
+spi_jar=("$oracle_lib"/trino-spi-484.jar "$oracle_lib"/io.trino_trino-spi-484.jar)
+[[ -f ${main_jar[0]} || -f ${main_jar[1]} ]]
+[[ -f ${spi_jar[0]} || -f ${spi_jar[1]} ]]
+mkdir -p -- "$output_dir"
+java --add-modules=jdk.incubator.vector -cp "$oracle_lib/*" "$script_dir/Trino484PageOracle.java" \
+    write "$output_dir/java.page"
+"$native_test" "$output_dir/java.page" "$output_dir/native.page"
+java --add-modules=jdk.incubator.vector -cp "$oracle_lib/*" "$script_dir/Trino484PageOracle.java" \
+    verify "$output_dir/native.page"
+cmp -- "$output_dir/java.page" "$output_dir/native.page"

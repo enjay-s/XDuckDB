@@ -1,0 +1,38 @@
+import io.airlift.slice.Slices;
+import io.trino.execution.buffer.CompressionCodec;
+import io.trino.execution.buffer.PagesSerdes;
+import io.trino.metadata.InternalBlockEncodingSerde;
+import io.trino.spi.Page;
+import io.trino.spi.block.LongArrayBlock;
+
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.Optional;
+
+final class Trino484PageOracle {
+    public static void main(String[] args) throws Exception {
+        if (args.length != 2) {
+            throw new IllegalArgumentException("Usage: Trino484PageOracle <write|verify> <page>");
+        }
+        var serde = PagesSerdes.createSpillingPagesSerdeFactory(
+                InternalBlockEncodingSerde.TESTING_BLOCK_ENCODING_SERDE, CompressionCodec.NONE);
+        var source = new LongArrayBlock(4, Optional.of(new long[] {13}), new long[] {0, 0, -1, Long.MIN_VALUE});
+        var path = Path.of(args[1]);
+        switch (args[0]) {
+            case "write" -> Files.write(path, serde.createSerializer(Optional.empty()).serialize(new Page(source)).getBytes());
+            case "verify" -> {
+                var page = serde.createDeserializer(Optional.empty()).deserialize(Slices.wrappedBuffer(Files.readAllBytes(path)));
+                if (page.getPositionCount() != 4 || page.getChannelCount() != 1 ||
+                        !(page.getBlock(0) instanceof LongArrayBlock result)) {
+                    throw new AssertionError("Expected one LONG_ARRAY block with four positions");
+                }
+                for (int i = 0; i < 4; i++) {
+                    if (source.isNull(i) != result.isNull(i) || (!source.isNull(i) && source.getLong(i) != result.getLong(i))) {
+                        throw new AssertionError("Different value at position " + i);
+                    }
+                }
+            }
+            default -> throw new IllegalArgumentException("Unknown oracle operation");
+        }
+    }
+}
