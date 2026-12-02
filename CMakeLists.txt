@@ -14,7 +14,8 @@ add_library(xduckdb_worker
     src/iceberg/split.cpp
     src/iceberg/parquet_scan.cpp
     src/protocol/bigint_page.cpp
-    src/protocol/task_update.cpp)
+    src/protocol/task_update.cpp
+    src/task/split_queue.cpp)
 target_include_directories(xduckdb_worker PUBLIC src PRIVATE
     third_party/duckdb/src/include
     third_party/duckdb/third_party/yyjson/include)
