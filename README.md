@@ -38,6 +38,19 @@ bash tests/page-oracle.sh /path/to/trino-server-484/lib \
 
 ## 原版 Trino 的 Iceberg 对照入口
 
+本机完整对照使用 Java 25、公开的 [Trino 484 发行包](https://repo.maven.apache.org/maven2/io/trino/trino-server/484/trino-server-484.tar.gz) 和 [SQLite JDBC 3.51.1.0](https://repo.maven.apache.org/maven2/org/xerial/sqlite-jdbc/3.51.1.0/sqlite-jdbc-3.51.1.0.jar)。将 JDBC JAR 放入解压目录的 `plugin/iceberg/`，令 `JAVA_HOME` 指向 Java 25，然后运行。
+
+```sh
+python3 deploy/java-reference/run_local_iceberg.py \
+  --trino-server /path/to/trino-server-484 \
+  --worker build/release/xduckdb-local-worker \
+  --output-dir test/localrun/iceberg-demo
+```
+
+脚本在尚未创建的输出目录内生成配置和 Iceberg 数据，启动两个回环 Coordinator、两个 Java Worker 和两个 Native Worker。它记录五类 SQL 的快照、行集、Task 和交换读写，并关闭本次启动的进程。输出中的 `native-differential.json` 可直接核对路由与结果，`identity.json` 绑定本次 Worker 和结果文件。
+
+纯 Java REST/S3 基线可独立运行。
+
 ```sh
 docker compose -f deploy/java-reference/compose.yaml up -d
 python3 deploy/java-reference/verify.py --output test/localrun/java-reference/result.json

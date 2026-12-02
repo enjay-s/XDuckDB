@@ -74,6 +74,7 @@ def main():
     _, files = execute(endpoint, f'SELECT count(*) FROM lake.{schema}."orders$files"')
     report = {
         "trino": "484",
+        "table": table,
         "query_id": query_id,
         "query": query,
         "expected": expected,
