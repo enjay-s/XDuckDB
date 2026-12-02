@@ -25,14 +25,15 @@ target_include_directories(xduckdb_worker PUBLIC src PRIVATE
 target_link_libraries(xduckdb_worker PRIVATE duckdb duckdb_yyjson duckdb_zstd)
 
 find_package(Threads REQUIRED)
-find_package(OpenSSL REQUIRED COMPONENTS Crypto)
+find_package(OpenSSL REQUIRED COMPONENTS Crypto SSL)
 target_link_libraries(xduckdb_worker PRIVATE OpenSSL::Crypto)
 add_library(xduckdb_local_http src/server/local_worker.cpp src/server/trino_node.cpp src/task/executor.cpp)
 target_include_directories(xduckdb_local_http PRIVATE
     third_party/duckdb/src/include
     third_party/duckdb/third_party/httplib
     third_party/duckdb/third_party/yyjson/include)
-target_link_libraries(xduckdb_local_http PUBLIC xduckdb_worker PRIVATE duckdb duckdb_yyjson Threads::Threads OpenSSL::Crypto)
+target_compile_definitions(xduckdb_local_http PRIVATE CPPHTTPLIB_OPENSSL_SUPPORT)
+target_link_libraries(xduckdb_local_http PUBLIC xduckdb_worker PRIVATE duckdb duckdb_yyjson Threads::Threads OpenSSL::SSL OpenSSL::Crypto)
 
 add_executable(xduckdb-local-worker src/server/main.cpp)
 target_include_directories(xduckdb-local-worker PRIVATE third_party/duckdb/src/include)

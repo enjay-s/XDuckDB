@@ -9,11 +9,11 @@ XDuckDB 的目标是在原版 Trino Coordinator 下运行独立的 C++ Worker。
 - C++ 组件解析 484 的 Iceberg v2 Parquet split，按字段 ID 和 split 半开区间读取最多 16 列。直接扫描可混合投影可空 BIGINT 与无长度约束的 VARCHAR，并应用 Coordinator 随 split 下发的 Parquet 位置删除。支持 BIGINT/VARCHAR identity 分区。
 - 未压缩、未加密的 `LONG_ARRAY` 与 `VARIABLE_WIDTH` Page 已提供 Trino 484 Java 序列化器字节对照。
 - 单 Fragment 的 Iceberg 扫描支持增量 split、按页拉取、应答和背压。两份原版 Coordinator 生成的扫描任务已经过本机 HTTP 回放，与 Java Worker 对账。
-- 原版 Coordinator 已在本机直接调度两个 C++ 进程。支持 BIGINT 多列扫描、列间比较、全局 `SUM`、单列 `DISTINCT`、单键分组 `SUM` 和单键 `PARTITIONED INNER JOIN`。Worker 通过 HTTP 交换页，支持从本地文件和配置前缀内的 S3 兼容对象读取 Parquet。跨主机、更多类型和 HDFS 待验收。
+- 原版 Coordinator 已直接调度两个 C++ 进程。支持 BIGINT 多列扫描、列间比较、全局 `SUM`、单列 `DISTINCT`、单键分组 `SUM` 和单键 `PARTITIONED INNER JOIN`。Worker 通过 HTTP 或 HTTPS 交换页，支持从本地文件和配置前缀内的 S3 兼容对象读取 Parquet。跨物理主机、更多类型和 HDFS 待验收。
 
 ## 从源码构建和验证
 
-构建 HTTP Worker 需要 C++17 工具链、CMake、Ninja 和 OpenSSL Crypto 开发库。测试需要 Python 3。
+构建 Worker 需要 C++17 工具链、CMake、Ninja 和 OpenSSL 1.1.1 或 3.x 开发库。测试需要 Python 3。
 
 ```sh
 git submodule update --init --recursive
@@ -67,9 +67,13 @@ bash deploy/java-reference/run_network_iceberg.sh \
   --position-delete --schema-evolution --identity-partitions
 ```
 
-脚本将 Native Coordinator 和两个 Worker 放入不同网络命名空间，经 veth 和桥接网络通信。报告核对各 Task 的 HTTP `self` 地址与注册端点。默认回放和本机注册仍使用 `127.0.0.1`。
+脚本将 Native Coordinator 和两个 Worker 放入不同网络命名空间，经 veth 和桥接网络通信。报告核对各 Task 的 `self` 地址与注册端点。默认回放和本机注册使用 `127.0.0.1`。
 
-注册模式用 `XDUCKDB_COORDINATOR_HOST` 指定 Coordinator 的 IPv4，用 `XDUCKDB_WORKER_HOST` 指定 Worker 的监听和通告地址。非回环 Worker 需要固定监听端口和 `XDUCKDB_EXCHANGE_PEERS`，后者为逗号分隔的 `IPv4:port` 对端列表，包含当前查询可能访问的全部生产者端点。节点通信当前使用带 Trino 内部认证的 HTTP，适用于隔离的测试网络。生产 TLS 和跨物理主机仍待验收。
+注册模式用 `XDUCKDB_COORDINATOR_HOST` 指定 Coordinator 的 IPv4，用 `XDUCKDB_WORKER_HOST` 指定 Worker 的监听和通告地址。非回环 Worker 需要固定监听端口和 `XDUCKDB_EXCHANGE_PEERS`，后者为逗号分隔的 `IPv4:port` 对端列表，包含当前查询可能访问的全部生产者端点。
+
+对照命令加 `--tls` 并选择新的输出目录可验证内部 HTTPS。脚本用 `openssl` 生成临时 CA 和三个 IPv4 SAN 证书，验证 Task 端点拒绝明文连接及未认证请求，以及客户端拒绝不可信证书和错误 IP。
+
+独立部署时同时设置 Worker 的 `XDUCKDB_TLS_CERTIFICATE`、`XDUCKDB_TLS_PRIVATE_KEY` 和 `XDUCKDB_TLS_CA`，三者分别指向服务证书、私钥和受信 CA 的 PEM 文件。Coordinator 启用 HTTPS 并配置 `internal-communication.https.required=true` 和显式 truststore。Worker 注册、Task 请求和 Direct Exchange 使用 HTTPS，证书 SAN 必须匹配实际 IPv4。内部授权继续使用 `X-Trino-Internal-Bearer`，证书用于验证服务端身份。三项变量均未提供时使用默认 HTTP。
 
 ### 纯 Java 对照
 

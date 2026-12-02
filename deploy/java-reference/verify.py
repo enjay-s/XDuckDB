@@ -2,6 +2,8 @@
 
 import argparse
 import json
+import os
+import ssl
 import time
 from pathlib import Path
 from urllib import request
@@ -12,7 +14,9 @@ def fetch(url, sql=None, session=None):
     if session is not None:
         request_headers["X-Trino-Session"] = session
     body = sql.encode() if sql is not None else None
-    with request.urlopen(request.Request(url, body, headers=request_headers), timeout=15) as response:
+    ca = os.environ.get("XDUCKDB_FIXTURE_CA")
+    context = ssl.create_default_context(cafile=ca) if ca and url.startswith("https://") else None
+    with request.urlopen(request.Request(url, body, headers=request_headers), timeout=15, context=context) as response:
         return json.load(response)
 
 

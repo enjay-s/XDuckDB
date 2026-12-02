@@ -8,10 +8,44 @@ import json
 import os
 from pathlib import Path
 import re
+import socket
+import ssl
 import time
+from urllib.error import HTTPError
 
 from verify import execute, fetch
 from verify_native_scan import run_query, start_worker
+
+
+def verify_tls_listener(endpoint, address, ca):
+    try:
+        fetch(endpoint + "/v1/task/local/status")
+    except HTTPError as error:
+        if error.code != 401:
+            raise
+    else:
+        raise RuntimeError("HTTPS Task endpoint accepted missing internal authentication")
+
+    for context, host in ((ssl.create_default_context(), address[0]),
+                          (ssl.create_default_context(cafile=ca), "192.0.2.254")):
+        try:
+            with socket.create_connection(address, timeout=5) as raw:
+                with context.wrap_socket(raw, server_hostname=host):
+                    pass
+        except ssl.SSLCertVerificationError:
+            continue
+        raise RuntimeError("HTTPS Task endpoint passed validation with an untrusted CA or mismatched IP SAN")
+
+    with socket.create_connection(address, timeout=5) as raw:
+        raw.sendall(b"GET /v1/task/local/status HTTP/1.1\r\nHost: fixture\r\nConnection: close\r\n\r\n")
+        try:
+            data = raw.recv(512)
+        except ConnectionResetError:
+            data = b""
+        if data.startswith(b"HTTP/"):
+            raise RuntimeError("HTTPS Task listener responded to a plaintext HTTP request")
+    return {"missing_internal_authentication": 401, "untrusted_ca": "rejected",
+            "mismatched_ip_san": "rejected", "plaintext": "rejected"}
 
 
 def main():
@@ -22,6 +56,7 @@ def main():
     parser.add_argument("--coordinator-host", default="127.0.0.1")
     parser.add_argument("--native-endpoints", nargs=2, metavar=("WORKER_A", "WORKER_B"), help="两组固定 IPv4:port")
     parser.add_argument("--worker-netns-pids", nargs=2, type=int, metavar=("PID_A", "PID_B"))
+    parser.add_argument("--tls-fixture", type=Path, help="本次运行的 CA 和 Worker PEM 文件目录")
     parser.add_argument("--environment", required=True)
     parser.add_argument("--catalog-id", default="lake:normal:default")
     parser.add_argument("--java-endpoint", required=True)
@@ -63,7 +98,8 @@ def main():
             parser.error("Coordinator and Workers must use three different network namespaces")
 
     java = args.java_endpoint.rstrip("/")
-    native = f"http://{args.coordinator_host}:{args.coordinator_port}"
+    scheme = "https" if args.tls_fixture else "http"
+    native = f"{scheme}://{args.coordinator_host}:{args.coordinator_port}"
     table = args.table
     catalog_schema, table_name = table.rsplit(".", 1)
     snapshot_query = f'SELECT snapshot_id FROM {catalog_schema}."{table_name}$snapshots" ORDER BY committed_at DESC LIMIT 1'
@@ -88,9 +124,12 @@ def main():
     with ExitStack() as stack:
         peers = ",".join(f"{host}:{port}" for host, port in worker_addresses) if args.native_endpoints else ""
         endpoints = {}
+        tls_checks = {}
         for node, (host, port), pid in zip(nodes, worker_addresses, args.worker_netns_pids or [None, None]):
             bound_port = start_worker(stack, args, node, host, port, peers, pid)
-            endpoints[node] = f"http://{host}:{bound_port}"
+            endpoints[node] = f"{scheme}://{host}:{bound_port}"
+            if args.tls_fixture:
+                tls_checks[node] = verify_tls_listener(endpoints[node], (host, bound_port), args.tls_fixture / "ca.pem")
         uris = set(endpoints.values())
         deadline = time.monotonic() + 45
         announced_at = None
@@ -250,6 +289,8 @@ def main():
         report = {"snapshot_id": snapshot_id, "worker_endpoints": endpoints, "queries": results}
         if namespaces:
             report["network_namespaces"] = namespaces
+        if tls_checks:
+            report["tls_checks"] = tls_checks
         if deletion:
             report["position_delete"] = deletion
         if evolution:

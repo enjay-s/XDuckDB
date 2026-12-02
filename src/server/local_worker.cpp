@@ -15,6 +15,7 @@
 #include <ctime>
 #include <iomanip>
 #include <iostream>
+#include <memory>
 #include <mutex>
 #include <random>
 #include <sstream>
@@ -25,7 +26,7 @@
 namespace xduckdb::server {
 namespace {
 
-using namespace duckdb_httplib;
+using namespace duckdb_httplib_openssl;
 using task::ScanState;
 constexpr std::size_t result_limit = 1024 * 1024;
 constexpr std::size_t active_task_limit = 16;
@@ -283,7 +284,14 @@ std::optional<task::RemotePage> fetch_remote(const TrinoNode& node, const protoc
     if (!node.allows_exchange(split.host, split.port)) {
         throw std::invalid_argument("RemoteSource endpoint is outside the configured exchange peers");
     }
-    Client producer(split.host, split.port);
+    if (split.tls != node.uses_tls()) {
+        throw std::invalid_argument("RemoteSource scheme differs from the configured transport");
+    }
+    Client producer(node.endpoint(split.host, split.port));
+    if (node.uses_tls()) {
+        producer.set_ca_cert_path(node.tls().ca);
+        producer.enable_system_ca(false);
+    }
     producer.set_connection_timeout(0, 250000);
     producer.set_read_timeout(1);
     producer.set_write_timeout(1);
@@ -302,6 +310,10 @@ std::optional<task::RemotePage> fetch_remote(const TrinoNode& node, const protoc
     });
     if (oversized) {
         throw std::runtime_error("Trino RemoteSource response exceeds the byte limit");
+    }
+    if (!response && (response.error() == Error::SSLLoadingCerts || response.error() == Error::SSLServerVerification ||
+                      response.error() == Error::SSLServerHostnameVerification)) {
+        throw std::runtime_error("Trino RemoteSource TLS identity could not be verified");
     }
     if (!response || response->status == 503) {
         return std::nullopt;
@@ -382,7 +394,17 @@ std::optional<std::uint64_t> current_version(const Request& request)
 int serve_local(duckdb_database database, std::string catalog_id,
                 std::filesystem::path warehouse, int port, const TrinoNode* node, const std::string& s3_prefix)
 {
-    Server server;
+    std::unique_ptr<Server> transport;
+    if (node && node->uses_tls()) {
+        const auto& tls = node->tls();
+        transport = std::make_unique<SSLServer>(tls.certificate.c_str(), tls.private_key.c_str());
+        if (!transport->is_valid()) {
+            throw std::invalid_argument("Could not initialize the Worker TLS listener");
+        }
+    } else {
+        transport = std::make_unique<Server>();
+    }
+    auto& server = *transport;
     server.set_payload_max_length(1024 * 1024);
     server.set_read_timeout(5);
     server.set_write_timeout(5);

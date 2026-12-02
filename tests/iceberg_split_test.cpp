@@ -116,8 +116,12 @@ void direct_exchange_location()
     const auto valid = decode_iceberg_task_update(
         request("http://192.0.2.2:8080/v1/task/fixture.1.0.0/results/1"), "lake:normal:default");
     const auto split = std::get<RemoteSplit>(valid.assignments.at(0).splits.at(0));
-    require(split.host == "192.0.2.2" && split.port == 8080 && split.buffer == 1,
+    require(split.host == "192.0.2.2" && split.port == 8080 && split.buffer == 1 && !split.tls,
             "Direct exchange must retain the producer endpoint and partition");
+    const auto secure = decode_iceberg_task_update(
+        request("https://192.0.2.2:8080/v1/task/fixture.1.0.0/results/1"), "lake:normal:default");
+    const auto secure_split = std::get<RemoteSplit>(secure.assignments.at(0).splits.at(0));
+    require(secure_split.tls && !(secure_split == split), "An exchange scheme change must invalidate a replayed split");
     auto changed = split;
     changed.host = "192.0.2.3";
     require(!(changed == split), "An endpoint change must invalidate a replayed split");

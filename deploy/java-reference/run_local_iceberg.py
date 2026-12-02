@@ -11,6 +11,7 @@ import socket
 import sqlite3
 import subprocess
 import sys
+from tempfile import TemporaryDirectory
 import time
 
 from verify import fetch
@@ -27,7 +28,35 @@ def choose_ports(hosts):
         return [listener.getsockname()[1] for listener in listeners]
 
 
-def start_trino(stack, launcher, root, port, coordinator, discovery, catalog, env, host="127.0.0.1"):
+def make_tls_fixture(root, hosts):
+    # 测试证书仅保存在本次运行的私有临时目录。
+    ca = root / "ca.pem"
+    ca_key = root / "ca.key"
+    config = root / "openssl.cnf"
+    config.write_text("[req]\ndistinguished_name = dn\n[dn]\n")
+
+    def openssl(*args):
+        subprocess.run(["openssl", *map(str, args)], check=True, capture_output=True)
+
+    openssl("req", "-config", config, "-new", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", 1,
+            "-subj", "/CN=XDuckDB Fixture CA", "-keyout", ca_key, "-out", ca,
+            "-addext", "basicConstraints=critical,CA:TRUE", "-addext", "keyUsage=critical,keyCertSign")
+    for name, host in zip(("coordinator", "native-a", "native-b"), hosts):
+        key = root / f"{name}.key"
+        csr = root / f"{name}.csr"
+        cert = root / f"{name}.pem"
+        extensions = root / "extensions.cnf"
+        extensions.write_text(f"subjectAltName=IP:{host}\nextendedKeyUsage=serverAuth\n")
+        openssl("req", "-config", config, "-new", "-newkey", "rsa:2048", "-nodes", "-subj", f"/CN={name}",
+                "-keyout", key, "-out", csr)
+        openssl("x509", "-req", "-in", csr, "-CA", ca, "-CAkey", ca_key, "-CAcreateserial",
+                "-days", 1, "-extfile", extensions, "-out", cert)
+    (root / "server.pem").write_bytes((root / "coordinator.key").read_bytes() +
+                                      (root / "coordinator.pem").read_bytes())
+    return ca
+
+
+def start_trino(stack, launcher, root, port, coordinator, discovery, catalog, env, host="127.0.0.1", tls=None):
     etc = root / "etc"
     (etc / "catalog").mkdir(parents=True)
     (etc / "catalog" / "lake.properties").write_text(catalog)
@@ -36,8 +65,15 @@ def start_trino(stack, launcher, root, port, coordinator, discovery, catalog, en
         f"node.bind-ip={host}\nnode.internal-address={host}\n"
     )
     (etc / "jvm.config").write_text("-Xmx1G\n-XX:ActiveProcessorCount=2\n--add-modules=jdk.incubator.vector\n")
+    http = f"http-server.http.port={port}\n"
+    if tls:
+        http = (
+            f"http-server.http.enabled=false\nhttp-server.https.enabled=true\nhttp-server.https.port={port}\n"
+            f"http-server.https.keystore.path={tls / 'server.pem'}\n"
+            f"internal-communication.https.required=true\ninternal-communication.https.truststore.path={tls / 'ca.pem'}\n"
+        )
     (etc / "config.properties").write_text(
-        f"coordinator={str(coordinator).lower()}\nhttp-server.http.port={port}\n"
+        f"coordinator={str(coordinator).lower()}\n" + http +
         "node-scheduler.include-coordinator=false\nretry-policy=NONE\nenable-dynamic-filtering=false\n"
         "exchange.compression-codec=NONE\nprotocol.spooling.enabled=false\n"
         "internal-communication.http2.enabled=false\n"
@@ -49,8 +85,7 @@ def start_trino(stack, launcher, root, port, coordinator, discovery, catalog, en
     stack.callback(subprocess.run, command + ["stop"], env=env, check=True, timeout=20)
 
 
-def wait_for_coordinator(port, root, host="127.0.0.1"):
-    endpoint = f"http://{host}:{port}"
+def wait_for_coordinator(endpoint, root):
     deadline = time.monotonic() + 60
     while time.monotonic() < deadline:
         try:
@@ -108,6 +143,7 @@ def main():
     parser.add_argument("--native-hosts", nargs=3, metavar=("COORDINATOR", "WORKER_A", "WORKER_B"),
                         help="Coordinator 监听地址及两个可达的 Worker IPv4 地址")
     parser.add_argument("--worker-netns-pids", nargs=2, type=int, metavar=("PID_A", "PID_B"))
+    parser.add_argument("--tls", action="store_true", help="验证内部 HTTPS 与独立 IP SAN，需 --native-hosts")
     args = parser.parse_args()
     server = args.trino_server.resolve()
     worker = args.worker.resolve()
@@ -122,6 +158,8 @@ def main():
         parser.error("请选择尚未创建的输出目录")
     if args.worker_netns_pids and not args.native_hosts:
         parser.error("Worker network namespaces require --native-hosts")
+    if args.tls and not args.native_hosts:
+        parser.error("TLS fixture requires --native-hosts")
     root.mkdir(parents=True)
     warehouse = root / "warehouse"
     warehouse.mkdir()
@@ -140,6 +178,10 @@ def main():
     java_discovery = f"discovery.uri=http://127.0.0.1:{java_port}\n"
     scripts = Path(__file__).resolve().parent
     with ExitStack() as stack:
+        tls = None
+        if args.tls:
+            tls = Path(stack.enter_context(TemporaryDirectory(prefix="tls-", dir=root)))
+            os.environ["XDUCKDB_FIXTURE_CA"] = env["XDUCKDB_FIXTURE_CA"] = str(make_tls_fixture(tls, native_hosts))
         for name, port, coordinator in [
             ("java-coordinator", java_port, True),
             ("java-a", worker_a_port, False),
@@ -147,9 +189,10 @@ def main():
         ]:
             start_trino(stack, launcher, root / name, port, coordinator, java_discovery, catalog, env)
         start_trino(stack, launcher, root / "native-coordinator", native_port, True, "discovery.type=ANNOUNCE\n",
-                    catalog, env, native_hosts[0])
-        java = wait_for_coordinator(java_port, root / "java-coordinator")
-        wait_for_coordinator(native_port, root / "native-coordinator", native_hosts[0])
+                    catalog, env, native_hosts[0], tls)
+        java = wait_for_coordinator(f"http://127.0.0.1:{java_port}", root / "java-coordinator")
+        scheme = "https" if tls else "http"
+        wait_for_coordinator(f"{scheme}://{native_hosts[0]}:{native_port}", root / "native-coordinator")
         baseline = root / "java-fixture.json"
         subprocess.run([sys.executable, str(scripts / "verify.py"), "--endpoint", java, "--output", str(baseline)],
                        env=env, check=True, timeout=240)
@@ -169,6 +212,8 @@ def main():
                       *[f"{host}:{port}" for host, port in zip(native_hosts[1:], native_worker_ports)]]
         if args.worker_netns_pids:
             suite += ["--worker-netns-pids", *map(str, args.worker_netns_pids)]
+        if tls:
+            suite += ["--tls-fixture", str(tls)]
         subprocess.run(suite, env=env, check=True, timeout=360)
     identity = {"trino": "484", "worker_sha256": sha256(worker),
                 "files": {name: sha256(root / name) for name in ("java-fixture.json", "native-differential.json")}}

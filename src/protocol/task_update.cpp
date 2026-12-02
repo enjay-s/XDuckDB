@@ -199,7 +199,8 @@ RemoteSplit read_remote_split(yyjson_val* scheduled, std::string_view node)
     const auto exchange = property(input, "exchangeInput");
     const auto producer = string_field(exchange, "taskId");
     const auto location = string_field(exchange, "location");
-    constexpr std::string_view scheme = "http://";
+    const bool tls = location.substr(0, 8) == "https://";
+    const std::string_view scheme = tls ? "https://" : "http://";
     const auto slash = location.find('/', scheme.size());
     const auto colon = location.find(':', scheme.size());
     const auto path = "/v1/task/" + std::string(producer) + "/results/";
@@ -208,7 +209,7 @@ RemoteSplit read_remote_split(yyjson_val* scheduled, std::string_view node)
         producer.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789_.-") != std::string_view::npos ||
         location.substr(0, scheme.size()) != scheme || slash == std::string_view::npos || colon >= slash ||
         location.substr(slash, path.size()) != path) {
-        throw std::invalid_argument("Expected a direct HTTP RemoteSplit");
+        throw std::invalid_argument("Expected a direct HTTP or HTTPS RemoteSplit");
     }
     const std::string host(location.substr(scheme.size(), colon - scheme.size()));
     if (!valid_ipv4(host)) {
@@ -228,7 +229,7 @@ RemoteSplit read_remote_split(yyjson_val* scheduled, std::string_view node)
         buffer >= max_output_partitions || std::to_string(buffer) != buffer_text) {
         throw std::invalid_argument("Invalid Trino RemoteSplit buffer");
     }
-    return {uint_field(scheduled, "sequenceId"), std::string(producer), port, buffer, host};
+    return {uint_field(scheduled, "sequenceId"), std::string(producer), port, buffer, host, tls};
 }
 
 std::vector<std::uint32_t> output_buckets(yyjson_val* scheme, std::string_view column)

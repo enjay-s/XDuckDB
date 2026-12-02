@@ -89,9 +89,9 @@ bool node_name(std::string_view name)
 
 TrinoNode::TrinoNode(int coordinator_port, std::string node_id, std::string environment,
                      std::string_view shared_secret, std::string coordinator_host, std::string worker_host,
-                     std::string_view exchange_peers)
+                     std::string_view exchange_peers, TlsConfig tls)
     : coordinator_port_(coordinator_port), node_id_(std::move(node_id)), environment_(std::move(environment)),
-      coordinator_host_(std::move(coordinator_host)), worker_host_(std::move(worker_host))
+      coordinator_host_(std::move(coordinator_host)), worker_host_(std::move(worker_host)), tls_(std::move(tls))
 {
     if (coordinator_port < 1 || coordinator_port > 65535 || !node_name(node_id_) ||
         !node_name(environment_) || shared_secret.empty() || shared_secret.size() > 4096) {
@@ -99,6 +99,9 @@ TrinoNode::TrinoNode(int coordinator_port, std::string node_id, std::string envi
     }
     if (!protocol::valid_ipv4(coordinator_host_) || !protocol::valid_ipv4(worker_host_)) {
         throw std::invalid_argument("Expected numeric IPv4 addresses for Coordinator and Worker");
+    }
+    if (uses_tls() != !tls_.certificate.empty() || uses_tls() != !tls_.private_key.empty()) {
+        throw std::invalid_argument("TLS requires a certificate, private key and CA bundle");
     }
     if (exchange_peers.size() > 4096) {
         throw std::invalid_argument("Exchange peer configuration exceeds the size limit");
@@ -173,7 +176,11 @@ bool TrinoNode::authenticate(std::string_view jwt) const
 
 bool TrinoNode::announce(int worker_port) const
 {
-    duckdb_httplib::Client coordinator(coordinator_host_, coordinator_port_);
+    duckdb_httplib_openssl::Client coordinator(endpoint(coordinator_host_, coordinator_port_));
+    if (uses_tls()) {
+        coordinator.set_ca_cert_path(tls_.ca);
+        coordinator.enable_system_ca(false);
+    }
     coordinator.set_connection_timeout(2);
     coordinator.set_read_timeout(2);
     const auto result = coordinator.Post("/v1/announce", {{"X-Trino-Internal-Bearer", token()}},
@@ -183,7 +190,12 @@ bool TrinoNode::announce(int worker_port) const
 
 std::string TrinoNode::uri(int port) const
 {
-    return "http://" + worker_host_ + ":" + std::to_string(port);
+    return endpoint(worker_host_, port);
+}
+
+std::string TrinoNode::endpoint(const std::string& host, int port) const
+{
+    return std::string(uses_tls() ? "https://" : "http://") + host + ":" + std::to_string(port);
 }
 
 bool TrinoNode::allows_exchange(const std::string& host, int port) const
