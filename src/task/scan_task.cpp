@@ -332,10 +332,20 @@ ScanState ScanTask::step()
             if (auto next = splits_.try_pop()) {
                 auto& split = std::get<protocol::IcebergSplit>(next->split).file;
                 authorize_split(split, warehouse_, s3_prefix_);
-                scan_ = std::make_unique<iceberg::BigintScan>(connection_, split, plan_.field_ids, plan_.predicate);
+                scan_ = std::make_unique<iceberg::ParquetScan>(connection_, split, plan_.columns, plan_.predicate);
             }
         }
         if (scan_) {
+            if (plan_.varchar_projection) {
+                auto& output = *results_.front();
+                if (auto page = scan_->next_projection(output.limit)) {
+                    output.pending.push_back({std::move(page->bytes), page->rows});
+                    pending_ = true;
+                } else {
+                    scan_.reset();
+                }
+                return state_ = flush_pages() ? ScanState::running : ScanState::blocked_on_output;
+            }
             const auto rows = scan_->next();
             if (!rows) {
                 scan_.reset();

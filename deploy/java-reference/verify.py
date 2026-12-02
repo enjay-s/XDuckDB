@@ -59,9 +59,9 @@ def main():
     schema = "fixture_" + str(time.time_ns())
     table = f"lake.{schema}.orders"
     execute(endpoint, f"CREATE SCHEMA lake.{schema}")
-    execute(endpoint, f"CREATE TABLE {table} (id BIGINT, region VARCHAR, amount BIGINT) WITH (format_version=2)")
-    execute(endpoint, f"INSERT INTO {table} VALUES (1, 'east', 10), (2, 'east', NULL), (3, 'east', 7)")
-    execute(endpoint, f"INSERT INTO {table} VALUES (4, 'west', 5), (5, 'west', 5)")
+    execute(endpoint, f"CREATE TABLE {table} (id BIGINT, region VARCHAR, amount BIGINT, label VARCHAR) WITH (format_version=2)")
+    execute(endpoint, f"INSERT INTO {table} VALUES (1, 'east', 10, '上海'), (2, 'east', NULL, ''), (3, 'east', 7, NULL)")
+    execute(endpoint, f"INSERT INTO {table} VALUES (4, 'west', 5, 'café 🌏'), (5, 'west', 5, 'plain')")
 
     query = f"SELECT region, count(*), sum(amount) FROM {table} GROUP BY 1 ORDER BY 1"
     query_id, actual = execute(endpoint, query)

@@ -22,10 +22,13 @@ def main():
     parser.add_argument("--catalog-id", default="lake:normal:default")
     parser.add_argument("--java-endpoint", required=True)
     parser.add_argument("--table", required=True, help="包含 BIGINT id、amount 的 Iceberg 测试表")
+    parser.add_argument("--varchar-column", help="在同一快照上加验给定 VARCHAR 列和 BIGINT id")
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
     if not re.fullmatch(r"[a-z][a-z0-9_]*(?:\.[a-z][a-z0-9_]*){2}", args.table):
         parser.error("Expected an unquoted catalog.schema.table")
+    if args.varchar_column and not re.fullmatch(r"[a-z][a-z0-9_]*", args.varchar_column):
+        parser.error("Expected an unquoted VARCHAR column")
     if args.output.exists() or not os.environ.get("XDUCKDB_TRINO_SHARED_SECRET"):
         parser.error("An unused output path and a local Trino shared secret are required")
 
@@ -46,6 +49,8 @@ def main():
         ("global_sum", f"SELECT sum(id) FROM {snapshot}", 2, 1),
         ("partitioned_join", f"SELECT a.id, b.id FROM {snapshot} a JOIN {snapshot} b ON a.amount = b.amount", 3, 2),
     ]
+    if args.varchar_column:
+        cases.append(("varchar_projection", f"SELECT {args.varchar_column}, id FROM {snapshot}", 1, 0))
     sessions = {"partitioned_join": "join_distribution_type=PARTITIONED"}
     baseline = {name: execute(java, sql, sessions.get(name)) for name, sql, _, _ in cases}
 

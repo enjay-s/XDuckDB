@@ -88,7 +88,7 @@ private:
     std::string task_id_;
     FetchRemote fetch_;
     std::string s3_prefix_;
-    std::unique_ptr<iceberg::BigintScan> scan_;
+    std::unique_ptr<iceberg::ParquetScan> scan_;
     std::unique_ptr<BigintJoin> join_;
     std::deque<RemoteInput> remotes_;
     std::unordered_set<std::optional<std::int64_t>> distinct_;

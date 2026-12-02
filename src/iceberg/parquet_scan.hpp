@@ -13,12 +13,18 @@ namespace xduckdb::iceberg {
 
 using BigintRows = std::vector<std::optional<std::int64_t>>;
 
-class BigintScan {
+struct EncodedProjection {
+    std::string bytes;
+    std::size_t rows;
+};
+
+class ParquetScan {
 public:
-    BigintScan(_duckdb_connection* connection, const Split& split, const std::vector<std::int32_t>& field_ids,
-               std::optional<BigintPredicate> predicate = {});
-    ~BigintScan();
+    ParquetScan(_duckdb_connection* connection, const Split& split, const std::vector<ColumnProjection>& columns,
+                std::optional<BigintPredicate> predicate = {});
+    ~ParquetScan();
     std::optional<protocol::BigintPage> next();
+    std::optional<EncodedProjection> next_projection(std::size_t byte_limit);
 
 private:
     struct State;

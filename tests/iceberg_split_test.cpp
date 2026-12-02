@@ -191,6 +191,36 @@ void partitioned_join(duckdb_database database)
     require(actual == expected, "Join lost duplicate matches or changed NULL key and payload semantics");
 }
 
+void varchar_projection(duckdb_connection connection)
+{
+    using xduckdb::iceberg::ColumnType;
+    using xduckdb::iceberg::ParquetScan;
+    const std::filesystem::path path = "iceberg-varchar-fixture.parquet";
+    query(connection,
+        "COPY (SELECT i AS renamed_id, repeat('x', 180) AS renamed_label FROM range(6) t(i)) "
+        "TO 'iceberg-varchar-fixture.parquet' (FORMAT parquet, FIELD_IDS {renamed_id: 17, renamed_label: 18})");
+    const auto size = std::filesystem::file_size(path);
+    const xduckdb::iceberg::Split split{path.string(), 0, size, size};
+    ParquetScan scan(connection, split, {{18, ColumnType::varchar}, {17, ColumnType::bigint}});
+    const std::string label(180, 'x');
+    for (std::int64_t id = 0; id < 6; ++id) {
+        const auto page = scan.next_projection(360);
+        const xduckdb::protocol::VarcharColumn text{label};
+        const xduckdb::protocol::BigintColumn number{id};
+        require(page && page->rows == 1 && page->bytes.size() <= 360 &&
+                page->bytes == xduckdb::protocol::encode_projection({text, number}, 1),
+                "A bounded VARCHAR page dropped, repeated or reordered a row");
+    }
+    require(!scan.next_projection(360), "VARCHAR projection did not reach EOS");
+    ParquetScan oversized(connection, split, {{18, ColumnType::varchar}});
+    try {
+        oversized.next_projection(128);
+        throw std::runtime_error("An oversized VARCHAR row was accepted");
+    } catch (const std::invalid_argument&) {
+    }
+    std::filesystem::remove(path);
+}
+
 void parquet(duckdb_connection connection)
 {
     const std::filesystem::path path = "iceberg-split-fixture.parquet";
@@ -358,6 +388,10 @@ int main(int argc, char** argv)
             std::ofstream(std::string(argv[2]) + ".columns", std::ios::binary) << multi;
             std::ofstream(std::string(argv[2]) + ".columns.response", std::ios::binary)
                 << xduckdb::protocol::frame_serialized_pages({multi});
+            const xduckdb::protocol::VarcharColumn text{"上海", std::nullopt, "", "café 🌏"};
+            const auto mixed = xduckdb::protocol::encode_projection({text, expected}, expected.size());
+            require(mixed == read_file(std::string(argv[1]) + ".varchar"), "Different Trino VARCHAR page bytes");
+            std::ofstream(std::string(argv[2]) + ".varchar", std::ios::binary) << mixed;
             const xduckdb::protocol::BigintColumn keys{0, std::nullopt, -1, INT64_MIN, INT64_MAX, 1, -5, 5, 8, 123456789012345};
             std::ofstream partitions(std::string(argv[2]) + ".partitions");
             for (const std::uint32_t buckets : {2, 3, 8, 127}) {
@@ -397,6 +431,7 @@ int main(int argc, char** argv)
         }
         parquet(connection);
         partitioned_join(database);
+        varchar_projection(connection);
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
         duckdb_disconnect(&connection);

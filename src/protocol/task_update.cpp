@@ -103,6 +103,32 @@ std::vector<std::string_view> bigint_symbols(yyjson_val* object, const char* key
     return symbols;
 }
 
+struct ScanSymbol {
+    std::string_view name;
+    std::string_view type;
+    bool operator==(const ScanSymbol& other) const { return name == other.name && type == other.type; }
+};
+
+std::vector<ScanSymbol> scan_symbols(yyjson_val* object, const char* key)
+{
+    const auto values = array_field(object, key);
+    const auto size = yyjson_arr_size(values);
+    if (size == 0 || size > max_bigint_channels) {
+        throw std::invalid_argument("Trino projection exceeds the supported channel count");
+    }
+    std::vector<ScanSymbol> symbols;
+    for (std::size_t index = 0; index < size; ++index) {
+        const auto symbol = yyjson_arr_get(values, index);
+        const auto name = string_field(symbol, "name");
+        const auto type = string_field(symbol, "type");
+        if (name.empty() || (type != "bigint" && type != "varchar")) {
+            throw std::invalid_argument("Expected a named BIGINT or VARCHAR scan symbol");
+        }
+        symbols.push_back({name, type});
+    }
+    return symbols;
+}
+
 IcebergSplit read_split(yyjson_val* scheduled, std::string_view node, std::string_view catalog)
 {
     const auto split = property(scheduled, "split");
@@ -432,9 +458,19 @@ BigintScanPlan decode_bigint_scan_plan(std::string_view fragment, std::string_vi
     const auto root = yyjson_doc_get_root(doc.get());
     require_empty_object(root, "languageFunctions");
     const auto scheme = property(root, "outputPartitioningScheme");
-    auto output = bigint_symbols(scheme, "outputLayout");
+    auto layout = scan_symbols(scheme, "outputLayout");
+    const bool varchar_projection = std::any_of(layout.begin(), layout.end(), [](const auto& symbol) {
+        return symbol.type == "varchar";
+    });
+    std::vector<std::string_view> output;
+    for (const auto& symbol : layout) {
+        output.push_back(symbol.name);
+    }
     auto column = output.front();
     const auto output_handle = property(property(property(scheme, "partitioning"), "handle"), "connectorHandle");
+    if (varchar_projection && string_field(output_handle, "function") != "SINGLE") {
+        throw std::invalid_argument("VARCHAR projection requires SINGLE output");
+    }
     std::size_t hash_channel = 0;
     if (string_field(output_handle, "function") == "HASH") {
         const auto argument = property(only_element(property(scheme, "partitioning"), "arguments"), "expression");
@@ -446,10 +482,13 @@ BigintScanPlan decode_bigint_scan_plan(std::string_view fragment, std::string_vi
     }
     auto scan = property(root, "root");
     if (string_field(scan, "@type") == "output") {
-        if (bigint_symbols(scan, "outputs") != output) {
+        if (scan_symbols(scan, "outputs") != layout) {
             throw std::invalid_argument("Trino output symbol differs from its partitioning layout");
         }
         scan = property(scan, "source");
+    }
+    if (varchar_projection && string_field(scan, "@type") != "tableScan") {
+        throw std::invalid_argument("VARCHAR currently supports direct Iceberg TableScan projection");
     }
     if (string_field(scan, "@type") == "join") {
         if (!buckets.empty() || yyjson_arr_size(array_field(root, "partitionedSources")) != 0) {
@@ -558,17 +597,17 @@ BigintScanPlan decode_bigint_scan_plan(std::string_view fragment, std::string_vi
         }
     }
     const auto assignments = property(scan, "assignments");
-    const auto declared = bigint_symbols(scan, "outputSymbols");
+    const auto declared = scan_symbols(scan, "outputSymbols");
     if (yyjson_obj_size(assignments) != declared.size()) {
         throw std::invalid_argument("Iceberg scan assignments differ from its declared symbols");
     }
-    const auto field_id = [&](std::string_view symbol) {
-        if (std::find(declared.begin(), declared.end(), symbol) == declared.end()) {
+    const auto field_id = [&](ScanSymbol symbol) {
+        if (std::count(declared.begin(), declared.end(), symbol) != 1) {
             throw std::invalid_argument("Iceberg scan does not declare the projected symbol");
         }
-        const auto symbol_key = "6|bigint|" + std::string(symbol);
+        const auto symbol_key = std::to_string(symbol.type.size()) + "|" + std::string(symbol.type) + "|" + std::string(symbol.name);
         const auto assignment = property(assignments, symbol_key.c_str());
-        if (string_field(assignment, "type") != "bigint" || string_field(assignment, "baseType") != "bigint" ||
+        if (string_field(assignment, "type") != symbol.type || string_field(assignment, "baseType") != symbol.type ||
             yyjson_arr_size(array_field(assignment, "path")) != 0) {
             throw std::invalid_argument("Expected a top-level Iceberg BIGINT assignment");
         }
@@ -580,15 +619,21 @@ BigintScanPlan decode_bigint_scan_plan(std::string_view fragment, std::string_vi
         }
         return static_cast<std::int32_t>(id);
     };
-    std::vector<std::int32_t> field_ids;
-    for (const auto symbol : output) {
-        field_ids.push_back(field_id(symbol));
+    if (!varchar_projection) {
+        layout.clear();
+        for (const auto symbol : output) {
+            layout.push_back({symbol, "bigint"});
+        }
+    }
+    std::vector<iceberg::ColumnProjection> columns;
+    for (const auto symbol : layout) {
+        columns.push_back({field_id(symbol), symbol.type == "bigint" ? iceberg::ColumnType::bigint : iceberg::ColumnType::varchar});
     }
     std::optional<iceberg::BigintPredicate> predicate;
     if (filter) {
-        predicate = iceberg::BigintPredicate{field_id(filter->left), field_id(filter->right), filter->operation};
+        predicate = iceberg::BigintPredicate{field_id({filter->left, "bigint"}), field_id({filter->right, "bigint"}), filter->operation};
     }
-    return {std::string(node), std::move(field_ids), operation, {}, std::move(buckets), predicate, hash_channel};
+    return {std::string(node), std::move(columns), operation, {}, std::move(buckets), predicate, hash_channel, {}, varchar_projection};
 }
 
 OutputBuffers decode_output_buffers(std::string_view json)

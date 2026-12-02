@@ -61,13 +61,14 @@ struct BigintJoinPlan {
 struct BigintScanPlan {
     enum class Operation { scan, partial_sum, final_sum, partial_distinct, final_distinct, partial_group_sum, final_group_sum, join };
     std::string source;
-    std::vector<std::int32_t> field_ids;
+    std::vector<iceberg::ColumnProjection> columns;
     Operation operation = Operation::scan;
     std::string remote_fragment;
     std::vector<std::uint32_t> buckets;
     std::optional<iceberg::BigintPredicate> predicate;
     std::size_t hash_channel = 0;
     std::optional<BigintJoinPlan> join;
+    bool varchar_projection = false;
 };
 
 struct OutputBuffers {

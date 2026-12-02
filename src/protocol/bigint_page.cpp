@@ -50,9 +50,9 @@ std::uint64_t pages_checksum(std::string_view serialized_pages, bool enabled)
     return checksum == no_checksum ? checksum + 1 : checksum;
 }
 
-void append_column(std::string& body, const BigintColumn& values)
+template <typename Column>
+bool append_validity(std::string& body, const Column& values, std::size_t& valid_count)
 {
-    std::size_t valid_count = 0;
     std::vector<std::uint64_t> validity((values.size() + 63) / 64);
     for (std::size_t i = 0; i < values.size(); ++i) {
         if (values[i]) {
@@ -60,8 +60,6 @@ void append_column(std::string& body, const BigintColumn& values)
             ++valid_count;
         }
     }
-    append(body, encoding_name.size(), 4);
-    body += encoding_name;
     append(body, values.size(), 4);
     const bool has_null = valid_count != values.size();
     append(body, has_null, 1);
@@ -69,6 +67,16 @@ void append_column(std::string& body, const BigintColumn& values)
         for (const auto word : validity) {
             append(body, word, 8);
         }
+    }
+    return has_null;
+}
+
+void append_column(std::string& body, const BigintColumn& values)
+{
+    append(body, encoding_name.size(), 4);
+    body += encoding_name;
+    std::size_t valid_count = 0;
+    if (append_validity(body, values, valid_count)) {
         append(body, valid_count, 4);
     }
     for (const auto& value : values) {
@@ -76,6 +84,44 @@ void append_column(std::string& body, const BigintColumn& values)
             append(body, static_cast<std::uint64_t>(*value), 8);
         }
     }
+}
+
+void append_column(std::string& body, const VarcharColumn& values)
+{
+    constexpr std::string_view name = "VARIABLE_WIDTH";
+    append(body, name.size(), 4);
+    body += name;
+    std::size_t valid_count = 0;
+    append_validity(body, values, valid_count);
+    append(body, valid_count, 4);
+    std::size_t offset = 0;
+    for (const auto& value : values) {
+        if (value) {
+            if (value->size() > max_response_bytes - offset) {
+                throw std::invalid_argument("Trino VARCHAR payload exceeds the byte limit");
+            }
+            offset += value->size();
+            append(body, offset, 4);
+        }
+    }
+    for (const auto& value : values) {
+        if (value) {
+            body.append(*value);
+        }
+    }
+}
+
+std::string wrap_page(std::string body, std::size_t positions)
+{
+    if (body.size() > max_response_bytes - 12) {
+        throw std::invalid_argument("Trino page exceeds the byte limit");
+    }
+    std::string output;
+    append(output, positions, 4);
+    append(output, body.size(), 4);
+    append(output, body.size(), 4);
+    output += body;
+    return output;
 }
 
 BigintColumn read_column(std::string_view& bytes, std::uint64_t positions)
@@ -134,12 +180,25 @@ std::string encode_bigint_columns(const BigintPage& columns)
         }
         append_column(body, column);
     }
-    std::string output;
-    append(output, positions, 4);
-    append(output, body.size(), 4);
-    append(output, body.size(), 4);
-    output += body;
-    return output;
+    return wrap_page(std::move(body), positions);
+}
+
+std::string encode_projection(const std::vector<ProjectionColumn>& columns, std::size_t positions)
+{
+    if (columns.empty() || columns.size() > max_bigint_channels || positions > max_positions) {
+        throw std::invalid_argument("Trino projection page exceeds the component size limit");
+    }
+    std::string body;
+    append(body, columns.size(), 4);
+    for (const auto& column : columns) {
+        std::visit([&](const auto& values) {
+            if (values.size() != positions) {
+                throw std::invalid_argument("Trino projection columns have different position counts");
+            }
+            append_column(body, values);
+        }, column);
+    }
+    return wrap_page(std::move(body), positions);
 }
 
 BigintPage decode_bigint_columns(std::string_view bytes)
@@ -174,12 +233,7 @@ std::string encode_bigint_page(const BigintColumn& values)
     std::string body;
     append(body, 1, 4);
     append_column(body, values);
-    std::string output;
-    append(output, values.size(), 4);
-    append(output, body.size(), 4);
-    append(output, body.size(), 4);
-    output += body;
-    return output;
+    return wrap_page(std::move(body), values.size());
 }
 
 BigintColumn decode_bigint_page(std::string_view bytes)

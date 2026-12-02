@@ -6,8 +6,8 @@ XDuckDB 的目标是在原版 Trino Coordinator 下运行独立的 C++ Worker。
 
 - Trino 协议源码基线为公开 release [484](https://github.com/trinodb/trino/releases/tag/484)。
 - 官方 [DuckDB v2.0.0](https://github.com/duckdb/duckdb/releases/tag/v2.0.0) 作为 `third_party/duckdb` 子模块固定到 `d54cbbe3df17e8e5ce68312f483b4155836112aa`。
-- C++ 组件解析 484 的追加表 Parquet split，按 Parquet 字段 ID 和 split 半开区间读取最多 16 个可空 BIGINT 列。
-- 未压缩、未加密的 `LONG_ARRAY` Page 已提供 Trino 484 Java 序列化器单列和多列双向对照。
+- C++ 组件解析 484 的追加表 Parquet split，按 Parquet 字段 ID 和 split 半开区间读取最多 16 列。直接扫描可混合投影可空 BIGINT 与无长度约束的 VARCHAR。
+- 未压缩、未加密的 `LONG_ARRAY` 与 `VARIABLE_WIDTH` Page 已提供 Trino 484 Java 序列化器字节对照。
 - 单 Fragment 的 Iceberg 扫描支持增量 split、按页拉取、应答和背压。两份原版 Coordinator 生成的扫描任务已经过本机 HTTP 回放，与 Java Worker 对账。
 - 原版 Coordinator 已在本机直接调度两个 C++ 进程。支持 BIGINT 多列扫描、列间比较、全局 `SUM`、单列 `DISTINCT`、单键分组 `SUM` 和单键 `PARTITIONED INNER JOIN`。Worker 通过 HTTP 交换页，支持从本地文件和配置前缀内的 S3 兼容对象读取 Parquet。跨主机、更多类型和 HDFS 待验收。
 
@@ -47,7 +47,7 @@ python3 deploy/java-reference/run_local_iceberg.py \
   --output-dir test/localrun/iceberg-demo
 ```
 
-脚本在尚未创建的输出目录内生成配置和 Iceberg 数据，启动两个回环 Coordinator、两个 Java Worker 和两个 Native Worker。它记录五类 SQL 的快照、行集、Task 和交换读写，并关闭本次启动的进程。输出中的 `native-differential.json` 可直接核对路由与结果，`identity.json` 绑定本次 Worker 和结果文件。
+脚本在尚未创建的输出目录内生成配置和 Iceberg 数据，启动两个回环 Coordinator、两个 Java Worker 和两个 Native Worker。它记录六类 SQL 的快照、行集、Task 和交换读写，并关闭本次启动的进程。输出中的 `native-differential.json` 可直接核对路由与结果，`identity.json` 绑定本次 Worker 和结果文件。
 
 纯 Java REST/S3 基线可独立运行。
 
@@ -108,6 +108,8 @@ python3 deploy/java-reference/verify_projection_suite.py \
 ```
 
 Join 用例设置 `join_distribution_type=PARTITIONED`，要求三个 Stage、六个 Native Task、两路生产 Stage 均传输真实结果，且无序行多重集与 Java 一致。每个 Join Task 将两路分区页批量导入连接内的临时表，待两路输入结束后执行 DuckDB 本地等值 Join，再逐块输出。每个 Join Task 两路合计最多接受 262144 行，分组 `SUM` 每 Task 最多接受 262144 个键。
+
+可选的 `--varchar-column label` 验证 `SELECT label, id`。该路径接受直接 TableScan 的字符串输出并按字节预算切页，保留 NULL、空串和 UTF-8。单行超出输出页预算时 Task 失败。当前跨 Stage 交换、过滤、聚合和 Join 的类型边界仍为 BIGINT。
 
 每进程使用两个执行线程，每个 Task 独占一个 DuckDB 连接及 1 MiB 未确认输出页预算。HASH Task 将预算平分给已声明的输出分区，各分区独立读取、确认和关闭。当前最多准入 16 个活跃 Task，登记表上限为 128 条，过期终态在新任务准入时回收。任务和内存统计目前覆盖本地协议及交换验收所需字段。
 

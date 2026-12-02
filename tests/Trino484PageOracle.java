@@ -8,6 +8,8 @@ import io.trino.operator.NullSafeHashCompiler;
 import io.trino.server.PagesInputStreamFactory;
 import io.trino.spi.Page;
 import io.trino.spi.block.LongArrayBlock;
+import io.trino.spi.block.VariableWidthBlock;
+import io.trino.spi.block.VariableWidthBlockBuilder;
 import io.trino.spi.type.BigintType;
 import io.trino.spi.type.TypeOperators;
 
@@ -26,6 +28,12 @@ final class Trino484PageOracle {
                 InternalBlockEncodingSerde.TESTING_BLOCK_ENCODING_SERDE, CompressionCodec.NONE);
         var source = new LongArrayBlock(4, Optional.of(new long[] {13}), new long[] {0, 0, -1, Long.MIN_VALUE});
         var other = new LongArrayBlock(4, Optional.of(new long[] {10}), new long[] {0, Long.MAX_VALUE, 0, 42});
+        var textBuilder = new VariableWidthBlockBuilder(null, 4, 32);
+        textBuilder.writeEntry(Slices.utf8Slice("上海"));
+        textBuilder.appendNull();
+        textBuilder.writeEntry(Slices.utf8Slice(""));
+        textBuilder.writeEntry(Slices.utf8Slice("café 🌏"));
+        var varchar = textBuilder.buildValueBlock();
         var path = Path.of(args[1]);
         switch (args[0]) {
             case "write" -> {
@@ -38,6 +46,8 @@ final class Trino484PageOracle {
                 Files.write(Path.of(args[1] + ".columns"), columns.getBytes());
                 new PagesInputStreamFactory(new FeaturesConfig())
                         .write(Files.newOutputStream(Path.of(args[1] + ".columns.response")), List.of(columns));
+                var mixed = serializer.serialize(new Page(varchar, source));
+                Files.write(Path.of(args[1] + ".varchar"), mixed.getBytes());
                 var hash = InterpretedHashGenerator.createPagePrefixHashGenerator(
                         List.of(BigintType.BIGINT), new NullSafeHashCompiler(new TypeOperators()));
                 long[] values = {0, 0, -1, Long.MIN_VALUE, Long.MAX_VALUE, 1, -5, 5, 8, 123456789012345L};
@@ -78,6 +88,18 @@ final class Trino484PageOracle {
                                 (!actual.isNull(row) && actual.getLong(row) != wanted.getLong(row))) {
                             throw new AssertionError("Different value at channel " + channel + ", position " + row);
                         }
+                    }
+                }
+                var mixed = serde.createDeserializer(Optional.empty()).deserialize(
+                        Slices.wrappedBuffer(Files.readAllBytes(Path.of(args[1] + ".varchar"))));
+                if (mixed.getPositionCount() != 4 || mixed.getChannelCount() != 2 ||
+                        !(mixed.getBlock(0) instanceof VariableWidthBlock actual)) {
+                    throw new AssertionError("Expected a VARCHAR and BIGINT page");
+                }
+                for (int i = 0; i < 4; i++) {
+                    if (actual.isNull(i) != varchar.isNull(i) ||
+                            (!actual.isNull(i) && !actual.getSlice(i).equals(varchar.getSlice(i)))) {
+                        throw new AssertionError("Different VARCHAR value at position " + i);
                     }
                 }
             }

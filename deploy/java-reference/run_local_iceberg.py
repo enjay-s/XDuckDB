@@ -146,7 +146,7 @@ def main():
         subprocess.run([sys.executable, str(scripts / "verify_projection_suite.py"),
                         "--worker", str(worker), "--warehouse", str(warehouse), "--coordinator-port", str(native_port),
                         "--environment", ENVIRONMENT, "--java-endpoint", java,
-                        "--table", table, "--output", str(root / "native-differential.json")],
+                        "--table", table, "--varchar-column", "label", "--output", str(root / "native-differential.json")],
                        env=env, check=True, timeout=360)
     identity = {"trino": "484", "worker_sha256": sha256(worker),
                 "files": {name: sha256(root / name) for name in ("java-fixture.json", "native-differential.json")}}
