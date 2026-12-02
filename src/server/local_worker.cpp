@@ -123,8 +123,8 @@ public:
 struct TaskEntry {
     TaskEntry(duckdb_database database, const std::string& catalog_id, const std::filesystem::path& warehouse,
               std::string_view request, std::string id, std::uint64_t buffer_version, std::int64_t instance,
-              task::FetchRemote fetch)
-        : connection(database), scan(connection.handle, catalog_id, warehouse, request, result_limit, id, std::move(fetch)),
+              task::FetchRemote fetch, const std::string& s3_prefix)
+        : connection(database), scan(connection.handle, catalog_id, warehouse, request, result_limit, id, std::move(fetch), s3_prefix),
           wire{std::move(id), instant(), 1, buffer_version}, instance_id(std::to_string(instance)) {}
 
     void changed()
@@ -354,7 +354,7 @@ std::optional<std::uint64_t> current_version(const Request& request)
 }
 
 int serve_local(duckdb_database database, std::string catalog_id,
-                std::filesystem::path warehouse, int port, const TrinoNode* node)
+                std::filesystem::path warehouse, int port, const TrinoNode* node, const std::string& s3_prefix)
 {
     Server server;
     server.set_payload_max_length(1024 * 1024);
@@ -464,7 +464,7 @@ int serve_local(duckdb_database database, std::string catalog_id,
                     return;
                 }
                 task = std::make_shared<TaskEntry>(database, catalog_id, warehouse, request.body, id, buffer_version,
-                                                  std::uniform_int_distribution<std::int64_t>(1)(random), fetch);
+                                                  std::uniform_int_distribution<std::int64_t>(1)(random), fetch, s3_prefix);
                 tasks.emplace(id, task);
                 created = true;
                 registered.notify_all();

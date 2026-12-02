@@ -9,7 +9,7 @@ XDuckDB 的目标是在原版 Trino Coordinator 下运行独立的 C++ Worker。
 - C++ 组件解析 484 的追加表 Parquet split，按 Parquet 字段 ID 和 split 半开区间读取一个可空 BIGINT 列。
 - 未压缩、未加密的单 `LONG_ARRAY` 列已提供 Trino 484 Java 序列化器双向对照。
 - 单 Fragment 的 Iceberg 扫描支持增量 split、按页拉取、应答和背压。两份原版 Coordinator 生成的扫描任务已经过本机 HTTP 回放，与 Java Worker 对账。
-- 原版 Coordinator 已在本机直接调度两个 C++ 进程。支持单列追加表扫描、全局 `SUM(BIGINT)` 的 HTTP `GATHER`，以及单列 `DISTINCT BIGINT` 的 HTTP HASH shuffle。通用分组聚合、Join、对象存储和 HDFS 仍待实现或验收。
+- 原版 Coordinator 已在本机直接调度两个 C++ 进程。支持单列追加表扫描、全局 `SUM(BIGINT)` 的 HTTP `GATHER`，以及单列 `DISTINCT BIGINT` 的 HTTP HASH shuffle。支持从本地文件和配置前缀内的 S3 兼容对象读取 Parquet。通用分组聚合、Join 和 HDFS 仍待实现或验收。
 
 ## 从源码构建和验证
 
@@ -85,3 +85,18 @@ python3 deploy/java-reference/verify_native_scan.py \
 使用含跨文件重复值的表运行 `SELECT DISTINCT id`，传入 Java 基线行集及 `--stages 2 --exchange-consumers 2`，验收两个分区都读取交换页。当前 `DISTINCT` 每个 Task 最多接受 262144 个不同键。
 
 每进程使用两个执行线程，每个 Task 独占一个 DuckDB 连接及 1 MiB 未确认输出页预算。HASH Task 将预算平分给已声明的输出分区，各分区独立读取、确认和关闭。当前最多准入 16 个活跃 Task，登记表上限为 128 条，过期终态在新任务准入时回收。任务和内存统计目前覆盖本地协议及交换验收所需字段。
+
+### 通过 REST Catalog 规划并读取 S3 Parquet
+
+Coordinator 使用 Iceberg REST Catalog 规划快照和 split，Worker 通过 DuckDB `httpfs` 读取 split 指定的对象。Coordinator 的 Catalog 设置 `iceberg.rest-catalog.vended-credentials-enabled=false`。SeaweedFS 4.25 自带 REST Catalog，使用 `iceberg.rest-catalog.security=SIGV4` 并预建 S3 Tables table bucket。原版 Trino 侧其余 Catalog 字段见 `deploy/java-reference/config/iceberg.properties`，按环境设置地址、仓库和身份。
+
+在启动 Worker 前注入 `AWS_ACCESS_KEY_ID`、`AWS_SECRET_ACCESS_KEY`、`AWS_REGION` 和可选的 `AWS_SESSION_TOKEN`。凭据应限定到只读仓库前缀。下载与构建平台和 `v2.0.0` 版本匹配的官方 `httpfs.duckdb_extension`，按以下方式配置。`XDUCKDB_S3_USE_SSL` 默认 `true`，本机明文测试服务可明确设为 `false`。
+
+```sh
+export XDUCKDB_HTTPFS_EXTENSION=/absolute/path/to/httpfs.duckdb_extension
+export XDUCKDB_S3_PREFIX=s3://xduckdb-tables/
+export XDUCKDB_S3_ENDPOINT=127.0.0.1:19066
+export XDUCKDB_S3_USE_SSL=false
+```
+
+先由 Java Worker 写入并核对两个 Parquet 文件。再用 `verify_native_scan.py` 查询同一快照，分别验证 `SUM` 和 `DISTINCT`。参数 `--warehouse` 指向测试机本地目录，`s3://` 的访问范围由 `XDUCKDB_S3_PREFIX` 单独约束。

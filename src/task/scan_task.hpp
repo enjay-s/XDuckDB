@@ -28,7 +28,8 @@ using FetchRemote = std::function<std::optional<RemotePage>(const protocol::Remo
 class ScanTask {
 public:
     ScanTask(_duckdb_connection* connection, std::string catalog_id, std::filesystem::path warehouse,
-             std::string_view first_update, std::size_t buffer_bytes, std::string task_id = {}, FetchRemote fetch = {});
+             std::string_view first_update, std::size_t buffer_bytes, std::string task_id = {}, FetchRemote fetch = {},
+             std::string s3_prefix = {});
     void update(std::string_view request);
     ScanState step();
     exchange::ReadResult results(std::uint64_t token, std::size_t max_bytes);
@@ -76,6 +77,7 @@ private:
     std::vector<std::unique_ptr<Output>> results_;
     std::string task_id_;
     FetchRemote fetch_;
+    std::string s3_prefix_;
     std::unique_ptr<iceberg::BigintScan> scan_;
     std::deque<RemoteInput> remotes_;
     std::unordered_set<std::optional<std::int64_t>> distinct_;

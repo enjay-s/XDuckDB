@@ -88,6 +88,14 @@ BigintScan::BigintScan(duckdb_connection connection, const Split& split, std::in
         split.path.find_first_of("*?[") != std::string::npos) {
         throw std::invalid_argument("Expected an Iceberg field ID and one exact Parquet path");
     }
+    if (split.path.compare(0, 5, "s3://") == 0) {
+        Result metadata(connection, "SELECT file_size_bytes FROM parquet_file_metadata(?)", split.path);
+        if (duckdb_row_count(&metadata.value) != 1 ||
+            duckdb_value_is_null(&metadata.value, 0, 0) ||
+            duckdb_value_uint64(&metadata.value, 0, 0) != split.file_size) {
+            throw std::invalid_argument("S3 Parquet file size differs from the Iceberg split");
+        }
+    }
     const auto column = field_name(connection, split.path, field_id);
     Result footer(connection,
         "SELECT row_group_id, least(data_page_offset, "

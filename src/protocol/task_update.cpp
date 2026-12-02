@@ -214,7 +214,7 @@ std::string_view sum_input(yyjson_val* node, std::string_view output)
 
 }
 
-TaskUpdate decode_iceberg_task_update(std::string_view json, std::string_view catalog_id)
+TaskUpdate decode_iceberg_task_update(std::string_view json, std::string_view catalog_id, bool static_s3)
 {
     std::unique_ptr<yyjson_doc, decltype(&yyjson_doc_free)> doc(
         yyjson_read(json.data(), json.size(), YYJSON_READ_NOFLAG), yyjson_doc_free);
@@ -235,7 +235,12 @@ TaskUpdate decode_iceberg_task_update(std::string_view json, std::string_view ca
             yyjson_obj_size(credential) != 3 || yyjson_arr_size(array_field(credential, "storageCredentials")) != 0) {
             throw std::invalid_argument("Unsupported Iceberg storage credentials");
         }
-        require_empty_object(credential, "fileIoProperties");
+        const auto properties = property(credential, "fileIoProperties");
+        if (!yyjson_is_obj(properties) || (!static_s3 && yyjson_obj_size(properties) != 0)) {
+            throw std::invalid_argument("Unsupported Trino field: fileIoProperties");
+        }
+        // 与关闭 vended credentials 的 Trino REST connector 一样，读取采用部署配置。
+        // 不复制或解释 Coordinator 下发的 FileIO 属性及其中的 REST 凭据。
     }
     require_empty_object(root, "dynamicFilterDomains");
     const auto speculative = property(root, "speculative");

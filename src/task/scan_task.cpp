@@ -10,9 +10,9 @@ namespace {
 
 using Operation = protocol::BigintScanPlan::Operation;
 
-protocol::BigintScanPlan read_plan(std::string_view first_update, std::string_view catalog_id)
+protocol::BigintScanPlan read_plan(std::string_view first_update, std::string_view catalog_id, bool static_s3)
 {
-    const auto update = protocol::decode_iceberg_task_update(first_update, catalog_id);
+    const auto update = protocol::decode_iceberg_task_update(first_update, catalog_id, static_s3);
     if (!update.fragment) {
         throw std::invalid_argument("The first Trino task update must carry a Fragment");
     }
@@ -43,13 +43,36 @@ std::filesystem::path authorized_file(const std::filesystem::path& warehouse, co
     return file;
 }
 
+void authorize_split(iceberg::Split& split, const std::filesystem::path& warehouse, std::string_view s3_prefix)
+{
+    if (split.path.compare(0, 5, "s3://") == 0) {
+        const auto suffix = std::string_view(split.path).substr(std::min(split.path.size(), s3_prefix.size()));
+        if (s3_prefix.empty() || split.path.compare(0, s3_prefix.size(), s3_prefix) != 0 ||
+            suffix.empty() || suffix.find('\0') != std::string_view::npos ||
+            suffix.find_first_of("?#%*[]\\") != std::string_view::npos ||
+            suffix.front() == '/' || suffix.find("//") != std::string_view::npos ||
+            suffix.compare(0, 3, "../") == 0 || suffix.find("/../") != std::string_view::npos ||
+            suffix.compare(0, 2, "./") == 0 || suffix.find("/./") != std::string_view::npos ||
+            suffix.size() < 8 || suffix.substr(suffix.size() - 8) != ".parquet") {
+            throw std::invalid_argument("S3 Parquet split must be inside the configured warehouse prefix");
+        }
+        return;
+    }
+    const auto file = authorized_file(warehouse, split.path);
+    if (std::filesystem::file_size(file) != split.file_size) {
+        throw std::invalid_argument("Parquet file size differs from the Iceberg split");
+    }
+    split.path = file.string();
+}
+
 }
 
 ScanTask::ScanTask(_duckdb_connection* connection, std::string catalog_id, std::filesystem::path warehouse,
-                   std::string_view first_update, std::size_t buffer_bytes, std::string task_id, FetchRemote fetch)
+                   std::string_view first_update, std::size_t buffer_bytes, std::string task_id, FetchRemote fetch,
+                   std::string s3_prefix)
     : connection_(connection), catalog_id_(std::move(catalog_id)),
-      warehouse_(std::filesystem::canonical(warehouse)), plan_(read_plan(first_update, catalog_id_)),
-      splits_({plan_.source}), task_id_(std::move(task_id)), fetch_(std::move(fetch))
+      warehouse_(std::filesystem::canonical(warehouse)), plan_(read_plan(first_update, catalog_id_, !s3_prefix.empty())),
+      splits_({plan_.source}), task_id_(std::move(task_id)), fetch_(std::move(fetch)), s3_prefix_(std::move(s3_prefix))
 {
     if (!connection_ || !std::filesystem::is_directory(warehouse_)) {
         throw std::invalid_argument("Expected a DuckDB connection and a fixture warehouse directory");
@@ -67,7 +90,7 @@ ScanTask::ScanTask(_duckdb_connection* connection, std::string catalog_id, std::
 void ScanTask::update(std::string_view request)
 {
     update_output(request);
-    const auto update = protocol::decode_iceberg_task_update(request, catalog_id_);
+    const auto update = protocol::decode_iceberg_task_update(request, catalog_id_, !s3_prefix_.empty());
     const bool remote_source = !plan_.remote_fragment.empty();
     const auto query = task_id_.substr(0, task_id_.find('.'));
     const auto producer_prefix = query + "." + plan_.remote_fragment + ".";
@@ -224,11 +247,7 @@ ScanState ScanTask::step()
         } else if (!scan_) {
             if (auto next = splits_.try_pop()) {
                 auto& split = std::get<protocol::IcebergSplit>(next->split).file;
-                const auto file = authorized_file(warehouse_, split.path);
-                if (std::filesystem::file_size(file) != split.file_size) {
-                    throw std::invalid_argument("Parquet file size differs from the Iceberg split");
-                }
-                split.path = file.string();
+                authorize_split(split, warehouse_, s3_prefix_);
                 scan_ = std::make_unique<iceberg::BigintScan>(connection_, split, plan_.field_id);
             }
         }
