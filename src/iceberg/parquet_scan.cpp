@@ -5,13 +5,15 @@
 #include <stdexcept>
 #include <string_view>
 #include <unordered_map>
+#include <unordered_set>
 
 namespace xduckdb::iceberg {
 namespace {
 
 class Result {
 public:
-    Result(duckdb_connection connection, const std::string& sql, const std::string& path, bool stream = false)
+    Result(duckdb_connection connection, const std::string& sql, const std::string& path, bool stream = false,
+           duckdb_value positions = nullptr)
     {
         duckdb_prepared_statement prepared = nullptr;
         if (duckdb_prepare(connection, sql.c_str(), &prepared) != DuckDBSuccess) {
@@ -19,7 +21,8 @@ public:
             throw std::runtime_error("Could not prepare DuckDB Parquet query");
         }
         const auto bound = duckdb_bind_varchar_length(prepared, 1, path.data(), path.size());
-        const auto executed = bound == DuckDBSuccess
+        const auto executed = bound == DuckDBSuccess &&
+                (!positions || duckdb_bind_value(prepared, 2, positions) == DuckDBSuccess)
             ? (stream ? duckdb_execute_prepared_streaming(prepared, &value)
                       : duckdb_execute_prepared(prepared, &value))
             : DuckDBError;
@@ -101,14 +104,106 @@ const char* comparison_operator(Comparison operation)
 
 struct ParquetScan::State {
     State(duckdb_connection connection, const std::string& sql, const std::string& path,
-          const std::vector<ColumnProjection>& projection)
-        : result(connection, sql, path, true), columns(projection) {}
+          const std::vector<ColumnProjection>& projection, duckdb_value positions)
+        : result(connection, sql, path, true, positions), columns(projection) {}
 
     Result result;
     std::vector<ColumnProjection> columns;
     engine::DataChunk projection_chunk;
     idx_t next_row = 0;
 };
+
+namespace {
+
+std::uint64_t parquet_record_count(duckdb_connection connection, const std::string& path, std::uint64_t size)
+{
+    Result metadata(connection, "SELECT file_size_bytes, num_rows FROM parquet_file_metadata(?)", path);
+    if (duckdb_row_count(&metadata.value) != 1 ||
+        duckdb_value_is_null(&metadata.value, 0, 0) ||
+        duckdb_value_uint64(&metadata.value, 0, 0) != size ||
+        duckdb_value_is_null(&metadata.value, 1, 0) ||
+        duckdb_value_int64(&metadata.value, 1, 0) < 0) {
+        throw std::invalid_argument("Parquet file metadata differs from the Iceberg split");
+    }
+    return duckdb_value_uint64(&metadata.value, 1, 0);
+}
+
+struct DeletePositions {
+    duckdb_value list = nullptr;
+    ~DeletePositions() { duckdb_destroy_value(&list); }
+
+    void load(duckdb_connection connection, const Split& split)
+    {
+        // Iceberg MetadataColumns.DELETE_FILE_PATH 和 DELETE_FILE_POS。
+        const std::vector<ColumnProjection> fields{{2147483546, ColumnType::varchar}, {2147483545, ColumnType::bigint}};
+        std::unordered_set<std::int64_t> deleted;
+        for (const auto& file : split.position_deletes) {
+            if (file.path.empty() || file.path.find('\0') != std::string::npos ||
+                file.path.find_first_of("*?[") != std::string::npos) {
+                throw std::invalid_argument("Expected one exact Parquet position delete path");
+            }
+            if (parquet_record_count(connection, file.path, file.file_size) != file.record_count) {
+                throw std::invalid_argument("Iceberg position delete record count differs from the Parquet footer");
+            }
+            const auto names = field_names(connection, file.path, fields);
+            Result rows(connection, "SELECT " + names.at(fields[0].field_id) + ", " + names.at(fields[1].field_id) +
+                        " FROM read_parquet(?, hive_partitioning = false)", file.path, true);
+            std::uint64_t seen = 0;
+            for (;;) {
+                const engine::DataChunk chunk{duckdb_fetch_chunk(rows.value)};
+                if (!chunk.handle) {
+                    break;
+                }
+                const auto path_vector = duckdb_data_chunk_get_vector(chunk.handle, 0);
+                const auto position_vector = duckdb_data_chunk_get_vector(chunk.handle, 1);
+                auto* paths = static_cast<duckdb_string_t*>(duckdb_vector_get_data(path_vector));
+                const auto* positions = static_cast<const std::int64_t*>(duckdb_vector_get_data(position_vector));
+                auto* path_validity = duckdb_vector_get_validity(path_vector);
+                auto* position_validity = duckdb_vector_get_validity(position_vector);
+                const auto count = duckdb_data_chunk_get_size(chunk.handle);
+                if (count > file.record_count - seen) {
+                    throw std::invalid_argument("Iceberg position delete scan exceeds its declared row count");
+                }
+                seen += count;
+                for (idx_t row = 0; row < count; ++row) {
+                    if ((path_validity && !duckdb_validity_row_is_valid(path_validity, row)) ||
+                        (position_validity && !duckdb_validity_row_is_valid(position_validity, row)) || positions[row] < 0) {
+                        throw std::invalid_argument("Invalid Iceberg position delete row");
+                    }
+                    const std::string_view path(duckdb_string_t_data(&paths[row]), duckdb_string_t_length(paths[row]));
+                    if (path == split.data_location) {
+                        if (static_cast<std::uint64_t>(positions[row]) >= split.record_count) {
+                            throw std::invalid_argument("Iceberg position delete exceeds the data file row count");
+                        }
+                        deleted.insert(positions[row]);
+                    }
+                }
+            }
+            if (duckdb_result_error(&rows.value) || seen != file.record_count) {
+                throw std::runtime_error("Iceberg position delete scan did not read all declared rows");
+            }
+        }
+        if (deleted.empty()) {
+            return;
+        }
+        std::vector<duckdb_value> values;
+        values.reserve(deleted.size());
+        for (const auto position : deleted) {
+            values.push_back(duckdb_create_int64(position));
+        }
+        auto type = duckdb_create_logical_type(DUCKDB_TYPE_BIGINT);
+        list = duckdb_create_list_value(type, values.data(), values.size());
+        duckdb_destroy_logical_type(&type);
+        for (auto& value : values) {
+            duckdb_destroy_value(&value);
+        }
+        if (!list) {
+            throw std::runtime_error("Could not bind Iceberg delete positions to DuckDB");
+        }
+    }
+};
+
+}
 
 ParquetScan::ParquetScan(duckdb_connection connection, const Split& split, const std::vector<ColumnProjection>& projection,
                          std::optional<BigintPredicate> predicate)
@@ -118,12 +213,11 @@ ParquetScan::ParquetScan(duckdb_connection connection, const Split& split, const
         split.path.find_first_of("*?[") != std::string::npos) {
         throw std::invalid_argument("Expected an Iceberg field ID and one exact Parquet path");
     }
-    if (split.path.compare(0, 5, "s3://") == 0) {
-        Result metadata(connection, "SELECT file_size_bytes FROM parquet_file_metadata(?)", split.path);
-        if (duckdb_row_count(&metadata.value) != 1 ||
-            duckdb_value_is_null(&metadata.value, 0, 0) ||
-            duckdb_value_uint64(&metadata.value, 0, 0) != split.file_size) {
-            throw std::invalid_argument("S3 Parquet file size differs from the Iceberg split");
+    const bool has_deletes = !split.position_deletes.empty();
+    if (has_deletes || split.path.compare(0, 5, "s3://") == 0) {
+        const auto records = parquet_record_count(connection, split.path, split.file_size);
+        if (has_deletes && (split.data_location.empty() || records != split.record_count)) {
+            throw std::invalid_argument("Parquet data row count differs from the Iceberg split");
         }
     }
     auto ids_to_read = projection;
@@ -168,7 +262,21 @@ ParquetScan::ParquetScan(duckdb_connection connection, const Split& split, const
         const auto& right = names.at(predicate->right_field);
         sql += " AND " + left + " " + comparison_operator(predicate->operation) + " " + right;
     }
-    state_ = std::make_unique<State>(connection, sql, split.path, projection);
+    DeletePositions positions;
+    if (has_deletes) {
+        // 物理列可以与虚拟列同名。先拒绝歧义，避免按业务列值误删行。
+        Result collision(connection,
+            "SELECT 1 FROM parquet_schema(?) WHERE lower(name) IN ('file_row_number', 'file_row_group_number') LIMIT 1",
+            split.path);
+        if (duckdb_row_count(&collision.value) != 0) {
+            throw std::invalid_argument("Parquet column conflicts with a virtual row-number or row-group column");
+        }
+        positions.load(connection, split);
+        if (positions.list) {
+            sql += " AND file_row_number NOT IN (SELECT unnest(?::BIGINT[]))";
+        }
+    }
+    state_ = std::make_unique<State>(connection, sql, split.path, projection, positions.list);
     for (idx_t index = 0; index < projection.size(); ++index) {
         const auto expected = projection[index].type == ColumnType::bigint ? DUCKDB_TYPE_BIGINT : DUCKDB_TYPE_VARCHAR;
         if (duckdb_column_type(&state_->result.value, index) != expected) {

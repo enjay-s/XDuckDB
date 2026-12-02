@@ -6,7 +6,7 @@ XDuckDB 的目标是在原版 Trino Coordinator 下运行独立的 C++ Worker。
 
 - Trino 协议源码基线为公开 release [484](https://github.com/trinodb/trino/releases/tag/484)。
 - 官方 [DuckDB v2.0.0](https://github.com/duckdb/duckdb/releases/tag/v2.0.0) 作为 `third_party/duckdb` 子模块固定到 `d54cbbe3df17e8e5ce68312f483b4155836112aa`。
-- C++ 组件解析 484 的追加表 Parquet split，按 Parquet 字段 ID 和 split 半开区间读取最多 16 列。直接扫描可混合投影可空 BIGINT 与无长度约束的 VARCHAR。
+- C++ 组件解析 484 的未分区 Iceberg v2 Parquet split，按字段 ID 和 split 半开区间读取最多 16 列。直接扫描可混合投影可空 BIGINT 与无长度约束的 VARCHAR，并应用 Coordinator 随 split 下发的 Parquet 位置删除。
 - 未压缩、未加密的 `LONG_ARRAY` 与 `VARIABLE_WIDTH` Page 已提供 Trino 484 Java 序列化器字节对照。
 - 单 Fragment 的 Iceberg 扫描支持增量 split、按页拉取、应答和背压。两份原版 Coordinator 生成的扫描任务已经过本机 HTTP 回放，与 Java Worker 对账。
 - 原版 Coordinator 已在本机直接调度两个 C++ 进程。支持 BIGINT 多列扫描、列间比较、全局 `SUM`、单列 `DISTINCT`、单键分组 `SUM` 和单键 `PARTITIONED INNER JOIN`。Worker 通过 HTTP 交换页，支持从本地文件和配置前缀内的 S3 兼容对象读取 Parquet。跨主机、更多类型和 HDFS 待验收。
@@ -48,6 +48,8 @@ python3 deploy/java-reference/run_local_iceberg.py \
 ```
 
 脚本在尚未创建的输出目录内生成配置和 Iceberg 数据，启动两个回环 Coordinator、两个 Java Worker 和两个 Native Worker。它记录六类 SQL 的快照、行集、Task 和交换读写，并关闭本次启动的进程。输出中的 `native-differential.json` 可直接核对路由与结果，`identity.json` 绑定本次 Worker 和结果文件。
+
+加上 `--position-delete` 会由 Java Worker 在脚本生成的样本表上删除 `id=4`，检查 Iceberg 保留原有数据行并增加一份 Parquet 位置删除文件，再对照旧快照、删除后投影、过滤及 SUM。Worker 按原始数据文件路径及文件内绝对行号应用删除，每个 split 最多接受 64 个删除文件、合计 262144 条删除记录。等值删除与 v3 deletion vector 仍会显式拒绝。
 
 纯 Java REST/S3 基线可独立运行。
 

@@ -8,7 +8,8 @@ namespace {
 
 bool same_file(const iceberg::Split& a, const iceberg::Split& b)
 {
-    return a.path == b.path && a.start == b.start && a.length == b.length && a.file_size == b.file_size;
+    return a.path == b.path && a.start == b.start && a.length == b.length && a.file_size == b.file_size &&
+           a.position_deletes == b.position_deletes && a.record_count == b.record_count && a.data_location == b.data_location;
 }
 
 bool same_split(const protocol::Split& a, const protocol::Split& b)

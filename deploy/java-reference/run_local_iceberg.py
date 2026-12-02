@@ -102,6 +102,7 @@ def main():
     parser.add_argument("--trino-server", type=Path, required=True, help="已解压的 trino-server-484")
     parser.add_argument("--worker", type=Path, required=True)
     parser.add_argument("--output-dir", type=Path, required=True, help="尚未创建的目录，用于配置、日志和差分结果")
+    parser.add_argument("--position-delete", action="store_true", help="额外验证 Java 写入的 Parquet 位置删除")
     args = parser.parse_args()
     server = args.trino_server.resolve()
     worker = args.worker.resolve()
@@ -143,11 +144,13 @@ def main():
         subprocess.run([sys.executable, str(scripts / "verify.py"), "--endpoint", java, "--output", str(baseline)],
                        env=env, check=True, timeout=240)
         table = json.loads(baseline.read_text())["table"]
-        subprocess.run([sys.executable, str(scripts / "verify_projection_suite.py"),
+        suite = [sys.executable, str(scripts / "verify_projection_suite.py"),
                         "--worker", str(worker), "--warehouse", str(warehouse), "--coordinator-port", str(native_port),
                         "--environment", ENVIRONMENT, "--java-endpoint", java,
-                        "--table", table, "--varchar-column", "label", "--output", str(root / "native-differential.json")],
-                       env=env, check=True, timeout=360)
+                        "--table", table, "--varchar-column", "label", "--output", str(root / "native-differential.json")]
+        if args.position_delete:
+            suite.append("--position-delete")
+        subprocess.run(suite, env=env, check=True, timeout=360)
     identity = {"trino": "484", "worker_sha256": sha256(worker),
                 "files": {name: sha256(root / name) for name in ("java-fixture.json", "native-differential.json")}}
     (root / "identity.json").write_text(json.dumps(identity, indent=2) + "\n")

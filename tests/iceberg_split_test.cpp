@@ -83,12 +83,21 @@ void protocol()
     require(!decode_iceberg_task_update(subsequent, "lake:normal:example").fragment,
             "Incremental updates do not need to resend the Fragment");
 
-    auto with_deletes = request;
     const std::string empty_deletes = "\"deletes\":[]";
-    with_deletes.replace(with_deletes.find(empty_deletes), empty_deletes.size(), "\"deletes\":[{}]");
+    const std::string position_delete = R"("fileRecordCount":100,"deletes":[{"content":"POSITION_DELETES",
+        "format":"PARQUET","path":"s3://warehouse/position.parquet","fileSizeInBytes":90,
+        "recordCount":2,"equalityFieldIds":[]}])";
+    auto with_deletes = request;
+    with_deletes.replace(with_deletes.find(empty_deletes), empty_deletes.size(), position_delete);
+    const auto update = decode_iceberg_task_update(with_deletes, "lake:normal:example");
+    const auto& data = std::get<xduckdb::protocol::IcebergSplit>(update.assignments.front().splits.front()).file;
+    require(data.data_location == "s3://warehouse/test.parquet" && data.record_count == 100 &&
+            data.position_deletes == std::vector<xduckdb::iceberg::PositionDelete>{{"s3://warehouse/position.parquet", 90, 2}},
+            "Position delete metadata was not preserved");
+    with_deletes.replace(with_deletes.find("POSITION_DELETES"), std::string("POSITION_DELETES").size(), "EQUALITY_DELETES");
     try {
         decode_iceberg_task_update(with_deletes, "lake:normal:example");
-        throw std::runtime_error("Unsupported Iceberg deletes were accepted");
+        throw std::runtime_error("Unsupported Iceberg equality deletes were accepted");
     } catch (const std::invalid_argument&) {
     }
 }
@@ -260,6 +269,31 @@ void parquet(duckdb_connection connection)
     for (std::size_t i = 2; i < first.size(); ++i) {
         require(first[i] == static_cast<std::int64_t>(i), "Parquet row lost or duplicated across splits");
     }
+
+    const std::filesystem::path delete_path = "iceberg-position-delete-fixture.parquet";
+    query(connection,
+        "COPY (SELECT * FROM (VALUES ('local:///a.parquet', 0::BIGINT), ('local:///a.parquet', 2048), "
+        "('local:///a.parquet', 2048), ('local:///a.parquet', 9999), ('local:///b.parquet', 5000)) "
+        "t(renamed_path, renamed_pos)) TO 'iceberg-position-delete-fixture.parquet' "
+        "(FORMAT parquet, FIELD_IDS {renamed_path: 2147483546, renamed_pos: 2147483545})");
+    auto scan_with_deletes = [&](std::uint64_t start, std::uint64_t bytes) {
+        return xduckdb::iceberg::scan_bigint(connection,
+            {path.string(), start, bytes, length, {{delete_path.string(), std::filesystem::file_size(delete_path), 5}},
+             10000, "local:///a.parquet"},
+            17);
+    };
+    auto surviving = scan_with_deletes(0, split);
+    const auto remaining = scan_with_deletes(split, length - split);
+    surviving.insert(surviving.end(), remaining.begin(), remaining.end());
+    std::sort(surviving.begin(), surviving.end());
+    auto expected = first;
+    for (const auto deleted : {0, 2048, 9999}) {
+        const auto found = std::find(expected.begin(), expected.end(), deleted);
+        require(found != expected.end(), "Fixture is missing a row targeted by the delete");
+        expected.erase(found);
+    }
+    require(surviving == expected, "Position deletes must use absolute row positions and the original data path");
+    std::filesystem::remove(delete_path);
 
     const std::string fragment = R"({
         "id":"1","partitionedSources":["17"],"languageFunctions":{},

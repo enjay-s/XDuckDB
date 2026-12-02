@@ -23,6 +23,7 @@ def main():
     parser.add_argument("--java-endpoint", required=True)
     parser.add_argument("--table", required=True, help="包含 BIGINT id、amount 的 Iceberg 测试表")
     parser.add_argument("--varchar-column", help="在同一快照上加验给定 VARCHAR 列和 BIGINT id")
+    parser.add_argument("--position-delete", action="store_true", help="修改专用样本表，由 Java 删除 id=4 并对照前后快照")
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
     if not re.fullmatch(r"[a-z][a-z0-9_]*(?:\.[a-z][a-z0-9_]*){2}", args.table):
@@ -101,15 +102,59 @@ def main():
 
         with ThreadPoolExecutor(max_workers=2) as pool:
             results = list(pool.map(run, cases))
-
-    _, after = execute(java, snapshot_query)
-    if after != before:
-        raise RuntimeError("Iceberg snapshot changed during the differential run")
+        _, after = execute(java, snapshot_query)
+        if after != before:
+            raise RuntimeError("Iceberg snapshot changed during the differential run")
+        deletion = None
+        if args.position_delete:
+            files_sql = f'SELECT content, sum(record_count) FROM {catalog_schema}."{name}$files" GROUP BY content'
+            _, files_before = execute(java, files_sql)
+            data_files_sql = f'SELECT file_path FROM {catalog_schema}."{name}$files" WHERE content = 0'
+            _, data_files_before = execute(java, data_files_sql)
+            _, rows_before = execute(java, f"SELECT id FROM {snapshot}")
+            if sorted(files_before) != [[0, 5]] or sorted(rows_before) != [[1], [2], [3], [4], [5]]:
+                raise RuntimeError(f"Expected five original data rows with no deletes: {files_before}")
+            delete_query, _ = execute(java, f"DELETE FROM {table} WHERE id = BIGINT '4'")
+            _, files_after = execute(java, files_sql)
+            _, data_files_after = execute(java, data_files_sql)
+            if sorted(files_after) != [[0, 5], [1, 1]] or sorted(data_files_after) != sorted(data_files_before):
+                raise RuntimeError(f"Expected one physical position delete without rewriting data: {files_after}")
+            _, snapshots = execute(java, snapshot_query)
+            deleted_snapshot = snapshots[0][0]
+            if deleted_snapshot == snapshot_id:
+                raise RuntimeError("DELETE did not produce a new snapshot")
+            _, delete_files = execute(java, f'SELECT file_format, record_count FROM {catalog_schema}."{name}$files" WHERE content = 1')
+            if delete_files != [["PARQUET", 1]]:
+                raise RuntimeError(f"Expected one Parquet position-delete file: {delete_files}")
+            deleted = f"{table} FOR VERSION AS OF {deleted_snapshot}"
+            projections = [
+                ("before", f"SELECT id FROM {snapshot}", [[1], [2], [3], [4], [5]], 1, 0),
+                ("after", f"SELECT id FROM {deleted}", [[1], [2], [3], [5]], 1, 0),
+                ("after_filter", f"SELECT amount, id FROM {deleted} WHERE amount >= id", [[5, 5], [7, 3], [10, 1]], 1, 0),
+                ("after_sum", f"SELECT sum(id) FROM {deleted}", [[11]], 2, 1),
+            ]
+            if args.varchar_column == "label":
+                projections.append(("after_varchar", f"SELECT id, label FROM {deleted}",
+                                    [[1, "上海"], [2, ""], [3, None], [5, "plain"]], 1, 0))
+            deletion = {"query_id": delete_query, "snapshot_id": deleted_snapshot,
+                        "files_before": files_before, "files_after": files_after,
+                        "data_files_unchanged": True, "queries": []}
+            for name, sql, expected, stages, consumers in projections:
+                baseline[name] = execute(java, sql)
+                if sorted(baseline[name][1]) != expected:
+                    raise RuntimeError(f"{name}: unexpected Java rows {baseline[name]}")
+                deletion["queries"].append(run((name, sql, stages, consumers)))
     with args.output.open("x") as output:
-        json.dump({"snapshot_id": snapshot_id, "queries": results}, output, indent=2)
+        report = {"snapshot_id": snapshot_id, "queries": results}
+        if deletion:
+            report["position_delete"] = deletion
+        json.dump(report, output, indent=2)
         output.write("\n")
     for result in results:
         print(f"{result['name']}: {result['query_id']}, {len(result['rows'])} rows")
+    if deletion:
+        for result in deletion["queries"]:
+            print(f"position_delete/{result['name']}: {result['query_id']}, {len(result['rows'])} rows")
 
 
 if __name__ == "__main__":

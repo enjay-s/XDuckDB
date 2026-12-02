@@ -138,15 +138,40 @@ IcebergSplit read_split(yyjson_val* scheduled, std::string_view node, std::strin
     }
     const auto input = property(split, "connectorSplit");
     if (string_field(input, "fileFormat") != "PARQUET" ||
-        yyjson_arr_size(array_field(input, "deletes")) != 0 ||
         yyjson_arr_size(array_field(input, "partitionValues")) != 0 ||
         present(input, "fileFirstRowId") || present(input, "parquetFileDecryptionData")) {
-        throw std::invalid_argument("Expected an unpartitioned v2 Iceberg Parquet split without deletes or encryption");
+        throw std::invalid_argument("Expected an unpartitioned v2 Iceberg Parquet split without encryption");
     }
     iceberg::Split file{std::string(string_field(input, "path")), uint_field(input, "start"),
                         uint_field(input, "length"), uint_field(input, "fileSize")};
     if (file.path.empty() || file.start > file.file_size || file.length > file.file_size - file.start) {
         throw std::invalid_argument("Invalid Iceberg split bounds");
+    }
+    const auto deletes = array_field(input, "deletes");
+    const auto count = yyjson_arr_size(deletes);
+    if (count > iceberg::max_position_delete_files) {
+        throw std::invalid_argument("Too many Iceberg position delete files for a split");
+    }
+    if (count != 0) {
+        file.record_count = uint_field(input, "fileRecordCount");
+        file.data_location = file.path;
+    }
+    std::uint64_t total_rows = 0;
+    for (std::size_t index = 0; index < count; ++index) {
+        const auto entry = yyjson_arr_get(deletes, index);
+        if (string_field(entry, "content") != "POSITION_DELETES" || string_field(entry, "format") != "PARQUET" ||
+            yyjson_arr_size(array_field(entry, "equalityFieldIds")) != 0 ||
+            present(entry, "contentOffset") || present(entry, "contentSizeInBytes") || present(entry, "parquetFileDecryptionData")) {
+            throw std::invalid_argument("Expected a full, unencrypted Iceberg Parquet position delete file");
+        }
+        const auto rows = uint_field(entry, "recordCount");
+        const auto size = uint_field(entry, "fileSizeInBytes");
+        const auto path = string_field(entry, "path");
+        if (path.empty() || path == file.path || size == 0 || rows > iceberg::max_position_delete_rows - total_rows) {
+            throw std::invalid_argument("Invalid Iceberg position delete file or split delete budget exceeded");
+        }
+        total_rows += rows;
+        file.position_deletes.push_back({std::string(path), size, rows});
     }
     return {uint_field(scheduled, "sequenceId"), std::move(file)};
 }

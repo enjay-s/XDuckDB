@@ -43,11 +43,12 @@ std::filesystem::path authorized_file(const std::filesystem::path& warehouse, co
     return file;
 }
 
-void authorize_split(iceberg::Split& split, const std::filesystem::path& warehouse, std::string_view s3_prefix)
+void authorize_parquet(std::string& path, std::uint64_t file_size, const std::filesystem::path& warehouse,
+                       std::string_view s3_prefix)
 {
-    if (split.path.compare(0, 5, "s3://") == 0) {
-        const auto suffix = std::string_view(split.path).substr(std::min(split.path.size(), s3_prefix.size()));
-        if (s3_prefix.empty() || split.path.compare(0, s3_prefix.size(), s3_prefix) != 0 ||
+    if (path.compare(0, 5, "s3://") == 0) {
+        const auto suffix = std::string_view(path).substr(std::min(path.size(), s3_prefix.size()));
+        if (s3_prefix.empty() || path.compare(0, s3_prefix.size(), s3_prefix) != 0 ||
             suffix.empty() || suffix.find('\0') != std::string_view::npos ||
             suffix.find_first_of("?#%*[]\\") != std::string_view::npos ||
             suffix.front() == '/' || suffix.find("//") != std::string_view::npos ||
@@ -58,11 +59,14 @@ void authorize_split(iceberg::Split& split, const std::filesystem::path& warehou
         }
         return;
     }
-    const auto file = authorized_file(warehouse, split.path);
-    if (std::filesystem::file_size(file) != split.file_size) {
+    const auto file = authorized_file(warehouse, path);
+    if (file.string().find_first_of("*?[") != std::string::npos) {
+        throw std::invalid_argument("Local Parquet path cannot contain glob characters");
+    }
+    if (std::filesystem::file_size(file) != file_size) {
         throw std::invalid_argument("Parquet file size differs from the Iceberg split");
     }
-    split.path = file.string();
+    path = file.string();
 }
 
 }
@@ -331,7 +335,10 @@ ScanState ScanTask::step()
         } else if (!scan_) {
             if (auto next = splits_.try_pop()) {
                 auto& split = std::get<protocol::IcebergSplit>(next->split).file;
-                authorize_split(split, warehouse_, s3_prefix_);
+                authorize_parquet(split.path, split.file_size, warehouse_, s3_prefix_);
+                for (auto& file : split.position_deletes) {
+                    authorize_parquet(file.path, file.file_size, warehouse_, s3_prefix_);
+                }
                 scan_ = std::make_unique<iceberg::ParquetScan>(connection_, split, plan_.columns, plan_.predicate);
             }
         }
