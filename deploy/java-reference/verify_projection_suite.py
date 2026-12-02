@@ -25,6 +25,8 @@ def main():
     parser.add_argument("--varchar-column", help="在同一快照上加验给定 VARCHAR 列和 BIGINT id")
     parser.add_argument("--position-delete", action="store_true", help="修改专用样本表，由 Java 删除 id=4 并对照前后快照")
     parser.add_argument("--schema-evolution", action="store_true", help="修改专用样本表，验证改名、新增可空字段与时间旅行")
+    parser.add_argument("--identity-partitions", action="store_true", help="在样本 schema 新建 identity 分区表并对账")
+    parser.add_argument("--ascii-partition-paths", action="store_true", help="使用非空 ASCII 分区目录名，适配对象存储测试")
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
     if not re.fullmatch(r"[a-z][a-z0-9_]*(?:\.[a-z][a-z0-9_]*){2}", args.table):
@@ -76,14 +78,16 @@ def main():
                 raise TimeoutError("Native discovery did not settle on the two fixture processes")
             time.sleep(1)
 
-        def run(case):
+        def run(case, single_partition=False):
             name, sql, stages, consumers = case
             java_query, expected = baseline[name]
             result = run_query(native, sql, sessions.get(name))
             tasks = result["tasks"]
             if sorted(result["rows"], key=repr) != sorted(expected, key=repr):
                 raise RuntimeError(f"{name}: Native rows differ from Java {java_query}")
-            if {task[2] for task in tasks} != set(nodes) or any(task[3] != "FINISHED" for task in tasks):
+            actual_nodes = {task[2] for task in tasks}
+            valid_nodes = len(tasks) == 1 and actual_nodes <= set(nodes) if single_partition else actual_nodes == set(nodes)
+            if not valid_nodes or any(task[3] != "FINISHED" for task in tasks):
                 raise RuntimeError(f"{name}: unexpected task placement or state {tasks}")
             if len({task[0] for task in tasks}) != stages or len(result["exchange_consumers"]) != consumers:
                 raise RuntimeError(f"{name}: unexpected stage or exchange consumer count")
@@ -108,6 +112,7 @@ def main():
             raise RuntimeError("Iceberg snapshot changed during the differential run")
         deletion = None
         evolution = None
+        partitioned = None
         if args.position_delete:
             files_sql = f'SELECT content, sum(record_count) FROM {catalog_schema}."{table_name}$files" GROUP BY content'
             _, files_before = execute(java, files_sql)
@@ -179,12 +184,44 @@ def main():
                 if sorted(baseline[name][1]) != expected:
                     raise RuntimeError(f"{name}: unexpected Java rows {baseline[name]}")
                 evolution["queries"].append(run((name, sql, stages, consumers)))
+        if args.identity_partitions:
+            partition_table = f"{catalog_schema}.{table_name}_identity"
+            first_zone, second_zone = ("north", "south") if args.ascii_partition_paths else ("上海", "")
+            execute(java, f"CREATE TABLE {partition_table} (id BIGINT, zone VARCHAR, amount BIGINT) "
+                          "WITH (format_version=2, partitioning=ARRAY['zone','amount'])")
+            for rows in (f"(1,'{first_zone}',10),(4,'{first_zone}',10)", f"(2,'{second_zone}',-1)", "(3,NULL,NULL)"):
+                execute(java, f"INSERT INTO {partition_table} VALUES {rows}")
+            _, files = execute(java, f'SELECT count(*) FROM {catalog_schema}."{table_name}_identity$files"')
+            _, snapshots = execute(java, f'SELECT snapshot_id FROM {catalog_schema}."{table_name}_identity$snapshots" '
+                                         "ORDER BY committed_at DESC LIMIT 1")
+            if files != [[3]] or len(snapshots) != 1:
+                raise RuntimeError(f"Expected three partition files in the current snapshot: {files}")
+            target = f"{partition_table} FOR VERSION AS OF {snapshots[0][0]}"
+            partitioned = {"snapshot_id": snapshots[0][0], "data_files": files[0][0], "queries": []}
+            cases = [
+                ("partition_projection", f"SELECT id, zone, amount FROM {target}",
+                 [[1, first_zone, 10], [2, second_zone, -1], [3, None, None], [4, first_zone, 10]], 1, 0, False),
+                ("partition_equal", f"SELECT id, zone, amount FROM {target} WHERE zone = '{first_zone}'",
+                 [[1, first_zone, 10], [4, first_zone, 10]], 1, 0, True),
+                ("partition_null", f"SELECT id, zone, amount FROM {target} WHERE zone IS NULL",
+                 [[3, None, None]], 1, 0, True),
+                ("partition_bigint_equal", f"SELECT id, zone, amount FROM {target} WHERE amount = BIGINT '-1'",
+                 [[2, second_zone, -1]], 1, 0, True),
+                ("partition_sum", f"SELECT sum(amount) FROM {target}", [[19]], 2, 1, False),
+            ]
+            for name, sql, expected, stages, consumers, single_partition in cases:
+                baseline[name] = execute(java, sql)
+                if sorted(baseline[name][1]) != expected:
+                    raise RuntimeError(f"{name}: unexpected Java rows {baseline[name]}")
+                partitioned["queries"].append(run((name, sql, stages, consumers), single_partition))
     with args.output.open("x") as output:
         report = {"snapshot_id": snapshot_id, "queries": results}
         if deletion:
             report["position_delete"] = deletion
         if evolution:
             report["schema_evolution"] = evolution
+        if partitioned:
+            report["identity_partitions"] = partitioned
         json.dump(report, output, indent=2)
         output.write("\n")
     for result in results:
@@ -195,6 +232,9 @@ def main():
     if evolution:
         for result in evolution["queries"]:
             print(f"schema_evolution/{result['name']}: {result['query_id']}, {len(result['rows'])} rows")
+    if partitioned:
+        for result in partitioned["queries"]:
+            print(f"identity_partitions/{result['name']}: {result['query_id']}, {len(result['rows'])} rows")
 
 
 if __name__ == "__main__":

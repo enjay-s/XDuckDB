@@ -1,6 +1,7 @@
 #include "protocol/bigint_page.hpp"
 
 #include "zstd/common/xxhash.hpp"
+#include <openssl/evp.h>
 
 #include <cstring>
 #include <stdexcept>
@@ -164,6 +165,75 @@ BigintColumn read_column(std::string_view& bytes, std::uint64_t positions)
     return result;
 }
 
+std::string decode_block_base64(std::string_view encoded)
+{
+    if (encoded.empty() || encoded.size() > 8192 || encoded.size() % 4 != 0) {
+        throw std::invalid_argument("Invalid Trino scalar block size");
+    }
+    std::string decoded(encoded.size() / 4 * 3, '\0');
+    const auto size = EVP_DecodeBlock(reinterpret_cast<unsigned char*>(decoded.data()),
+                                      reinterpret_cast<const unsigned char*>(encoded.data()), encoded.size());
+    const auto padding = encoded.substr(encoded.size() - 2) == "==" ? 2 : encoded.back() == '=' ? 1 : 0;
+    if (size < padding) {
+        throw std::invalid_argument("Invalid Trino scalar block base64");
+    }
+    decoded.resize(size - padding);
+    std::string canonical(encoded.size() + 1, '\0');
+    const auto written = EVP_EncodeBlock(reinterpret_cast<unsigned char*>(canonical.data()),
+                                        reinterpret_cast<const unsigned char*>(decoded.data()), decoded.size());
+    if (std::string_view(canonical.data(), written) != encoded) {
+        throw std::invalid_argument("Invalid Trino scalar block base64");
+    }
+    return decoded;
+}
+
+Scalar read_scalar(std::string_view& bytes, bool varchar, unsigned positions)
+{
+    if (!varchar) {
+        const auto values = read_column(bytes, positions);
+        return !values.empty() && values.front() ? Scalar(*values.front()) : Scalar{};
+    }
+    if (take(bytes, read(bytes, 4)) != "VARIABLE_WIDTH" || read(bytes, 4) != positions) {
+        throw std::invalid_argument("Unsupported Trino VARCHAR scalar block");
+    }
+    const auto nullable = read(bytes, 1);
+    if (nullable > 1 || (positions == 0 && nullable != 0)) {
+        throw std::invalid_argument("Invalid Trino VARCHAR scalar null flag");
+    }
+    const auto valid = nullable ? read(bytes, 8) : positions;
+    if (valid > positions || read(bytes, 4) != valid) {
+        throw std::invalid_argument("Invalid Trino VARCHAR scalar offset count");
+    }
+    if (valid == 0) {
+        return {};
+    }
+    return std::string(take(bytes, read(bytes, 4)));
+}
+
+}
+
+Scalar decode_scalar_block(std::string_view base64, bool varchar, unsigned positions)
+{
+    const auto decoded = decode_block_base64(base64);
+    std::string_view bytes(decoded);
+    if (positions != 1 && (positions != 2 || take(bytes, read(bytes, 4)) != "RLE" || read(bytes, 4) != positions)) {
+        throw std::invalid_argument("Expected Trino equal-bound RLE block");
+    }
+    auto result = read_scalar(bytes, varchar, 1);
+    if (!bytes.empty()) {
+        throw std::invalid_argument("Unexpected bytes after Trino scalar block");
+    }
+    return result;
+}
+
+void require_empty_scalar_block(std::string_view base64, bool varchar)
+{
+    const auto decoded = decode_block_base64(base64);
+    std::string_view bytes(decoded);
+    read_scalar(bytes, varchar, 0);
+    if (!bytes.empty()) {
+        throw std::invalid_argument("Unexpected bytes after empty Trino block");
+    }
 }
 
 std::string encode_bigint_columns(const BigintPage& columns)

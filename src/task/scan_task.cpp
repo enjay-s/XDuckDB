@@ -335,11 +335,12 @@ ScanState ScanTask::step()
         } else if (!scan_) {
             if (auto next = splits_.try_pop()) {
                 auto& split = std::get<protocol::IcebergSplit>(next->split).file;
+                const auto partitions = protocol::bind_partition_values(plan_, split);
                 authorize_parquet(split.path, split.file_size, warehouse_, s3_prefix_);
                 for (auto& file : split.position_deletes) {
                     authorize_parquet(file.path, file.file_size, warehouse_, s3_prefix_);
                 }
-                scan_ = std::make_unique<iceberg::ParquetScan>(connection_, split, plan_.columns, plan_.predicate);
+                scan_ = std::make_unique<iceberg::ParquetScan>(connection_, split, plan_.columns, plan_.predicate, partitions);
             }
         }
         if (scan_) {

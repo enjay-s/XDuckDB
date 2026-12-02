@@ -55,9 +55,27 @@ std::string quote_identifier(std::string_view name)
     return quoted + '"';
 }
 
+std::string partition_expression(const protocol::Scalar& value, ColumnType type)
+{
+    if (std::holds_alternative<std::monostate>(value)) {
+        return type == ColumnType::varchar ? "NULL::VARCHAR" : "NULL::BIGINT";
+    }
+    if (type == ColumnType::bigint) {
+        return "(" + std::to_string(std::get<std::int64_t>(value)) + ")::BIGINT";
+    }
+    constexpr std::string_view digits = "0123456789abcdef";
+    std::string expression = "decode(from_hex('";
+    for (const unsigned char byte : std::get<std::string>(value)) {
+        expression += digits[byte >> 4];
+        expression += digits[byte & 15];
+    }
+    return expression + "'))";
+}
+
 std::unordered_map<std::int32_t, std::string> field_expressions(
     duckdb_connection connection, const std::string& path, const std::vector<ColumnProjection>& columns,
-    bool data_file = false, bool has_deletes = false)
+    bool data_file = false, bool has_deletes = false,
+    const std::unordered_map<std::int32_t, protocol::Scalar>& partitions = {})
 {
     Result schema(connection,
         "SELECT field_id, name, coalesce(num_children, 0), type, duckdb_type, repetition_type "
@@ -112,6 +130,11 @@ std::unordered_map<std::int32_t, std::string> field_expressions(
         const auto id = column.field_id;
         if (id <= 0 || nested_fields.count(id) != 0) {
             throw std::invalid_argument("Expected a positive top-level Iceberg field ID");
+        }
+        const auto partition = partitions.find(id);
+        if (partition != partitions.end()) {
+            expressions.emplace(id, partition_expression(partition->second, column.type));
+            continue;
         }
         const bool varchar = column.type == ColumnType::varchar;
         const auto found = fields.find(id);
@@ -253,7 +276,8 @@ struct DeletePositions {
 }
 
 ParquetScan::ParquetScan(duckdb_connection connection, const Split& split, const std::vector<ColumnProjection>& projection,
-                         std::optional<BigintPredicate> predicate)
+                         std::optional<BigintPredicate> predicate,
+                         const std::unordered_map<std::int32_t, protocol::Scalar>& partitions)
 {
     if (projection.empty() || projection.size() > protocol::max_bigint_channels ||
         split.path.empty() || split.path.find('\0') != std::string::npos ||
@@ -272,7 +296,7 @@ ParquetScan::ParquetScan(duckdb_connection connection, const Split& split, const
         ids_to_read.push_back(predicate->left);
         ids_to_read.push_back(predicate->right);
     }
-    const auto names = field_expressions(connection, split.path, ids_to_read, true, has_deletes);
+    const auto names = field_expressions(connection, split.path, ids_to_read, true, has_deletes, partitions);
     std::string columns;
     for (const auto& field : projection) {
         if (!columns.empty()) {

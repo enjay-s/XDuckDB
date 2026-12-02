@@ -6,6 +6,7 @@
 
 #include <memory>
 #include <optional>
+#include <unordered_map>
 
 struct _duckdb_connection;
 
@@ -21,7 +22,8 @@ struct EncodedProjection {
 class ParquetScan {
 public:
     ParquetScan(_duckdb_connection* connection, const Split& split, const std::vector<ColumnProjection>& columns,
-                std::optional<BigintPredicate> predicate = {});
+                std::optional<BigintPredicate> predicate = {},
+                const std::unordered_map<std::int32_t, protocol::Scalar>& partitions = {});
     ~ParquetScan();
     std::optional<protocol::BigintPage> next();
     std::optional<EncodedProjection> next_projection(std::size_t byte_limit);

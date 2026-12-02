@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -29,6 +30,8 @@ struct Split {
     std::uint64_t record_count = 0;
     // 删除文件中的路径按原始字节匹配，读取文件用经过授权的实际路径。
     std::string data_location;
+    std::optional<std::uint32_t> spec_id;
+    std::vector<std::string> partition_blocks;
 };
 
 struct RowGroup {

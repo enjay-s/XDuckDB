@@ -138,14 +138,29 @@ IcebergSplit read_split(yyjson_val* scheduled, std::string_view node, std::strin
     }
     const auto input = property(split, "connectorSplit");
     if (string_field(input, "fileFormat") != "PARQUET" ||
-        yyjson_arr_size(array_field(input, "partitionValues")) != 0 ||
         present(input, "fileFirstRowId") || present(input, "parquetFileDecryptionData")) {
-        throw std::invalid_argument("Expected an unpartitioned v2 Iceberg Parquet split without encryption");
+        throw std::invalid_argument("Expected an Iceberg v2 Parquet split without encryption");
     }
     iceberg::Split file{std::string(string_field(input, "path")), uint_field(input, "start"),
                         uint_field(input, "length"), uint_field(input, "fileSize")};
     if (file.path.empty() || file.start > file.file_size || file.length > file.file_size - file.start) {
         throw std::invalid_argument("Invalid Iceberg split bounds");
+    }
+    if (present(input, "specId")) {
+        const auto spec = uint_field(input, "specId");
+        if (spec > INT32_MAX) {
+            throw std::invalid_argument("Invalid Iceberg split spec ID");
+        }
+        file.spec_id = spec;
+    }
+    const auto blocks = array_field(input, "partitionValues");
+    if (yyjson_arr_size(blocks) > max_bigint_channels) {
+        throw std::invalid_argument("Too many Iceberg partition values");
+    }
+    std::size_t block_index, block_count;
+    yyjson_val* block;
+    yyjson_arr_foreach(blocks, block_index, block_count, block) {
+        file.partition_blocks.emplace_back(value_string(block, "partitionValues"));
     }
     const auto deletes = array_field(input, "deletes");
     const auto count = yyjson_arr_size(deletes);
@@ -608,10 +623,8 @@ BigintScanPlan decode_bigint_scan_plan(std::string_view fragment, std::string_vi
         present(iceberg, "limit") || present(iceberg, "nameMappingJson")) {
         throw std::invalid_argument("Expected an Iceberg v2 data table without pushed limit or name mapping");
     }
-    for (const auto* key : {"enforcedPredicate", "unenforcedPredicate"}) {
-        if (yyjson_arr_size(array_field(property(iceberg, key), "columnDomains")) != 0) {
-            throw std::invalid_argument("Iceberg filter requires an executor that can enforce its predicates");
-        }
+    if (yyjson_arr_size(array_field(property(iceberg, "unenforcedPredicate"), "columnDomains")) != 0) {
+        throw std::invalid_argument("Iceberg filter requires an executor that can enforce its predicates");
     }
     const auto storage = yyjson_obj_get(iceberg, "storageProperties");
     if (storage && !yyjson_is_null(storage)) {
@@ -682,7 +695,125 @@ BigintScanPlan decode_bigint_scan_plan(std::string_view fragment, std::string_vi
         predicate = iceberg::BigintPredicate{field_projection({filter->left, "bigint"}),
                                             field_projection({filter->right, "bigint"}), filter->operation};
     }
-    return {std::string(node), std::move(columns), operation, {}, std::move(buckets), predicate, hash_channel, {}, varchar_projection};
+    BigintScanPlan plan{std::string(node), std::move(columns), operation, {}, std::move(buckets), predicate, hash_channel, {}, varchar_projection};
+    if (present(iceberg, "partitionSpecJsons")) {
+        const auto specs = property(iceberg, "partitionSpecJsons");
+        if (!yyjson_is_obj(specs)) {
+            throw std::invalid_argument("Expected Iceberg partition specs keyed by ID");
+        }
+        std::size_t index, count;
+        yyjson_val *key, *value;
+        yyjson_obj_foreach(specs, index, count, key, value) {
+            const auto text = value_string(value, "partitionSpecJsons");
+            std::unique_ptr<yyjson_doc, decltype(&yyjson_doc_free)> spec(
+                yyjson_read(text.data(), text.size(), YYJSON_READ_NOFLAG), yyjson_doc_free);
+            const auto spec_root = spec ? yyjson_doc_get_root(spec.get()) : nullptr;
+            const auto id = uint_field(spec_root, "spec-id");
+            if (id > INT32_MAX || value_string(key, "specId") != std::to_string(id)) {
+                throw std::invalid_argument("Invalid Iceberg partition spec ID");
+            }
+            const auto fields = array_field(spec_root, "fields");
+            if (yyjson_arr_size(fields) > max_bigint_channels) {
+                throw std::invalid_argument("Too many Iceberg partition fields");
+            }
+            auto [inserted, unique] = plan.partition_specs.try_emplace(id);
+            if (!unique) {
+                throw std::invalid_argument("Duplicate Iceberg partition spec ID");
+            }
+            auto& partition_columns = inserted->second;
+            std::size_t field_index, field_count;
+            yyjson_val* field;
+            yyjson_arr_foreach(fields, field_index, field_count, field) {
+                const auto source = uint_field(field, "source-id");
+                if (!schema || string_field(field, "transform") != "identity" || source == 0 || source > INT32_MAX ||
+                    std::any_of(partition_columns.begin(), partition_columns.end(), [&](const auto& column) { return column.field_id == source; })) {
+                    throw std::invalid_argument("Expected unique, top-level identity partition fields");
+                }
+                const auto schema_fields = array_field(yyjson_doc_get_root(schema.get()), "fields");
+                std::string_view type;
+                std::size_t i, n;
+                yyjson_val* schema_field;
+                yyjson_arr_foreach(schema_fields, i, n, schema_field) {
+                    if (uint_field(schema_field, "id") == source) {
+                        type = value_string(property(schema_field, "type"), "identity type");
+                        break;
+                    }
+                }
+                if (type != "long" && type != "string") {
+                    throw std::invalid_argument("Expected a BIGINT or VARCHAR identity partition field");
+                }
+                partition_columns.push_back({static_cast<std::int32_t>(source),
+                    type == "long" ? iceberg::ColumnType::bigint : iceberg::ColumnType::varchar});
+            }
+        }
+    }
+    const auto domains = array_field(property(iceberg, "enforcedPredicate"), "columnDomains");
+    std::size_t domain_index, domain_count;
+    yyjson_val* domain;
+    yyjson_arr_foreach(domains, domain_index, domain_count, domain) {
+        const auto column = property(domain, "column");
+        const auto type = string_field(column, "type");
+        const bool varchar = type == "varchar";
+        const auto id = uint_field(property(column, "baseColumnIdentity"), "id");
+        if ((!varchar && type != "bigint") || id == 0 || id > INT32_MAX || plan.partition_specs.empty() ||
+            string_field(column, "baseType") != type || yyjson_arr_size(array_field(column, "path")) != 0 ||
+            std::any_of(plan.partition_specs.begin(), plan.partition_specs.end(), [&](const auto& spec) {
+                return std::none_of(spec.second.begin(), spec.second.end(), [&](const auto& field) {
+                    return field.field_id == id && (field.type == iceberg::ColumnType::varchar) == varchar;
+                });
+            })) {
+            throw std::invalid_argument("Iceberg enforced predicate must target an identity partition field");
+        }
+        const auto constraint = property(domain, "domain");
+        const auto values = property(constraint, "values");
+        const auto bounds = array_field(values, "inclusive");
+        const auto encoded = string_field(values, "sortedRanges");
+        const auto null_allowed = property(constraint, "nullAllowed");
+        if (string_field(values, "@type") != "sortable" || string_field(values, "type") != type) {
+            throw std::invalid_argument("Unsupported Iceberg partition domain encoding");
+        }
+        Scalar expected;
+        if (yyjson_arr_size(bounds) == 0 && yyjson_is_true(null_allowed)) {
+            require_empty_scalar_block(encoded, varchar);
+        } else if (yyjson_arr_size(bounds) == 2 && yyjson_is_true(yyjson_arr_get(bounds, 0)) &&
+                   yyjson_is_true(yyjson_arr_get(bounds, 1)) && yyjson_is_false(null_allowed)) {
+            expected = decode_scalar_block(encoded, varchar, 2);
+            if (std::holds_alternative<std::monostate>(expected)) {
+                throw std::invalid_argument("Iceberg equality domain must have a non-NULL value");
+            }
+        } else {
+            throw std::invalid_argument("Expected an Iceberg identity equality or IS NULL filter");
+        }
+        if (!plan.partition_constraints.emplace(id, std::move(expected)).second) {
+            throw std::invalid_argument("Duplicate Iceberg partition domain");
+        }
+    }
+    return plan;
+}
+
+PartitionValues bind_partition_values(const BigintScanPlan& plan, const iceberg::Split& split)
+{
+    if (plan.partition_specs.empty()) {
+        if (!split.partition_blocks.empty()) {
+            throw std::invalid_argument("Iceberg split has partition values without a known spec");
+        }
+        return {};
+    }
+    const auto found = split.spec_id ? plan.partition_specs.find(*split.spec_id) : plan.partition_specs.end();
+    if (found == plan.partition_specs.end() || found->second.size() != split.partition_blocks.size()) {
+        throw std::invalid_argument("Iceberg split does not match its partition spec");
+    }
+    PartitionValues values;
+    for (std::size_t index = 0; index < found->second.size(); ++index) {
+        const auto& field = found->second[index];
+        values.emplace(field.field_id, decode_scalar_block(split.partition_blocks[index], field.type == iceberg::ColumnType::varchar));
+    }
+    for (const auto& [id, expected] : plan.partition_constraints) {
+        if (values.at(id) != expected) {
+            throw std::invalid_argument("Iceberg split does not satisfy the enforced partition domain");
+        }
+    }
+    return values;
 }
 
 OutputBuffers decode_output_buffers(std::string_view json)

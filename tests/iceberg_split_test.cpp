@@ -128,6 +128,41 @@ void result_buffer()
             "Destroyed buffers must release all payloads and complete later reads");
 }
 
+void identity_partitions()
+{
+    using xduckdb::iceberg::ColumnType;
+    using xduckdb::protocol::BigintScanPlan;
+    using xduckdb::protocol::Scalar;
+    using xduckdb::protocol::decode_scalar_block;
+    const std::string text = "DgAAAFZBUklBQkxFX1dJRFRIAQAAAAABAAAABgAAAOS4iua1tw==";
+    const std::string number = "CgAAAExPTkdfQVJSQVkBAAAAAAoAAAAAAAAA";
+    const std::string domain = "AwAAAFJMRQIAAAAOAAAAVkFSSUFCTEVfV0lEVEgBAAAAAAEAAAAGAAAA5LiK5rW3";
+    require(decode_scalar_block(text, true) == Scalar{std::string("上海")} &&
+            decode_scalar_block(domain, true, 2) == Scalar{std::string("上海")} &&
+            decode_scalar_block(number, false) == Scalar{std::int64_t{10}},
+            "Trino identity blocks did not decode");
+    BigintScanPlan plan;
+    plan.partition_specs.emplace(0, std::vector<xduckdb::iceberg::ColumnProjection>{
+        {2, ColumnType::varchar}, {3, ColumnType::bigint}});
+    plan.partition_constraints.emplace(2, std::string("上海"));
+    xduckdb::iceberg::Split split{"part.parquet", 0, 1, 1, {}, 0, {}, 0, {text, number}};
+    const auto values = xduckdb::protocol::bind_partition_values(plan, split);
+    require(values.at(2) == Scalar{std::string("上海")} && values.at(3) == Scalar{std::int64_t{10}},
+            "Partition values did not bind in the spec's field order");
+    plan.partition_constraints.at(2) = std::string("");
+    try {
+        xduckdb::protocol::bind_partition_values(plan, split);
+        throw std::runtime_error("A split violating its enforced partition predicate was accepted");
+    } catch (const std::invalid_argument&) {
+    }
+    split.spec_id = 1;
+    try {
+        xduckdb::protocol::bind_partition_values(plan, split);
+        throw std::runtime_error("An unknown partition spec was accepted");
+    } catch (const std::invalid_argument&) {
+    }
+}
+
 void task_splits()
 {
     using xduckdb::protocol::IcebergSplit;
@@ -248,6 +283,17 @@ void nullable_field_evolution(duckdb_connection connection)
     const xduckdb::protocol::VarcharColumn text{std::nullopt};
     require(page && page->rows == 1 && page->bytes == xduckdb::protocol::encode_projection({number, text}, 1)
             && !scan.next_projection(1024), "A file missing all selected optional fields must still contribute its row");
+    const std::string partition_label = "杭州'负数";
+    const auto partition_number = std::numeric_limits<std::int64_t>::min();
+    ParquetScan partitioned(connection, split,
+        {{18, ColumnType::varchar}, {99, ColumnType::bigint}}, {},
+        {{18, partition_label}, {99, partition_number}});
+    const auto partition_page = partitioned.next_projection(1024);
+    require(partition_page && partition_page->rows == 1 &&
+            partition_page->bytes == xduckdb::protocol::encode_projection(
+                {xduckdb::protocol::VarcharColumn{partition_label}, xduckdb::protocol::BigintColumn{partition_number}}, 1),
+            "Identity values must reconstruct absent columns and take precedence over physical values");
+    require(!partitioned.next_projection(1024), "Partition projection did not reach EOS");
     for (const auto& field : {xduckdb::iceberg::ColumnProjection{99, ColumnType::bigint},
                               xduckdb::iceberg::ColumnProjection{18, ColumnType::bigint, true}}) {
         try {
@@ -487,6 +533,7 @@ int main(int argc, char** argv)
         split_boundaries();
         protocol();
         result_buffer();
+        identity_partitions();
         task_splits();
         require(duckdb_open(nullptr, &database) == DuckDBSuccess, "DuckDB startup failed");
         require(duckdb_connect(database, &connection) == DuckDBSuccess, "Could not open DuckDB connection");

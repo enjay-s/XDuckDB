@@ -2,11 +2,13 @@
 
 #include "iceberg/split.hpp"
 #include "iceberg/projection.hpp"
+#include "protocol/bigint_page.hpp"
 
 #include <cstdint>
 #include <optional>
 #include <string_view>
 #include <variant>
+#include <unordered_map>
 #include <vector>
 
 namespace xduckdb::protocol {
@@ -69,7 +71,12 @@ struct BigintScanPlan {
     std::size_t hash_channel = 0;
     std::optional<BigintJoinPlan> join;
     bool varchar_projection = false;
+    std::unordered_map<std::uint32_t, std::vector<iceberg::ColumnProjection>> partition_specs;
+    std::unordered_map<std::int32_t, Scalar> partition_constraints;
 };
+
+using PartitionValues = std::unordered_map<std::int32_t, Scalar>;
+PartitionValues bind_partition_values(const BigintScanPlan& plan, const iceberg::Split& split);
 
 struct OutputBuffers {
     std::uint64_t version;
