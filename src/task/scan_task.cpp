@@ -72,12 +72,14 @@ ScanTask::ScanTask(_duckdb_connection* connection, std::string catalog_id, std::
                    std::string s3_prefix)
     : connection_(connection), catalog_id_(std::move(catalog_id)),
       warehouse_(std::filesystem::canonical(warehouse)), plan_(read_plan(first_update, catalog_id_, !s3_prefix.empty())),
-      splits_({plan_.source}), task_id_(std::move(task_id)), fetch_(std::move(fetch)), s3_prefix_(std::move(s3_prefix))
+      splits_(plan_.join ? std::unordered_set<std::string>{plan_.join->left.node, plan_.join->right.node}
+                         : std::unordered_set<std::string>{plan_.source}),
+      task_id_(std::move(task_id)), fetch_(std::move(fetch)), s3_prefix_(std::move(s3_prefix))
 {
     if (!connection_ || !std::filesystem::is_directory(warehouse_)) {
         throw std::invalid_argument("Expected a DuckDB connection and a fixture warehouse directory");
     }
-    if (!plan_.remote_fragment.empty() && (!fetch_ || task_id_.find('.') == std::string::npos)) {
+    if ((plan_.join || !plan_.remote_fragment.empty()) && (!fetch_ || std::count(task_id_.begin(), task_id_.end(), '.') != 3)) {
         throw std::invalid_argument("RemoteSource requires a Trino node and task ID");
     }
     const auto partitions = plan_.buckets.empty() ? 1 : *std::max_element(plan_.buckets.begin(), plan_.buckets.end()) + 1;
@@ -87,17 +89,35 @@ ScanTask::ScanTask(_duckdb_connection* connection, std::string catalog_id, std::
     update(first_update);
 }
 
+std::vector<std::string_view> ScanTask::sources() const
+{
+    if (plan_.join) {
+        return {plan_.join->left.node, plan_.join->right.node};
+    }
+    return {plan_.source};
+}
+
 void ScanTask::update(std::string_view request)
 {
     update_output(request);
     const auto update = protocol::decode_iceberg_task_update(request, catalog_id_, !s3_prefix_.empty());
-    const bool remote_source = !plan_.remote_fragment.empty();
     const auto query = task_id_.substr(0, task_id_.find('.'));
-    const auto producer_prefix = query + "." + plan_.remote_fragment + ".";
     for (const auto& assignment : update.assignments) {
+        std::string_view fragment = plan_.remote_fragment;
+        if (plan_.join) {
+            const auto& join = *plan_.join;
+            if (assignment.plan_node == join.left.node) {
+                fragment = join.left.fragment;
+            } else if (assignment.plan_node == join.right.node) {
+                fragment = join.right.fragment;
+            } else {
+                throw std::invalid_argument("Unexpected join source node");
+            }
+        }
+        const auto producer_prefix = query + "." + std::string(fragment) + ".";
         for (const auto& split : assignment.splits) {
             const auto remote = std::get_if<protocol::RemoteSplit>(&split);
-            if (remote_source != (remote != nullptr) ||
+            if ((remote != nullptr) != !fragment.empty() ||
                 (remote && remote->producer.compare(0, producer_prefix.size(), producer_prefix) != 0)) {
                 throw std::invalid_argument("Task split does not match its plan source");
             }
@@ -152,25 +172,14 @@ void ScanTask::group_rows(const protocol::BigintPage& page)
 
 void ScanTask::publish_groups()
 {
-    std::vector<protocol::BigintPage> pages(results_.size(), protocol::BigintPage(2));
-    // 小页可放入最窄的输出分区预算。
+    protocol::BigintPage page(2);
     for (std::size_t count = 0; count < 1024 && !groups_.empty(); ++count) {
         const auto it = groups_.begin();
-        const auto partition = plan_.buckets.empty() ? 0 : exchange::bigint_partition(it->first, plan_.buckets);
-        if (!results_[partition]->closed) {
-            pages[partition][0].push_back(it->first);
-            pages[partition][1].push_back(it->second);
-        }
+        page[0].push_back(it->first);
+        page[1].push_back(it->second);
         groups_.erase(it);
     }
-    for (std::size_t partition = 0; partition < results_.size(); ++partition) {
-        if (!pages[partition][0].empty()) {
-            auto& output = *results_[partition];
-            output.pending = protocol::encode_bigint_columns(pages[partition]);
-            output.pending_rows = pages[partition][0].size();
-            pending_ = true;
-        }
-    }
+    publish_rows(page);
 }
 
 ScanState ScanTask::pull_remote()
@@ -198,21 +207,22 @@ ScanState ScanTask::pull_remote()
         remotes_.push_back(std::move(input));
         return ScanState::waiting_for_remote;
     }
-    protocol::BigintColumn combined;
     for (const auto& page : response->rows) {
-        const auto required = plan_.operation == Operation::final_group_sum ? 2 : 1;
+        const auto required = plan_.join ? (input.left ? plan_.join->left.width : plan_.join->right.width)
+                                        : (plan_.operation == Operation::final_group_sum ? 2 : 1);
         if (page.size() != required) {
             throw std::invalid_argument("RemoteSource BIGINT channel count differs from the fragment");
         }
-        if (plan_.operation == Operation::final_group_sum) {
+        if (plan_.join) {
+            join_->append(input.left, page);
+        } else if (plan_.operation == Operation::final_group_sum) {
             group_rows(page);
         } else if (plan_.operation == Operation::final_sum) {
             sum_rows(page.front());
         } else {
-            combined.insert(combined.end(), page.front().begin(), page.front().end());
+            publish_rows(page);
         }
     }
-    publish_rows(combined);
     remote_bytes_ += response->bytes;
     if (!response->complete) {
         input.instance = response->instance;
@@ -223,14 +233,34 @@ ScanState ScanTask::pull_remote()
     return ScanState::running;
 }
 
-void ScanTask::publish_rows(const protocol::BigintColumn& rows)
+void ScanTask::publish_rows(const protocol::BigintPage& page)
 {
+    const auto& rows = page.front();
     if (rows.empty()) {
         return;
     }
-    std::vector<protocol::BigintColumn> columns(results_.size());
-    for (const auto value : rows) {
-        if (plan_.operation == Operation::partial_distinct || plan_.operation == Operation::final_distinct) {
+    const auto append = [this](Output& output, const protocol::BigintPage& chunk) {
+        output.pending.push_back({protocol::encode_bigint_columns(chunk), chunk.front().size()});
+        pending_ = true;
+    };
+    // LONG_ARRAY 头部、有效位图和 8 字节值的保守上界。
+    const auto overhead = 16 + 32 * page.size();
+    const auto limit = results_.front()->limit;
+    if (limit < overhead + 9 * page.size()) {
+        throw std::invalid_argument("BIGINT row cannot fit in the Trino result buffer");
+    }
+    const auto max_rows = (limit - overhead) / (9 * page.size());
+    const bool distinct = plan_.operation == Operation::partial_distinct || plan_.operation == Operation::final_distinct;
+    if (plan_.buckets.empty() && !distinct && rows.size() <= max_rows) {
+        if (!results_.front()->closed) {
+            append(*results_.front(), page);
+        }
+        return;
+    }
+    std::vector<protocol::BigintPage> partitions(results_.size(), protocol::BigintPage(page.size()));
+    for (std::size_t row = 0; row < rows.size(); ++row) {
+        const auto value = page[plan_.hash_channel][row];
+        if (distinct) {
             if (!distinct_.insert(value).second) {
                 continue;
             }
@@ -240,15 +270,21 @@ void ScanTask::publish_rows(const protocol::BigintColumn& rows)
         }
         const auto partition = plan_.buckets.empty() ? 0 : exchange::bigint_partition(value, plan_.buckets);
         if (!results_[partition]->closed) {
-            columns[partition].push_back(value);
+            auto& chunk = partitions[partition];
+            for (std::size_t channel = 0; channel < page.size(); ++channel) {
+                chunk[channel].push_back(page[channel][row]);
+            }
+            if (chunk.front().size() == max_rows) {
+                append(*results_[partition], chunk);
+                for (auto& column : chunk) {
+                    column.clear();
+                }
+            }
         }
     }
-    for (std::size_t partition = 0; partition < columns.size(); ++partition) {
-        if (!columns[partition].empty()) {
-            auto& output = *results_[partition];
-            output.pending = protocol::encode_bigint_page(columns[partition]);
-            output.pending_rows = columns[partition].size();
-            pending_ = true;
+    for (std::size_t partition = 0; partition < partitions.size(); ++partition) {
+        if (!partitions[partition].front().empty()) {
+            append(*results_[partition], partitions[partition]);
         }
     }
 }
@@ -257,16 +293,16 @@ bool ScanTask::flush_pages()
 {
     pending_ = false;
     for (auto& output : results_) {
-        if (output->pending.empty()) {
-            continue;
+        while (!output->pending.empty()) {
+            const auto& page = output->pending.front();
+            if (!output->buffer.try_push(page.bytes)) {
+                pending_ = true;
+                break;
+            }
+            output_bytes_ += page.bytes.size();
+            output_rows_ += page.rows;
+            output->pending.pop_front();
         }
-        if (!output->buffer.try_push(output->pending)) {
-            pending_ = true;
-            continue;
-        }
-        output_bytes_ += output->pending.size();
-        output_rows_ += output->pending_rows;
-        output->pending.clear();
     }
     return !pending_;
 }
@@ -281,11 +317,15 @@ ScanState ScanTask::step()
         if (pending_) {
             return state_ = flush_pages() ? ScanState::running : ScanState::blocked_on_output;
         }
-        if (!plan_.remote_fragment.empty()) {
+        if (plan_.join || !plan_.remote_fragment.empty()) {
             while (auto next = splits_.try_pop()) {
-                remotes_.push_back({std::get<protocol::RemoteSplit>(std::move(next->split))});
+                remotes_.push_back({std::get<protocol::RemoteSplit>(std::move(next->split)),
+                                    plan_.join && next->plan_node == plan_.join->left.node});
             }
             if (!remotes_.empty()) {
+                if (plan_.join && !join_) {
+                    join_ = std::make_unique<BigintJoin>(connection_, *plan_.join);
+                }
                 return state_ = pull_remote();
             }
         } else if (!scan_) {
@@ -303,25 +343,30 @@ ScanState ScanTask::step()
                 sum_rows(rows->front());
             } else if (plan_.operation == Operation::partial_group_sum) {
                 group_rows(*rows);
-            } else if (rows->size() > 1 && !rows->front().empty()) {
-                auto& output = *results_.front();
-                output.pending = protocol::encode_bigint_columns(*rows);
-                output.pending_rows = rows->front().size();
-                pending_ = true;
             } else {
-                publish_rows(rows->front());
+                publish_rows(*rows);
             }
             return state_ = flush_pages() ? ScanState::running : ScanState::blocked_on_output;
         }
         if (!splits_.input_complete()) {
             return state_ = ScanState::waiting_for_input;
         }
+        if (plan_.join) {
+            if (!join_) {
+                join_ = std::make_unique<BigintJoin>(connection_, *plan_.join);
+            }
+            if (const auto rows = join_->next()) {
+                publish_rows(*rows);
+                return state_ = flush_pages() ? ScanState::running : ScanState::blocked_on_output;
+            }
+            join_.reset();
+        }
         if (!groups_.empty()) {
             publish_groups();
             return state_ = flush_pages() ? ScanState::running : ScanState::blocked_on_output;
         }
         if ((plan_.operation == Operation::partial_sum || plan_.operation == Operation::final_sum) && !sum_published_) {
-            publish_rows({sum_});
+            publish_rows({{sum_}});
             sum_published_ = true;
             return state_ = flush_pages() ? ScanState::running : ScanState::blocked_on_output;
         }
@@ -390,6 +435,7 @@ std::size_t ScanTask::buffered_bytes() const
 void ScanTask::release()
 {
     scan_.reset();
+    join_.reset();
     remotes_.clear();
     std::unordered_set<std::optional<std::int64_t>>().swap(distinct_);
     decltype(groups_)().swap(groups_);

@@ -3,12 +3,14 @@
 #include "iceberg/parquet_scan.hpp"
 #include "protocol/bigint_page.hpp"
 #include "protocol/task_update.hpp"
+#include "task/bigint_join.hpp"
 #include "task/split_queue.hpp"
 #include "task/scan_task.hpp"
 
 #include "duckdb.h"
 
 #include <algorithm>
+#include <array>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -149,6 +151,44 @@ void task_splits()
     queue.cancel();
     queue.apply(initial);
     require(queue.input_complete() && !queue.try_pop(), "Canceled inputs must stay closed");
+}
+
+void partitioned_join(duckdb_database database)
+{
+    using xduckdb::protocol::BigintColumn;
+    using xduckdb::protocol::BigintJoinPlan;
+    using xduckdb::task::BigintJoin;
+    struct Connection {
+        duckdb_connection handle = nullptr;
+        ~Connection() { duckdb_disconnect(&handle); }
+    } matching, empty;
+    require(duckdb_connect(database, &matching.handle) == DuckDBSuccess &&
+            duckdb_connect(database, &empty.handle) == DuckDBSuccess, "Could not open join connections");
+    const BigintJoinPlan plan{{"left", "1", 2, 1}, {"right", "2", 2, 0}, {3, 0}};
+    BigintJoin first(matching.handle, plan);
+    BigintJoin second(empty.handle, plan);
+    const auto capacity = duckdb_vector_size();
+    BigintColumn payload(capacity + 1, 99);
+    BigintColumn keys(capacity + 1, 100);
+    keys[0] = std::nullopt;
+    keys[capacity] = -7;
+    first.append(true, {payload, keys});
+    first.append(true, {{std::nullopt, 42}, {-7, std::nullopt}});
+    first.append(false, {{-7, std::nullopt}, {11, 12}});
+    first.append(false, {{-7}, {std::nullopt}});
+    second.append(true, {{1}, {-7}});
+    require(!second.next(), "An empty join input must produce zero rows");
+
+    using Row = std::array<std::optional<std::int64_t>, 2>;
+    std::vector<Row> actual;
+    while (const auto page = first.next()) {
+        for (std::size_t row = 0; row < page->front().size(); ++row) {
+            actual.push_back({(*page)[0][row], (*page)[1][row]});
+        }
+    }
+    std::sort(actual.begin(), actual.end());
+    const std::vector<Row> expected{{std::nullopt, std::nullopt}, {std::nullopt, 99}, {11, std::nullopt}, {11, 99}};
+    require(actual == expected, "Join lost duplicate matches or changed NULL key and payload semantics");
 }
 
 void parquet(duckdb_connection connection)
@@ -356,6 +396,7 @@ int main(int argc, char** argv)
             return 0;
         }
         parquet(connection);
+        partitioned_join(database);
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
         duckdb_disconnect(&connection);

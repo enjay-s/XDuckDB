@@ -7,15 +7,17 @@ from pathlib import Path
 from urllib import request
 
 
-def fetch(url, sql=None):
+def fetch(url, sql=None, session=None):
     request_headers = {"X-Trino-User": "xduckdb-fixture", "X-Trino-Source": "xduckdb-java-reference"}
+    if session is not None:
+        request_headers["X-Trino-Session"] = session
     body = sql.encode() if sql is not None else None
     with request.urlopen(request.Request(url, body, headers=request_headers), timeout=15) as response:
         return json.load(response)
 
 
-def execute(endpoint, sql):
-    page = fetch(endpoint + "/v1/statement", sql)
+def execute(endpoint, sql, session=None):
+    page = fetch(endpoint + "/v1/statement", sql, session)
     query_id = page["id"]
     rows = []
     deadline = time.monotonic() + 180

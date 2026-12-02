@@ -229,11 +229,17 @@ def check_concurrent_tasks(executable, directory):
             raise RuntimeError("Task execution must produce output before an HTTP result request")
         empty = copy.deepcopy(document)
         empty["splitAssignments"][0]["splits"] = []
+        code, waiting_headers, _ = call("GET", fast + "/results/0/0")
+        require(code == 204 and waiting_headers["x-trino-buffer-complete"] == "false"
+                and waiting_headers["x-trino-page-end-sequence-id"] == "0",
+                "A result request before TaskUpdate must return an incomplete empty page response")
         code, _, body = call("POST", fast, empty)
         require(code == 200, "A full result buffer blocked a second Task")
         instance = json.loads(body)["taskStatus"]["taskInstanceId"]
         code, result_headers, _ = call("GET", fast + "/results/0/0")
         require(code == 204 and result_headers["x-trino-buffer-complete"] == "true", "Empty Task did not reach EOS")
+        require(waiting_headers["x-trino-task-instance-id"] == str(instance) == result_headers["x-trino-task-instance-id"],
+                "The instance ID must survive the first TaskUpdate")
         require(call("DELETE", fast + "/results/0")[0] == 204, "Empty Task buffer did not close")
         require(json.loads(call("GET", fast + "/status")[2])["state"] == "FINISHED", "Empty Task did not finish")
         require(json.loads(call("DELETE", slow)[2])["taskStatus"]["state"] == "CANCELED", "Slow Task did not cancel")

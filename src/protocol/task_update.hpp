@@ -44,14 +44,30 @@ struct TaskUpdate {
     std::vector<SplitAssignment> assignments;
 };
 
+struct JoinInput {
+    std::string node;
+    std::string fragment;
+    std::size_t width;
+    std::size_t key;
+};
+
+struct BigintJoinPlan {
+    JoinInput left;
+    JoinInput right;
+    // 输出通道依次指向拼接后的左右输入。
+    std::vector<std::size_t> projection;
+};
+
 struct BigintScanPlan {
-    enum class Operation { scan, partial_sum, final_sum, partial_distinct, final_distinct, partial_group_sum, final_group_sum };
+    enum class Operation { scan, partial_sum, final_sum, partial_distinct, final_distinct, partial_group_sum, final_group_sum, join };
     std::string source;
     std::vector<std::int32_t> field_ids;
     Operation operation = Operation::scan;
     std::string remote_fragment;
     std::vector<std::uint32_t> buckets;
     std::optional<iceberg::BigintPredicate> predicate;
+    std::size_t hash_channel = 0;
+    std::optional<BigintJoinPlan> join;
 };
 
 struct OutputBuffers {

@@ -6,10 +6,10 @@ XDuckDB 的目标是在原版 Trino Coordinator 下运行独立的 C++ Worker。
 
 - Trino 协议源码基线为公开 release [484](https://github.com/trinodb/trino/releases/tag/484)。
 - 官方 [DuckDB v2.0.0](https://github.com/duckdb/duckdb/releases/tag/v2.0.0) 作为 `third_party/duckdb` 子模块固定到 `d54cbbe3df17e8e5ce68312f483b4155836112aa`。
-- C++ 组件解析 484 的追加表 Parquet split，按 Parquet 字段 ID 和 split 半开区间读取一个可空 BIGINT 列。
-- 未压缩、未加密的单 `LONG_ARRAY` 列已提供 Trino 484 Java 序列化器双向对照。
+- C++ 组件解析 484 的追加表 Parquet split，按 Parquet 字段 ID 和 split 半开区间读取最多 16 个可空 BIGINT 列。
+- 未压缩、未加密的 `LONG_ARRAY` Page 已提供 Trino 484 Java 序列化器单列和多列双向对照。
 - 单 Fragment 的 Iceberg 扫描支持增量 split、按页拉取、应答和背压。两份原版 Coordinator 生成的扫描任务已经过本机 HTTP 回放，与 Java Worker 对账。
-- 原版 Coordinator 已在本机直接调度两个 C++ 进程。支持 BIGINT 多列扫描、列间比较、全局 `SUM` 的 HTTP `GATHER`、单列 `DISTINCT` 与单 BIGINT 键 `SUM` 的 HTTP HASH shuffle。支持从本地文件和配置前缀内的 S3 兼容对象读取 Parquet。Join、更多类型和 HDFS 仍待实现或验收。
+- 原版 Coordinator 已在本机直接调度两个 C++ 进程。支持 BIGINT 多列扫描、列间比较、全局 `SUM`、单列 `DISTINCT`、单键分组 `SUM` 和单键 `PARTITIONED INNER JOIN`。Worker 通过 HTTP 交换页，支持从本地文件和配置前缀内的 S3 兼容对象读取 Parquet。跨主机、更多类型和 HDFS 待验收。
 
 ## 从源码构建和验证
 
@@ -84,7 +84,17 @@ python3 deploy/java-reference/verify_native_scan.py \
 
 使用含跨文件重复值的表运行 `SELECT DISTINCT id`，传入 Java 基线行集及 `--stages 2 --exchange-consumers 2`，验收两个分区都读取交换页。当前 `DISTINCT` 每个 Task 最多接受 262144 个不同键。
 
-`deploy/java-reference/verify_projection_suite.py` 在同一快照上比较 Java 与 Native 的重排列扫描、`WHERE amount > id`、`GROUP BY amount` 和全局 `SUM`。测试表包含两份以上 Parquet 文件和可空的 `BIGINT` 列 `id`、`amount`。扫描支持至多 16 列，分组 `SUM` 每个 Task 最多接受 262144 个键。
+`deploy/java-reference/verify_projection_suite.py` 在同一快照上对照 Java 与 Native 的扫描、过滤、聚合及分区自 Join。先用 `verify.py` 创建包含两份 Parquet 文件和可空 BIGINT `id`、`amount` 的表，再运行以下命令。两个 Coordinator 使用同一 Catalog 和 warehouse。
+
+```sh
+python3 deploy/java-reference/verify_projection_suite.py \
+  --worker build/release/xduckdb-local-worker --warehouse "$WAREHOUSE" \
+  --environment "$TRINO_ENVIRONMENT" --coordinator-port 18974 \
+  --java-endpoint http://127.0.0.1:18970 --table "$ICEBERG_TABLE" \
+  --output native-projection-and-join.json
+```
+
+Join 用例设置 `join_distribution_type=PARTITIONED`，要求三个 Stage、六个 Native Task、两路生产 Stage 均传输真实结果，且无序行多重集与 Java 一致。每个 Join Task 将两路分区页批量导入连接内的临时表，待两路输入结束后执行 DuckDB 本地等值 Join，再逐块输出。每个 Join Task 两路合计最多接受 262144 行，分组 `SUM` 每 Task 最多接受 262144 个键。
 
 每进程使用两个执行线程，每个 Task 独占一个 DuckDB 连接及 1 MiB 未确认输出页预算。HASH Task 将预算平分给已声明的输出分区，各分区独立读取、确认和关闭。当前最多准入 16 个活跃 Task，登记表上限为 128 条，过期终态在新任务准入时回收。任务和内存统计目前覆盖本地协议及交换验收所需字段。
 

@@ -3,6 +3,7 @@
 #include "exchange/result_buffer.hpp"
 #include "iceberg/parquet_scan.hpp"
 #include "protocol/bigint_page.hpp"
+#include "task/bigint_join.hpp"
 #include "task/split_queue.hpp"
 
 #include <chrono>
@@ -45,21 +46,26 @@ public:
     std::size_t buffered_bytes() const;
     std::uint64_t output_bytes() const { return output_bytes_; }
     std::uint64_t output_rows() const { return output_rows_; }
-    const std::string& source() const { return plan_.source; }
+    std::vector<std::string_view> sources() const;
     bool input_complete() const { return splits_.input_complete(); }
     std::uint64_t remote_bytes() const { return remote_bytes_; }
     bool numeric_overflow() const { return numeric_overflow_; }
 
 private:
     struct Output {
-        explicit Output(std::size_t bytes) : buffer(bytes) {}
+        explicit Output(std::size_t bytes) : buffer(bytes), limit(bytes) {}
         exchange::ResultBuffer buffer;
-        std::string pending;
-        std::size_t pending_rows = 0;
+        std::size_t limit;
+        struct Page {
+            std::string bytes;
+            std::size_t rows;
+        };
+        std::deque<Page> pending;
         bool closed = false;
     };
     struct RemoteInput {
         protocol::RemoteSplit split;
+        bool left = false;
         std::uint64_t token = 0;
         std::string instance;
         std::optional<std::chrono::steady_clock::time_point> wait_since;
@@ -69,7 +75,7 @@ private:
     void add_sum(std::optional<std::int64_t>& sum, std::optional<std::int64_t> value);
     void group_rows(const protocol::BigintPage& page);
     void publish_groups();
-    void publish_rows(const protocol::BigintColumn& rows);
+    void publish_rows(const protocol::BigintPage& page);
     bool flush_pages();
     void release();
     void update_output(std::string_view request) const;
@@ -83,6 +89,7 @@ private:
     FetchRemote fetch_;
     std::string s3_prefix_;
     std::unique_ptr<iceberg::BigintScan> scan_;
+    std::unique_ptr<BigintJoin> join_;
     std::deque<RemoteInput> remotes_;
     std::unordered_set<std::optional<std::int64_t>> distinct_;
     std::unordered_map<std::optional<std::int64_t>, std::optional<std::int64_t>> groups_;

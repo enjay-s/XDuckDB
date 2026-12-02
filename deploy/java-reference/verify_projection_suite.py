@@ -1,4 +1,4 @@
-"""在同一 Iceberg 快照上对照双列扫描、Filter、分组和全局 SUM。"""
+"""在同一 Iceberg 快照上对照扫描、聚合及双路 HASH 交换的分区 Join。"""
 
 import argparse
 from concurrent.futures import ThreadPoolExecutor
@@ -44,8 +44,10 @@ def main():
         ("filter", f"SELECT amount, id FROM {snapshot} WHERE amount > id", 1, 0),
         ("grouped_sum", f"SELECT amount, sum(id) FROM {snapshot} GROUP BY amount", 2, 2),
         ("global_sum", f"SELECT sum(id) FROM {snapshot}", 2, 1),
+        ("partitioned_join", f"SELECT a.id, b.id FROM {snapshot} a JOIN {snapshot} b ON a.amount = b.amount", 3, 2),
     ]
-    baseline = {name: execute(java, sql) for name, sql, _, _ in cases}
+    sessions = {"partitioned_join": "join_distribution_type=PARTITIONED"}
+    baseline = {name: execute(java, sql, sessions.get(name)) for name, sql, _, _ in cases}
 
     nodes = ("native-a", "native-b")
     with ExitStack() as stack:
@@ -70,7 +72,7 @@ def main():
         def run(case):
             name, sql, stages, consumers = case
             java_query, expected = baseline[name]
-            result = run_query(native, sql)
+            result = run_query(native, sql, sessions.get(name))
             tasks = result["tasks"]
             if sorted(result["rows"], key=repr) != sorted(expected, key=repr):
                 raise RuntimeError(f"{name}: Native rows differ from Java {java_query}")
@@ -80,6 +82,16 @@ def main():
                 raise RuntimeError(f"{name}: unexpected stage or exchange consumer count")
             if consumers and {producer[1] for producer in result["exchange_producers"]} != set(nodes):
                 raise RuntimeError(f"{name}: both leaf processes must produce rows")
+            if name == "partitioned_join":
+                output_stage = result["output_stage"]
+                expected_producers = {
+                    (task[1], task[2]) for task in tasks if task[0] != output_stage
+                }
+                actual_producers = {(task[0], task[1]) for task in result["exchange_producers"]}
+                expected_consumers = {(task[1], task[2]) for task in tasks if task[0] == output_stage}
+                actual_consumers = {(task[0], task[1]) for task in result["exchange_consumers"]}
+                if len(tasks) != 6 or actual_producers != expected_producers or actual_consumers != expected_consumers:
+                    raise RuntimeError(f"{name}: expected both workers on all stages with two producing branches: {result}")
             return {"name": name, "sql": sql, "java_query_id": java_query, "expected": expected, **result}
 
         with ThreadPoolExecutor(max_workers=2) as pool:

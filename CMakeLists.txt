@@ -16,6 +16,7 @@ add_library(xduckdb_worker
     src/iceberg/parquet_scan.cpp
     src/protocol/bigint_page.cpp
     src/protocol/task_update.cpp
+    src/task/bigint_join.cpp
     src/task/scan_task.cpp
     src/task/split_queue.cpp)
 target_include_directories(xduckdb_worker PUBLIC src PRIVATE

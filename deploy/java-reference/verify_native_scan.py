@@ -36,8 +36,8 @@ def start_worker(stack, args, node_id):
     return int(worker.stdout.readline())
 
 
-def run_query(endpoint, sql):
-    query_id, actual = execute(endpoint, sql)
+def run_query(endpoint, sql, session=None):
+    query_id, actual = execute(endpoint, sql, session)
     query = fetch(endpoint + "/v1/query/" + query_id)
     if query["state"] != "FINISHED":
         raise RuntimeError(f"{query_id}: expected FINISHED, got {query['state']}")
@@ -54,7 +54,7 @@ def run_query(endpoint, sql):
                 edges.append([status["taskId"], status["nodeId"], size])
             if stage["stageId"] != query["stages"]["outputStageId"] and stats["outputPositions"]:
                 producers.append([status["taskId"], status["nodeId"], stats["outputPositions"]])
-    return {"query_id": query_id, "rows": actual, "tasks": sorted(tasks),
+    return {"query_id": query_id, "rows": actual, "output_stage": query["stages"]["outputStageId"], "tasks": sorted(tasks),
             "exchange_consumers": sorted(edges), "exchange_producers": sorted(producers)}
 
 

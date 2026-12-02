@@ -225,8 +225,14 @@ std::string task_info(const task::ScanTask& scan, const TaskWire& wire, std::str
          << R"(,"totalBufferedBytes":)" << scan.buffered_bytes() << ",\"totalRowsSent\":" << scan.output_rows()
          << "},\"noMoreSplits\":[";
     // Trino 的计划节点 ID 由数字构成。其余值只影响状态展示。
-    if (scan.input_complete() && scan.source().find_first_not_of("0123456789") == std::string::npos) {
-        json << '"' << scan.source() << '"';
+    if (scan.input_complete()) {
+        const char* separator = "";
+        for (const auto source : scan.sources()) {
+            if (!source.empty() && source.find_first_not_of("0123456789") == std::string_view::npos) {
+                json << separator << '"' << source << '"';
+                separator = ",";
+            }
+        }
     }
     json << "],\"stats\":{\"createTime\":\"" << wire.created << '"';
     if (done) {
@@ -252,6 +258,23 @@ std::uint64_t page_token(std::string_view source)
         throw std::invalid_argument("Invalid Trino result token");
     }
     return value;
+}
+
+void validate_task_id(std::string_view id)
+{
+    if (id.empty() || id.size() > 150 || id.find_first_not_of("0123456789abcdefghijklmnopqrstuvwxyz_-.") != std::string_view::npos) {
+        throw std::invalid_argument("Invalid Trino task ID");
+    }
+}
+
+void set_result_headers(Response& response, const std::string& instance, std::uint64_t token,
+                        std::uint64_t next_token, bool complete, bool failed)
+{
+    response.set_header("X-Trino-Task-Instance-Id", instance);
+    response.set_header("X-Trino-Page-Sequence-Id", std::to_string(token));
+    response.set_header("X-Trino-Page-End-Sequence-Id", std::to_string(next_token));
+    response.set_header("X-Trino-Buffer-Complete", complete ? "true" : "false");
+    response.set_header("X-Trino-Task-Failed", failed ? "true" : "false");
 }
 
 std::optional<task::RemotePage> fetch_remote(const TrinoNode& node, const protocol::RemoteSplit& split,
@@ -363,9 +386,15 @@ int serve_local(duckdb_database database, std::string catalog_id,
     server.set_keep_alive_max_count(1);
     server.new_task_queue = [] { return new ThreadPool(8, 8, 32); };
     std::unordered_map<std::string, std::shared_ptr<TaskEntry>> tasks;
+    struct PendingTask {
+        std::int64_t instance;
+        Clock::time_point expires;
+    };
+    std::unordered_map<std::string, PendingTask> pending_tasks;
     std::mutex registry_mutex;
     std::condition_variable registered;
     std::mt19937_64 random(std::random_device{}());
+    const auto new_instance = [&] { return std::uniform_int_distribution<std::int64_t>(1)(random); };
     task::Executor executor(2);
     task::FetchRemote fetch;
     if (node) {
@@ -437,9 +466,7 @@ int serve_local(duckdb_database database, std::string catalog_id,
     server.Post(route, [&](const Request& request, Response& response) {
         const auto buffer_version = protocol::decode_output_buffers(request.body).version;
         const auto id = task_id(request);
-        if (id.empty() || id.size() > 150 || id.find_first_not_of("0123456789abcdefghijklmnopqrstuvwxyz_-.") != std::string::npos) {
-            throw std::invalid_argument("Invalid Trino task ID");
-        }
+        validate_task_id(id);
         std::shared_ptr<TaskEntry> task;
         bool created = false;
         {
@@ -463,8 +490,13 @@ int serve_local(duckdb_database database, std::string catalog_id,
                     response.status = 503;
                     return;
                 }
+                const auto pending = pending_tasks.find(id);
+                const auto instance = pending == pending_tasks.end() ? new_instance() : pending->second.instance;
                 task = std::make_shared<TaskEntry>(database, catalog_id, warehouse, request.body, id, buffer_version,
-                                                  std::uniform_int_distribution<std::int64_t>(1)(random), fetch, s3_prefix);
+                                                  instance, fetch, s3_prefix);
+                if (pending != pending_tasks.end()) {
+                    pending_tasks.erase(pending);
+                }
                 tasks.emplace(id, task);
                 created = true;
                 registered.notify_all();
@@ -500,14 +532,45 @@ int serve_local(duckdb_database database, std::string catalog_id,
         get_task(request, response, true);
     });
     server.Get(route + "/results/:buffer/:token", [&](const Request& request, Response& response) {
-        const auto task = lookup(request, true);
+        const auto maximum = response_limit(request);
+        const auto buffer = page_token(request.path_params.at("buffer"));
+        const auto token = page_token(request.path_params.at("token"));
+        auto task = lookup(request);
+        if (!task && node && token == 0 && buffer < protocol::max_output_partitions) {
+            const auto id = task_id(request);
+            validate_task_id(id);
+            const std::lock_guard<std::mutex> lock(registry_mutex);
+            const auto registered_task = tasks.find(id);
+            if (registered_task != tasks.end()) {
+                task = registered_task->second;
+            } else {
+                // Trino 484 可能先拉结果再提交 Task。首次空响应中的实例 ID 必须沿用。
+                const auto now = Clock::now();
+                for (auto it = pending_tasks.begin(); it != pending_tasks.end();) {
+                    if (it->first != id && it->second.expires <= now) {
+                        it = pending_tasks.erase(it);
+                    } else {
+                        ++it;
+                    }
+                }
+                auto pending = pending_tasks.find(id);
+                if (pending == pending_tasks.end()) {
+                    if (pending_tasks.size() >= retained_task_limit) {
+                        response.status = 503;
+                        return;
+                    }
+                    pending = pending_tasks.emplace(id, PendingTask{new_instance(), now}).first;
+                }
+                pending->second.expires = now + std::chrono::minutes(5);
+                set_result_headers(response, std::to_string(pending->second.instance), token, token, false, false);
+                response.status = 204;
+                return;
+            }
+        }
         if (!task) {
             response.status = node ? 503 : 404;
             return;
         }
-        const auto maximum = response_limit(request);
-        const auto buffer = page_token(request.path_params.at("buffer"));
-        const auto token = page_token(request.path_params.at("token"));
         std::unique_lock<std::mutex> lock(task->mutex);
         if (buffer >= protocol::max_output_partitions || !task->scan.has_buffer(buffer)) {
             response.status = 404;
@@ -525,11 +588,8 @@ int serve_local(duckdb_database database, std::string catalog_id,
         }
         const auto state = task->scan.state();
         lock.unlock();
-        response.set_header("X-Trino-Task-Instance-Id", task->instance_id);
-        response.set_header("X-Trino-Page-Sequence-Id", std::to_string(result.token));
-        response.set_header("X-Trino-Page-End-Sequence-Id", std::to_string(result.next_token));
-        response.set_header("X-Trino-Buffer-Complete", result.complete ? "true" : "false");
-        response.set_header("X-Trino-Task-Failed", state == ScanState::failed || state == ScanState::canceled ? "true" : "false");
+        set_result_headers(response, task->instance_id, result.token, result.next_token, result.complete,
+                           state == ScanState::failed || state == ScanState::canceled);
         response.status = result.pages.empty() ? 204 : 200;
         if (!result.pages.empty()) {
             response.set_content(protocol::frame_serialized_pages(result.pages), "application/x-trino-pages");

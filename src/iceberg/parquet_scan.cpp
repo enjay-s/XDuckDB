@@ -1,6 +1,6 @@
 #include "iceberg/parquet_scan.hpp"
 
-#include "duckdb.h"
+#include "engine/bigint_chunk.hpp"
 
 #include <stdexcept>
 #include <string_view>
@@ -174,38 +174,15 @@ std::optional<protocol::BigintPage> BigintScan::next()
     if (!state_) {
         return std::nullopt;
     }
-    auto chunk = duckdb_fetch_chunk(state_->result.value);
-    if (!chunk) {
+    const engine::DataChunk chunk(duckdb_fetch_chunk(state_->result.value));
+    if (!chunk.handle) {
         if (duckdb_result_error(&state_->result.value)) {
             throw std::runtime_error("DuckDB Parquet scan failed while fetching a chunk");
         }
         state_.reset();
         return std::nullopt;
     }
-    const auto size = duckdb_data_chunk_get_size(chunk);
-    protocol::BigintPage output;
-    try {
-        const auto count = duckdb_data_chunk_get_column_count(chunk);
-        output.resize(count);
-        for (idx_t column = 0; column < count; ++column) {
-            const auto vector = duckdb_data_chunk_get_vector(chunk, column);
-            const auto* values = static_cast<const std::int64_t*>(duckdb_vector_get_data(vector));
-            auto* validity = duckdb_vector_get_validity(vector);
-            output[column].reserve(size);
-            for (idx_t row = 0; row < size; ++row) {
-                if (validity && !duckdb_validity_row_is_valid(validity, row)) {
-                    output[column].emplace_back(std::nullopt);
-                } else {
-                    output[column].emplace_back(values[row]);
-                }
-            }
-        }
-    } catch (...) {
-        duckdb_destroy_data_chunk(&chunk);
-        throw;
-    }
-    duckdb_destroy_data_chunk(&chunk);
-    return output;
+    return engine::read_bigint_chunk(chunk.handle);
 }
 
 BigintRows scan_bigint(duckdb_connection connection, const Split& split, std::int32_t field_id)

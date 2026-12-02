@@ -196,6 +196,83 @@ std::vector<std::uint32_t> output_buckets(yyjson_val* scheme, std::string_view c
     return mapping;
 }
 
+std::size_t channel_of(const std::vector<std::string_view>& layout, std::string_view symbol)
+{
+    const auto channel = std::find(layout.begin(), layout.end(), symbol);
+    if (channel == layout.end() || std::count(layout.begin(), layout.end(), symbol) != 1) {
+        throw std::invalid_argument("Trino symbol must bind to exactly one channel");
+    }
+    return std::distance(layout.begin(), channel);
+}
+
+yyjson_val* join_remote(yyjson_val* node)
+{
+    if (string_field(node, "@type") == "exchange") {
+        const auto input = only_element(node, "inputs");
+        const auto scheme = property(node, "partitioningScheme");
+        const auto layout = bigint_symbols(scheme, "outputLayout");
+        if (string_field(node, "scope") != "LOCAL" || string_field(node, "type") != "GATHER" ||
+            present(node, "orderingScheme") || !output_buckets(scheme, layout.front()).empty() ||
+            string_field(property(property(property(scheme, "partitioning"), "handle"), "connectorHandle"), "function") != "SINGLE" ||
+            yyjson_arr_size(input) != layout.size()) {
+            throw std::invalid_argument("Expected a single identity local GATHER for the join");
+        }
+        for (std::size_t index = 0; index < layout.size(); ++index) {
+            if (bigint_symbol(yyjson_arr_get(input, index)) != layout[index]) {
+                throw std::invalid_argument("Unexpected local join exchange channel mapping");
+            }
+        }
+        node = only_element(node, "sources");
+        if (bigint_symbols(node, "outputs") != layout) {
+            throw std::invalid_argument("Unexpected local join exchange input layout");
+        }
+    }
+    if (string_field(node, "@type") != "remoteSource" || string_field(node, "exchangeType") != "REPARTITION" ||
+        string_field(node, "retryPolicy") != "NONE" || present(node, "orderingScheme")) {
+        throw std::invalid_argument("Expected an unordered partitioned RemoteSource for the join");
+    }
+    return node;
+}
+
+BigintJoinPlan decode_join(yyjson_val* join, const std::vector<std::string_view>& output)
+{
+    require_empty_object(join, "dynamicFilters");
+    if (string_field(join, "type") != "INNER" || string_field(join, "distributionType") != "PARTITIONED" ||
+        present(join, "filter") || present(join, "leftHashSymbol") || present(join, "rightHashSymbol") ||
+        !yyjson_is_false(property(join, "maySkipOutputDuplicates"))) {
+        throw std::invalid_argument("Expected an unfiltered partitioned INNER join");
+    }
+    const auto criteria = only_element(join, "criteria");
+    const auto left = join_remote(property(join, "left"));
+    const auto right = join_remote(property(join, "right"));
+    const auto left_layout = bigint_symbols(left, "outputs");
+    const auto right_layout = bigint_symbols(right, "outputs");
+    const auto input = [&](yyjson_val* node, const auto& layout, const char* key) {
+        return JoinInput{std::string(string_field(node, "id")),
+            std::string(value_string(only_element(node, "sourceFragmentIds"), "sourceFragmentIds")),
+            layout.size(), channel_of(layout, bigint_symbol(property(criteria, key)))};
+    };
+    BigintJoinPlan result{input(left, left_layout, "left"), input(right, right_layout, "right"), {}};
+    if (result.left.node.empty() || result.right.node.empty() || result.left.node == result.right.node ||
+        result.left.fragment.empty() || result.right.fragment.empty()) {
+        throw std::invalid_argument("Expected two distinct join source nodes and valid fragments");
+    }
+    std::vector<std::string_view> symbols;
+    std::vector<std::size_t> channels;
+    for (const auto symbol : bigint_symbols(join, "leftOutputSymbols")) {
+        symbols.push_back(symbol);
+        channels.push_back(channel_of(left_layout, symbol));
+    }
+    for (const auto symbol : bigint_symbols(join, "rightOutputSymbols")) {
+        symbols.push_back(symbol);
+        channels.push_back(left_layout.size() + channel_of(right_layout, symbol));
+    }
+    for (const auto symbol : output) {
+        result.projection.push_back(channels[channel_of(symbols, symbol)]);
+    }
+    return result;
+}
+
 void require_distinct(yyjson_val* node, std::string_view column)
 {
     const auto grouping = property(node, "groupingSets");
@@ -357,8 +434,13 @@ BigintScanPlan decode_bigint_scan_plan(std::string_view fragment, std::string_vi
     const auto scheme = property(root, "outputPartitioningScheme");
     auto output = bigint_symbols(scheme, "outputLayout");
     auto column = output.front();
-    auto buckets = output_buckets(scheme, column);
     const auto output_handle = property(property(property(scheme, "partitioning"), "handle"), "connectorHandle");
+    std::size_t hash_channel = 0;
+    if (string_field(output_handle, "function") == "HASH") {
+        const auto argument = property(only_element(property(scheme, "partitioning"), "arguments"), "expression");
+        hash_channel = channel_of(output, bigint_symbol(argument));
+    }
+    auto buckets = output_buckets(scheme, output[hash_channel]);
     if (string_field(output_handle, "function") == "HASH" && buckets.empty()) {
         throw std::invalid_argument("Trino HASH output requires a bucket mapping");
     }
@@ -369,8 +451,20 @@ BigintScanPlan decode_bigint_scan_plan(std::string_view fragment, std::string_vi
         }
         scan = property(scan, "source");
     }
+    if (string_field(scan, "@type") == "join") {
+        if (!buckets.empty() || yyjson_arr_size(array_field(root, "partitionedSources")) != 0) {
+            throw std::invalid_argument("Expected an exchange-only join fragment with single output");
+        }
+        BigintScanPlan plan;
+        plan.operation = BigintScanPlan::Operation::join;
+        plan.join = decode_join(scan, output);
+        return plan;
+    }
     auto operation = BigintScanPlan::Operation::scan;
     if (string_field(scan, "@type") == "aggregation") {
+        if (hash_channel != 0) {
+            throw std::invalid_argument("Expected the aggregation hash key in the first channel");
+        }
         const auto aggregations = property(scan, "aggregations");
         const bool distinct = yyjson_is_obj(aggregations) && yyjson_obj_size(aggregations) == 0;
         const bool grouped_sum = !distinct && output.size() == 2;
@@ -427,7 +521,8 @@ BigintScanPlan decode_bigint_scan_plan(std::string_view fragment, std::string_vi
             throw std::invalid_argument("Expected PARTIAL or FINAL BIGINT sum");
         }
     }
-    if ((operation == BigintScanPlan::Operation::partial_distinct || operation == BigintScanPlan::Operation::partial_group_sum) != !buckets.empty()) {
+    const bool grouped = operation == BigintScanPlan::Operation::partial_distinct || operation == BigintScanPlan::Operation::partial_group_sum;
+    if ((grouped && buckets.empty()) || (operation == BigintScanPlan::Operation::partial_sum && !buckets.empty())) {
         throw std::invalid_argument("Unsupported Iceberg scan output partitioning");
     }
     std::optional<SymbolComparison> filter;
@@ -493,7 +588,7 @@ BigintScanPlan decode_bigint_scan_plan(std::string_view fragment, std::string_vi
     if (filter) {
         predicate = iceberg::BigintPredicate{field_id(filter->left), field_id(filter->right), filter->operation};
     }
-    return {std::string(node), std::move(field_ids), operation, {}, std::move(buckets), predicate};
+    return {std::string(node), std::move(field_ids), operation, {}, std::move(buckets), predicate, hash_channel};
 }
 
 OutputBuffers decode_output_buffers(std::string_view json)
