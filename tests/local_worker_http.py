@@ -1,7 +1,9 @@
 """通过回环 HTTP 验证客户端如何读取、确认和关闭本地 Iceberg Task。"""
 
 import copy
+import base64
 from contextlib import contextmanager
+import hmac
 import http.client
 import json
 import os
@@ -11,6 +13,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import time
 
 
 TASK = "/v1/task/local"
@@ -24,13 +27,14 @@ def require(ok, message):
         raise RuntimeError(message)
 
 
-def fetch(port, method, path, payload=None):
+def fetch(port, method, path, payload=None, headers=None):
     connection = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
     try:
         body = None if payload is None else json.dumps(payload)
         connection.request(method, path, body=body, headers={
             "Content-Type": "application/json",
             "X-Trino-Max-Size": "32kB",
+            **(headers or {}),
         })
         response = connection.getresponse()
         return response.status, {k.lower(): v for k, v in response.getheaders()}, response.read()
@@ -181,8 +185,8 @@ def check(port, file):
 
 
 @contextmanager
-def running_worker(executable, catalog, directory):
-    with subprocess.Popen([executable, "0", catalog, str(directory)], stdout=subprocess.PIPE,
+def running_worker(executable, catalog, directory, extra=(), env=None):
+    with subprocess.Popen([executable, "0", catalog, str(directory), *extra], stdout=subprocess.PIPE, env=env,
                           universal_newlines=True) as worker:
         try:
             require(select.select([worker.stdout], [], [], 10)[0], "Worker did not bind")
@@ -195,11 +199,54 @@ def running_worker(executable, catalog, directory):
                 worker.kill()
 
 
+def check_concurrent_tasks(executable, directory):
+    # 用固定、仅供 fixture 使用的密钥，避免依赖正在运行的 Java 进程。
+    secret = "xduckdb-test-fixture"
+    key = hmac.digest(hmac.digest(bytes(32), secret.encode(), "sha256"), b"internal-communication\x01", "sha256")
+
+    def b64(value):
+        return base64.urlsafe_b64encode(value).rstrip(b"=")
+
+    payload = json.dumps({"sub": "fixture", "exp": int(time.time()) + 60}).encode()
+    message = b64(b'{"alg":"HS256"}') + b"." + b64(payload)
+    headers = {"X-Trino-Internal-Bearer": (message + b"." + b64(hmac.digest(key, message, "sha256"))).decode()}
+    env = {**os.environ, "XDUCKDB_TRINO_SHARED_SECRET": secret}
+    with running_worker(executable, CATALOG, directory, ("1", "native-test", "fixture"), env) as port:
+        slow = "/v1/task/synthetic.0.0.0"
+        fast = "/v1/task/synthetic.0.1.0"
+        document = request(directory / "http-fixture.parquet")
+
+        def call(method, path, body=None):
+            return fetch(port, method, path, body, headers)
+
+        require(call("POST", slow, document)[0] == 200, "Slow Task was rejected")
+        for _ in range(100):
+            state = json.loads(call("GET", slow + "/status")[2])
+            if state["outputBufferStatus"]["overutilized"]:
+                break
+            time.sleep(0.01)
+        else:
+            raise RuntimeError("Task execution must produce output before an HTTP result request")
+        empty = copy.deepcopy(document)
+        empty["splitAssignments"][0]["splits"] = []
+        code, _, body = call("POST", fast, empty)
+        require(code == 200, "A full result buffer blocked a second Task")
+        instance = json.loads(body)["taskStatus"]["taskInstanceId"]
+        code, result_headers, _ = call("GET", fast + "/results/0/0")
+        require(code == 204 and result_headers["x-trino-buffer-complete"] == "true", "Empty Task did not reach EOS")
+        require(call("DELETE", fast + "/results/0")[0] == 204, "Empty Task buffer did not close")
+        require(json.loads(call("GET", fast + "/status")[2])["state"] == "FINISHED", "Empty Task did not finish")
+        require(json.loads(call("DELETE", slow)[2])["taskStatus"]["state"] == "CANCELED", "Slow Task did not cancel")
+        status = json.loads(call("POST", fast, empty)[2])["taskStatus"]
+        require(status["taskInstanceId"] == instance and status["state"] == "FINISHED", "Retry replaced terminal Task identity")
+
+
 def main():
     with tempfile.TemporaryDirectory(prefix="local-http-", dir=os.getcwd()) as name:
         subprocess.run([sys.argv[2], "--make-fixture"], cwd=name, check=True, timeout=30)
         with running_worker(sys.argv[1], CATALOG, name) as port:
             check(port, Path(name) / "http-fixture.parquet")
+        check_concurrent_tasks(sys.argv[1], Path(name))
 
 
 if __name__ == "__main__":

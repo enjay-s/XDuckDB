@@ -2,6 +2,7 @@
 
 #include "yyjson.hpp"
 
+#include <charconv>
 #include <cstdlib>
 #include <limits>
 #include <memory>
@@ -107,6 +108,52 @@ IcebergSplit read_split(yyjson_val* scheduled, std::string_view node, std::strin
     return {uint_field(scheduled, "sequenceId"), std::move(file)};
 }
 
+RemoteSplit read_remote_split(yyjson_val* scheduled, std::string_view node)
+{
+    const auto split = property(scheduled, "split");
+    const auto input = property(split, "connectorSplit");
+    const auto exchange = property(input, "exchangeInput");
+    const auto producer = string_field(exchange, "taskId");
+    const auto location = string_field(exchange, "location");
+    constexpr std::string_view host = "http://127.0.0.1:";
+    const auto slash = location.find('/', host.size());
+    const auto path = "/v1/task/" + std::string(producer) + "/results/0";
+    if (string_field(scheduled, "planNodeId") != node || string_field(input, "@type") != "system:io.trino.split.RemoteSplit" ||
+        string_field(exchange, "@type") != "direct" || producer.empty() || producer.size() > 150 ||
+        producer.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789_.-") != std::string_view::npos ||
+        location.substr(0, host.size()) != host || slash == std::string_view::npos || location.substr(slash) != path) {
+        throw std::invalid_argument("Expected a direct loopback RemoteSplit for output buffer 0");
+    }
+    std::uint16_t port = 0;
+    const auto end = location.data() + slash;
+    const auto parsed = std::from_chars(location.data() + host.size(), end, port);
+    if (parsed.ec != std::errc{} || parsed.ptr != end || port == 0) {
+        throw std::invalid_argument("Invalid Trino RemoteSplit port");
+    }
+    return {uint_field(scheduled, "sequenceId"), std::string(producer), port};
+}
+
+std::string_view sum_input(yyjson_val* node, std::string_view output)
+{
+    const auto aggregations = property(node, "aggregations");
+    const auto key = "6|bigint|" + std::string(output);
+    const auto function = property(aggregations, key.c_str());
+    const auto resolved = property(function, "resolvedFunction");
+    const auto argument = only_element(function, "arguments");
+    const auto grouping = property(node, "groupingSets");
+    const auto global = only_element(grouping, "globalGroupingSets");
+    if (yyjson_obj_size(aggregations) != 1 || string_field(resolved, "functionId") != "sum(bigint):bigint" ||
+        string_field(resolved, "catalogHandle") != "system:normal:system" ||
+        string_field(argument, "@type") != "reference" || !yyjson_is_false(property(function, "distinct")) ||
+        present(function, "filter") || present(function, "orderingScheme") || present(function, "mask") ||
+        yyjson_arr_size(array_field(grouping, "groupingKeys")) != 0 || uint_field(grouping, "groupingSetCount") != 1 ||
+        !yyjson_is_uint(global) || yyjson_get_uint(global) != 0 ||
+        yyjson_arr_size(array_field(node, "preGroupedSymbols")) != 0) {
+        throw std::invalid_argument("Expected one unfiltered global BIGINT sum");
+    }
+    return bigint_symbol(argument);
+}
+
 }
 
 TaskUpdate decode_iceberg_task_update(std::string_view json, std::string_view catalog_id)
@@ -165,7 +212,12 @@ TaskUpdate decode_iceberg_task_update(std::string_view json, std::string_view ca
         size_t split_index, split_count;
         yyjson_val* split;
         yyjson_arr_foreach(splits, split_index, split_count, split) {
-            source.splits.push_back(read_split(split, source.plan_node, catalog_id));
+            const auto handle = string_field(property(split, "split"), "catalogHandle");
+            if (handle == "$remote:normal:remote") {
+                source.splits.emplace_back(read_remote_split(split, source.plan_node));
+            } else {
+                source.splits.emplace_back(read_split(split, source.plan_node, catalog_id));
+            }
         }
         result.assignments.push_back(std::move(source));
     }
@@ -197,13 +249,44 @@ BigintScanPlan decode_bigint_scan_plan(std::string_view fragment, std::string_vi
         throw std::invalid_argument("Expected a single unpartitioned Trino output");
     }
 
-    const auto column = bigint_symbol(only_element(scheme, "outputLayout"));
+    auto column = bigint_symbol(only_element(scheme, "outputLayout"));
     auto scan = property(root, "root");
     if (string_field(scan, "@type") == "output") {
         if (bigint_symbol(only_element(scan, "outputs")) != column) {
             throw std::invalid_argument("Trino output symbol differs from its partitioning layout");
         }
         scan = property(scan, "source");
+    }
+    auto operation = BigintScanPlan::Operation::scan;
+    if (string_field(scan, "@type") == "aggregation") {
+        column = sum_input(scan, column);
+        const auto step = string_field(scan, "step");
+        scan = property(scan, "source");
+        if (step == "PARTIAL") {
+            operation = BigintScanPlan::Operation::partial_sum;
+        } else if (step == "FINAL") {
+            if (string_field(scan, "@type") == "exchange") {
+                const auto inputs = only_element(scan, "inputs");
+                const auto partition = property(scan, "partitioningScheme");
+                if (string_field(scan, "scope") != "LOCAL" || string_field(scan, "type") != "GATHER" ||
+                    bigint_symbol(only_element(partition, "outputLayout")) != column ||
+                    yyjson_arr_size(inputs) != 1 || bigint_symbol(yyjson_arr_get_first(inputs)) != column ||
+                    present(scan, "orderingScheme")) {
+                    throw std::invalid_argument("Expected identity single-source local GATHER");
+                }
+                scan = only_element(scan, "sources");
+            }
+            if (string_field(scan, "@type") != "remoteSource" || string_field(scan, "exchangeType") != "GATHER" ||
+                string_field(scan, "retryPolicy") != "NONE" || present(scan, "orderingScheme") ||
+                bigint_symbol(only_element(scan, "outputs")) != column ||
+                yyjson_arr_size(array_field(root, "partitionedSources")) != 0) {
+                throw std::invalid_argument("Expected a single unsorted RemoteSource for final sum");
+            }
+            return {std::string(string_field(scan, "id")), 0, BigintScanPlan::Operation::final_sum,
+                    std::string(value_string(only_element(scan, "sourceFragmentIds"), "sourceFragmentIds"))};
+        } else {
+            throw std::invalid_argument("Expected PARTIAL or FINAL BIGINT sum");
+        }
     }
     if (string_field(scan, "@type") != "tableScan" || !yyjson_is_false(property(scan, "updateTarget")) ||
         bigint_symbol(only_element(scan, "outputSymbols")) != column) {
@@ -246,7 +329,7 @@ BigintScanPlan decode_bigint_scan_plan(std::string_view fragment, std::string_vi
         id == 0 || id > std::numeric_limits<std::int32_t>::max()) {
         throw std::invalid_argument("Invalid Iceberg BIGINT field identity");
     }
-    return {std::string(node), static_cast<std::int32_t>(id)};
+    return {std::string(node), static_cast<std::int32_t>(id), operation, {}};
 }
 
 std::uint64_t require_single_output_buffer(std::string_view json)

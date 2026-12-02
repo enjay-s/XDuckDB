@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <optional>
 #include <string_view>
+#include <variant>
 #include <vector>
 
 namespace xduckdb::protocol {
@@ -16,9 +17,22 @@ struct IcebergSplit {
     iceberg::Split file;
 };
 
+struct RemoteSplit {
+    std::uint64_t sequence;
+    std::string producer;
+    std::uint16_t port;
+
+    bool operator==(const RemoteSplit& other) const
+    {
+        return sequence == other.sequence && producer == other.producer && port == other.port;
+    }
+};
+
+using Split = std::variant<IcebergSplit, RemoteSplit>;
+
 struct SplitAssignment {
     std::string plan_node;
-    std::vector<IcebergSplit> splits;
+    std::vector<Split> splits;
     bool no_more_splits;
 };
 
@@ -28,8 +42,11 @@ struct TaskUpdate {
 };
 
 struct BigintScanPlan {
+    enum class Operation { scan, partial_sum, final_sum };
     std::string source;
     std::int32_t field_id;
+    Operation operation = Operation::scan;
+    std::string remote_fragment;
 };
 
 // 当前接受追加表的 Parquet split。无法落实的输入与访问合同直接报错。

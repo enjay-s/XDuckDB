@@ -11,6 +11,22 @@ bool same_file(const iceberg::Split& a, const iceberg::Split& b)
     return a.path == b.path && a.start == b.start && a.length == b.length && a.file_size == b.file_size;
 }
 
+bool same_split(const protocol::Split& a, const protocol::Split& b)
+{
+    if (a.index() != b.index()) {
+        return false;
+    }
+    if (const auto file = std::get_if<protocol::IcebergSplit>(&a)) {
+        return same_file(file->file, std::get<protocol::IcebergSplit>(b).file);
+    }
+    return std::get<protocol::RemoteSplit>(a) == std::get<protocol::RemoteSplit>(b);
+}
+
+std::uint64_t sequence(const protocol::Split& split)
+{
+    return std::visit([](const auto& value) { return value.sequence; }, split);
+}
+
 }
 
 SplitQueue::SplitQueue(std::unordered_set<std::string> sources)
@@ -42,12 +58,13 @@ void SplitQueue::apply(const protocol::TaskUpdate& update)
         const auto& source = it->second;
         std::unordered_set<std::uint64_t> batch_ids;
         for (const auto& split : assignment.splits) {
-            if (!batch_ids.insert(split.sequence).second) {
+            const auto id = sequence(split);
+            if (!batch_ids.insert(id).second) {
                 throw std::invalid_argument("Duplicate Trino split sequence in one update");
             }
-            const auto seen = source.seen.find(split.sequence);
+            const auto seen = source.seen.find(id);
             if (seen != source.seen.end()) {
-                if (!same_file(seen->second, split.file)) {
+                if (!same_split(seen->second, split)) {
                     throw std::invalid_argument("Trino split sequence was reused for different input");
                 }
             } else {
@@ -63,7 +80,7 @@ void SplitQueue::apply(const protocol::TaskUpdate& update)
         fragment_ = update.fragment;
     }
     for (auto& item : pending) {
-        sources_.at(item.plan_node).seen.emplace(item.split.sequence, item.split.file);
+        sources_.at(item.plan_node).seen.emplace(sequence(item.split), item.split);
         work_.push_back(std::move(item));
     }
     for (const auto& assignment : update.assignments) {

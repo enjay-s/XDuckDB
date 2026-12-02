@@ -1,6 +1,7 @@
 """由原版 484 Coordinator 调度两台回环 Native Worker 并消费结果。"""
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 import json
 import os
@@ -35,6 +36,41 @@ def start_worker(stack, args, node_id):
     return int(worker.stdout.readline())
 
 
+def run_query(endpoint, sql):
+    query_id, actual = execute(endpoint, sql)
+    query = fetch(endpoint + "/v1/query/" + query_id)
+    if query["state"] != "FINISHED":
+        raise RuntimeError(f"{query_id}: expected FINISHED, got {query['state']}")
+    tasks = []
+    edges = []
+    producers = []
+    for stage in query["stages"]["stages"]:
+        for item in stage["tasks"]:
+            status = item["taskStatus"]
+            tasks.append([stage["stageId"], status["taskId"], status["nodeId"], status["state"]])
+            stats = item["stats"]
+            size = stats["internalNetworkInputDataSize"]
+            if size != "0B":
+                edges.append([status["taskId"], status["nodeId"], size])
+            if stage["stageId"] != query["stages"]["outputStageId"] and stats["outputPositions"]:
+                producers.append([status["taskId"], status["nodeId"], stats["outputPositions"]])
+    return {"query_id": query_id, "rows": actual, "tasks": sorted(tasks),
+            "exchange_consumers": sorted(edges), "exchange_producers": sorted(producers)}
+
+
+def run_expected_failure(endpoint, sql, expected_error):
+    page = fetch(endpoint + "/v1/statement", sql)
+    deadline = time.monotonic() + 60
+    while page.get("nextUri") and "error" not in page:
+        if time.monotonic() >= deadline:
+            raise TimeoutError(f"{page['id']}: query did not finish")
+        page = fetch(page["nextUri"])
+    actual = page.get("error", {}).get("errorName")
+    if actual != expected_error:
+        raise RuntimeError(f"{page['id']}: expected Trino error {expected_error}, got {actual}")
+    return {"query_id": page["id"], "error": actual}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--worker", required=True)
@@ -43,7 +79,11 @@ def main():
     parser.add_argument("--catalog-id", default="lake:normal:default")
     parser.add_argument("--environment", required=True)
     parser.add_argument("--sql", required=True)
-    parser.add_argument("--expected", required=True, help="Java 基线行集的 JSON 数组")
+    expected_group = parser.add_mutually_exclusive_group(required=True)
+    expected_group.add_argument("--expected", help="Java 基线行集的 JSON 数组")
+    expected_group.add_argument("--expected-error", help="Java 基线返回的 Trino errorName")
+    parser.add_argument("--parallel-queries", type=int, choices=range(1, 5), default=1)
+    parser.add_argument("--stages", type=int, choices=(1, 2), default=1)
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
     if not os.environ.get("XDUCKDB_TRINO_SHARED_SECRET"):
@@ -70,27 +110,34 @@ def main():
             time.sleep(1)
         else:
             raise RuntimeError(f"Expected only the two Native Workers: {workers}")
-        query_id, actual = execute(endpoint, args.sql)
-        query = fetch(endpoint + "/v1/query/" + query_id)
-        if query["state"] != "FINISHED":
-            raise RuntimeError(f"{query_id}: expected FINISHED, got {query['state']}")
-        tasks = []
-        for stage in query["stages"]["stages"]:
-            for item in stage["tasks"]:
-                status = item["taskStatus"]
-                tasks.append([stage["stageId"], status["taskId"], status["nodeId"], status["state"]])
-        tasks.sort()
+        if args.expected_error:
+            result = run_expected_failure(endpoint, args.sql, args.expected_error)
+            with args.output.open("x") as output:
+                json.dump({"sql": args.sql, "expected_error": args.expected_error, **result}, output, indent=2)
+                output.write("\n")
+            print(f"{result['query_id']}: {result['error']}")
+            return
+        with ThreadPoolExecutor(max_workers=args.parallel_queries) as pool:
+            queries = list(pool.map(lambda _: run_query(endpoint, args.sql), range(args.parallel_queries)))
         expected = json.loads(args.expected)
-        result = {"query_id": query_id, "sql": args.sql, "expected": expected, "actual": actual,
-                  "tasks": tasks, "unauthenticated_status": denied}
+        result = {"sql": args.sql, "expected": expected, "queries": queries, "unauthenticated_status": denied}
         with args.output.open("x") as output:
             json.dump(result, output, indent=2)
             output.write("\n")
-        if sorted(actual, key=repr) != sorted(expected, key=repr):
-            raise RuntimeError("Native result differs from the Java baseline")
-        if {row[2] for row in tasks} != set(ids) or any(row[3] != "FINISHED" for row in tasks):
-            raise RuntimeError(f"Expected finished tasks on both Native Workers: {tasks}")
-        print(f"{query_id}: {len(tasks)} native tasks, {len(actual)} rows")
+        for query in queries:
+            tasks = query["tasks"]
+            if sorted(query["rows"], key=repr) != sorted(expected, key=repr):
+                raise RuntimeError(f"Native result differs from the Java baseline: {query}")
+            if {row[2] for row in tasks} != set(ids) or any(row[3] != "FINISHED" for row in tasks):
+                raise RuntimeError(f"Expected finished tasks on both Native Workers: {tasks}")
+            if len({row[0] for row in tasks}) != args.stages:
+                raise RuntimeError(f"Expected {args.stages} stages: {tasks}")
+            if args.stages > 1:
+                consumers = query["exchange_consumers"]
+                producers = query["exchange_producers"]
+                if len(consumers) != 1 or {row[1] for row in producers} != set(ids):
+                    raise RuntimeError(f"GATHER must consume pages produced on both Native Workers: {query}")
+            print(f"{query['query_id']}: {len(tasks)} native tasks, {len(query['rows'])} rows")
 
 
 if __name__ == "__main__":

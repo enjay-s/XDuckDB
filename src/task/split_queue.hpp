@@ -11,7 +11,7 @@ namespace xduckdb::task {
 
 struct WorkItem {
     std::string plan_node;
-    protocol::IcebergSplit split;
+    protocol::Split split;
 };
 
 class SplitQueue {
@@ -25,7 +25,7 @@ public:
 
 private:
     struct Source {
-        std::unordered_map<std::uint64_t, iceberg::Split> seen;
+        std::unordered_map<std::uint64_t, protocol::Split> seen;
         bool no_more_splits = false;
     };
 

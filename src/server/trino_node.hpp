@@ -15,10 +15,9 @@ public:
     bool authenticate(std::string_view token) const;
     std::string info() const;
     const std::string& id() const { return node_id_; }
-
-private:
     std::string token() const;
 
+private:
     int coordinator_port_;
     std::string node_id_;
     std::string environment_;

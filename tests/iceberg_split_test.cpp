@@ -70,8 +70,9 @@ void protocol()
     auto parsed = decode_iceberg_task_update(request, "lake:normal:example");
     require(parsed.fragment == "{\"id\":\"1\"}", "Initial update must preserve its fragment");
     const auto& source = parsed.assignments.at(0);
-    require(source.no_more_splits && source.plan_node == "17" && source.splits.at(0).sequence == 42 &&
-                source.splits[0].file.start == 80, "Split assignment was not decoded");
+    const auto& split = std::get<xduckdb::protocol::IcebergSplit>(source.splits.at(0));
+    require(source.no_more_splits && source.plan_node == "17" && split.sequence == 42 &&
+                split.file.start == 80, "Split assignment was not decoded");
 
     auto subsequent = request;
     const std::string original_fragment = "{\"id\": \"1\"}";
@@ -117,20 +118,21 @@ void result_buffer()
 
 void task_splits()
 {
+    using xduckdb::protocol::IcebergSplit;
     using xduckdb::protocol::TaskUpdate;
     xduckdb::task::SplitQueue queue({"left", "right"});
     const TaskUpdate initial{
         "{\"id\":\"1\"}",
-        {{"left", {{7, {"data.parquet", 0, 100, 200}}}, false}}};
+        {{"left", {IcebergSplit{7, {"data.parquet", 0, 100, 200}}}, false}}};
     queue.apply(initial);
     queue.apply(initial);
-    require(queue.try_pop()->split.sequence == 7 && !queue.try_pop(),
+    require(std::get<IcebergSplit>(queue.try_pop()->split).sequence == 7 && !queue.try_pop(),
             "An initial TaskUpdate may be replayed after a lost response");
     require(!queue.input_complete(), "All declared sources must report noMoreSplits");
 
     const TaskUpdate invalid{
         std::nullopt,
-        {{"left", {{8, {"data.parquet", 100, 100, 200}}}, true}, {"unexpected", {}, true}}};
+        {{"left", {IcebergSplit{8, {"data.parquet", 100, 100, 200}}}, true}, {"unexpected", {}, true}}};
     try {
         queue.apply(invalid);
         throw std::runtime_error("Unknown source was accepted");
@@ -138,8 +140,8 @@ void task_splits()
     }
     require(!queue.try_pop() && !queue.input_complete(), "Failed updates must not publish splits");
     queue.apply({std::nullopt,
-                 {{"left", {{8, {"data.parquet", 100, 100, 200}}}, true}, {"right", {}, true}}});
-    require(queue.try_pop()->split.sequence == 8 && queue.input_complete(),
+                 {{"left", {IcebergSplit{8, {"data.parquet", 100, 100, 200}}}, true}, {"right", {}, true}}});
+    require(std::get<IcebergSplit>(queue.try_pop()->split).sequence == 8 && queue.input_complete(),
             "Final split and empty second source must close input");
     queue.apply(initial);
     require(queue.input_complete() && !queue.try_pop(), "A stale update must not reopen a completed source");

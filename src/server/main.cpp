@@ -30,7 +30,6 @@ int main(int argc, char** argv)
         return 2;
     }
     duckdb_database database = nullptr;
-    duckdb_connection connection = nullptr;
     duckdb_config config = nullptr;
     int status = 1;
     try {
@@ -45,15 +44,13 @@ int main(int argc, char** argv)
             duckdb_set_config(config, "autoload_known_extensions", "false") != DuckDBSuccess ||
             (node && duckdb_set_config(config, "memory_limit", "256MiB") != DuckDBSuccess) ||
             duckdb_set_config(config, "threads", "1") != DuckDBSuccess ||
-            duckdb_open_ext(nullptr, &database, config, nullptr) != DuckDBSuccess ||
-            duckdb_connect(database, &connection) != DuckDBSuccess) {
+            duckdb_open_ext(nullptr, &database, config, nullptr) != DuckDBSuccess) {
             throw std::runtime_error("Could not start DuckDB");
         }
-        status = xduckdb::server::serve_local(connection, argv[2], argv[3], port, node ? &*node : nullptr);
+        status = xduckdb::server::serve_local(database, argv[2], argv[3], port, node ? &*node : nullptr);
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
     }
-    duckdb_disconnect(&connection);
     duckdb_close(&database);
     duckdb_destroy_config(&config);
     return status;
