@@ -110,11 +110,11 @@ def main():
         raise RuntimeError("Fixture has no Iceberg snapshot")
     snapshot_id = before[0][0]
     snapshot = f"{table} FOR VERSION AS OF {snapshot_id}"
-    files = []
+    s3_data_files = []
     if args.s3_prefix:
         _, rows = execute(java, f'SELECT file_path FROM {catalog_schema}."{table_name}$files" WHERE content = 0')
-        files = sorted(row[0] for row in rows)
-        if len(files) < 2 or any(not file.startswith(args.s3_prefix) for file in files):
+        s3_data_files = sorted(row[0] for row in rows)
+        if len(s3_data_files) < 2 or any(not file.startswith(args.s3_prefix) for file in s3_data_files):
             raise RuntimeError("Expected multiple Iceberg data files inside the fixture S3 prefix")
     cases = [
         ("projection", f"SELECT amount, id FROM {snapshot}", 1, 0),
@@ -317,8 +317,8 @@ def main():
             report["tls_checks"] = tls_checks
         if read_only:
             report["read_only_checks"] = read_only
-        if files:
-            report["s3_data_files"] = files
+        if s3_data_files:
+            report["s3_data_files"] = s3_data_files
         if deletion:
             report["position_delete"] = deletion
         if evolution:
