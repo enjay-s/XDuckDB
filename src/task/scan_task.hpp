@@ -38,7 +38,7 @@ public:
     void acknowledge(std::uint64_t token);
     void finish_results();
     void cancel();
-    bool has_buffer(std::uint32_t partition) const { return partition < results_.size(); }
+    bool has_buffer(std::uint32_t partition) const { return partition < results_.size() || partition < closed_tokens_.size(); }
     exchange::ReadResult results(std::uint32_t partition, std::uint64_t token, std::size_t max_bytes);
     void acknowledge(std::uint32_t partition, std::uint64_t token);
     void finish_results(std::uint32_t partition);
@@ -85,6 +85,7 @@ private:
     protocol::BigintScanPlan plan_;
     SplitQueue splits_;
     std::vector<std::unique_ptr<Output>> results_;
+    std::vector<std::uint64_t> closed_tokens_;
     std::string task_id_;
     FetchRemote fetch_;
     std::string s3_prefix_;

@@ -181,6 +181,13 @@ def check(port, file):
     require(fetch(port, "DELETE", RESULT[:-1])[0] == 204, "Output close failed")
     status = fetch(port, "GET", TASK + "/status")
     require(status[0] == 200 and json.loads(status[2])["state"] == "FINISHED", "Task did not finish")
+    code, terminal_headers, _ = fetch(port, "GET", RESULT + str(token))
+    require(code == 204 and terminal_headers["x-trino-buffer-complete"] == "true" and
+            terminal_headers["x-trino-page-end-sequence-id"] == str(token) and
+            terminal_headers["x-trino-task-instance-id"] == instance_id, "Closed output lost its final token")
+    code, stale_headers, _ = fetch(port, "GET", RESULT + "0")
+    require(code == 204 and stale_headers["x-trino-buffer-complete"] == "false" and
+            stale_headers["x-trino-page-end-sequence-id"] == "0", "Closed output changed stale token behavior")
     print("Loopback Task POST, replay, result GET, acknowledge, output close and typed rows: PASS")
 
 
@@ -245,6 +252,28 @@ def check_concurrent_tasks(executable, directory):
         require(json.loads(call("DELETE", slow)[2])["taskStatus"]["state"] == "CANCELED", "Slow Task did not cancel")
         status = json.loads(call("POST", fast, empty)[2])["taskStatus"]
         require(status["taskInstanceId"] == instance and status["state"] == "FINISHED", "Retry replaced terminal Task identity")
+
+        for index in range(144):
+            path = f"/v1/task/retired.0.{index}.0"
+            require(call("POST", path, empty)[0] == 200, "Recent terminal records blocked admission")
+            require(json.loads(call("DELETE", path)[2])["taskStatus"]["state"] == "CANCELED",
+                    "Fixture Task did not enter its terminal state")
+        code, terminal_headers, _ = call("GET", fast + "/results/0/0")
+        require(code == 204 and terminal_headers["x-trino-buffer-complete"] == "true" and
+                terminal_headers["x-trino-task-instance-id"] == str(instance),
+                "Terminal buffer compaction lost EOS or Task identity")
+        status = json.loads(call("POST", fast, empty)[2])["taskStatus"]
+        require(status["taskInstanceId"] == instance and status["state"] == "FINISHED",
+                "New admissions evicted a recent terminal Task")
+
+        waiting = copy.deepcopy(empty)
+        waiting["splitAssignments"][0]["noMoreSplits"] = False
+        for index in range(16):
+            require(call("POST", f"/v1/task/active.0.{index}.0", waiting)[0] == 200,
+                    "Terminal records displaced an active Task")
+        require(call("POST", "/v1/task/active.0.16.0", waiting)[0] == 503, "Active Task limit was bypassed")
+        require(call("DELETE", "/v1/task/active.0.0.0")[0] == 200, "Active Task could not cancel")
+        require(call("POST", "/v1/task/active.0.16.0", waiting)[0] == 200, "Cancel did not free an active slot")
 
 
 def check_partitioned_task(port, file):

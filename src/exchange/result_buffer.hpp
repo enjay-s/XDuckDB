@@ -24,6 +24,7 @@ public:
     void finish();
     void destroy();
     std::size_t buffered_bytes() const;
+    std::uint64_t first_token() const;
 
 private:
     void acknowledge_locked(std::uint64_t token);

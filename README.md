@@ -91,7 +91,7 @@ python3 deploy/java-reference/run_iceberg_benchmark.py \
 
 脚本生成四批 Parquet 并固定快照，交替执行两个拓扑的列比较过滤、全局 SUM、低基数和高基数分组 SUM。每组比较行集及真实 Task 落点，记录客户端耗时、Worker 进程 CPU、Exchange 字节和进程峰值 RSS。两套 Worker 使用相同 CPU 绑定，串行发起查询。结果对应共享本地文件、回环 HTTP 和预热后的样本，Java 堆与 DuckDB 内存预算分别为 1 GiB 和 256 MiB。Java 峰值 RSS 包含样本写入阶段。
 
-每个 Worker 的 Task 登记表限 128 项，终态保留五分钟。连续增加样本可能触发准入 503。脚本在查询失败时退出，并在 `cases.jsonl` 保留已经完成的用例，供区分短时性能与持续执行容量。
+脚本在查询失败时退出，并在 `cases.jsonl` 保留已经完成的用例，供区分短时性能与持续执行容量。
 
 ### 纯 Java 对照
 
@@ -157,7 +157,7 @@ Join 用例设置 `join_distribution_type=PARTITIONED`，要求三个 Stage、�
 
 可选的 `--varchar-column label` 验证 `SELECT label, id`。该路径接受直接 TableScan 的字符串输出并按字节预算切页，保留 NULL、空串和 UTF-8。单行超出输出页预算时 Task 失败。当前跨 Stage 交换、过滤、聚合和 Join 的类型边界仍为 BIGINT。
 
-每进程使用两个执行线程，每个 Task 独占一个 DuckDB 连接及 1 MiB 未确认输出页预算。HASH Task 将预算平分给已声明的输出分区，各分区独立读取、确认和关闭。当前最多准入 16 个活跃 Task，登记表上限为 128 条，过期终态在新任务准入时回收。任务和内存统计目前覆盖本地协议及交换验收所需字段。
+每进程使用两个执行线程，每个 Task 独占一个 DuckDB 连接及 1 MiB 未确认输出页预算。HASH Task 将预算平分给已声明的输出分区，各分区独立读取、确认和关闭。当前最多准入 16 个活跃 Task，每个新 Task 同时预留一个登记表位置，登记表总上限为 4096 条。Task 结束时释放 DuckDB 连接及执行缓冲，保留状态与各分区 token。过期五分钟的终态在新任务准入时回收。先到的结果请求最多预留 128 个尚未创建的 Task 实例。任务和内存统计目前覆盖本地协议及交换验收所需字段。
 
 ### 通过 REST Catalog 规划并读取 S3 Parquet
 

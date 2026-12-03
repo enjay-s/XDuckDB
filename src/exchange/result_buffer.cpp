@@ -93,4 +93,10 @@ std::size_t ResultBuffer::buffered_bytes() const
     return bytes_;
 }
 
+std::uint64_t ResultBuffer::first_token() const
+{
+    const std::lock_guard<std::mutex> lock(mutex_);
+    return first_token_;
+}
+
 }

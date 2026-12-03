@@ -30,7 +30,8 @@ using namespace duckdb_httplib_openssl;
 using task::ScanState;
 constexpr std::size_t result_limit = 1024 * 1024;
 constexpr std::size_t active_task_limit = 16;
-constexpr std::size_t retained_task_limit = 128;
+constexpr std::size_t retained_task_limit = 4096;
+constexpr std::size_t pending_task_limit = 128;
 using Clock = std::chrono::steady_clock;
 
 bool terminal(ScanState state)
@@ -511,6 +512,7 @@ int serve_local(duckdb_database database, std::string catalog_id,
                         ++it;
                     }
                 }
+                // 每次准入预留一份终态记录空间，活跃 Task 仍受独立上限约束。
                 if (active >= active_task_limit || tasks.size() >= retained_task_limit) {
                     response.status = 503;
                     return;
@@ -580,7 +582,7 @@ int serve_local(duckdb_database database, std::string catalog_id,
                 }
                 auto pending = pending_tasks.find(id);
                 if (pending == pending_tasks.end()) {
-                    if (pending_tasks.size() >= retained_task_limit) {
+                    if (pending_tasks.size() >= pending_task_limit) {
                         response.status = 503;
                         return;
                     }

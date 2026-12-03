@@ -87,6 +87,7 @@ ScanTask::ScanTask(_duckdb_connection* connection, std::string catalog_id, std::
         throw std::invalid_argument("RemoteSource requires a Trino node and task ID");
     }
     const auto partitions = plan_.buckets.empty() ? 1 : *std::max_element(plan_.buckets.begin(), plan_.buckets.end()) + 1;
+    closed_tokens_.reserve(partitions);
     for (std::uint32_t partition = 0; partition < partitions; ++partition) {
         results_.push_back(std::make_unique<Output>(buffer_bytes / partitions));
     }
@@ -140,7 +141,7 @@ void ScanTask::update(std::string_view request)
 
 void ScanTask::update_output(std::string_view request) const
 {
-    if (protocol::decode_output_buffers(request).count != results_.size()) {
+    if (protocol::decode_output_buffers(request).count != results_.size() + closed_tokens_.size()) {
         throw std::invalid_argument("Task output buffers do not match the fragment partitioning");
     }
 }
@@ -417,11 +418,21 @@ void ScanTask::finish_results()
 
 exchange::ReadResult ScanTask::results(std::uint32_t partition, std::uint64_t token, std::size_t max_bytes)
 {
+    if (!closed_tokens_.empty()) {
+        const auto first = closed_tokens_.at(partition);
+        // 终态仍沿用已销毁缓冲区的 token 和重复读取合同。
+        return token < first ? exchange::ReadResult{token, token, false, {}}
+                             : exchange::ReadResult{first, first, true, {}};
+    }
     return results_.at(partition)->buffer.read(token, max_bytes);
 }
 
 void ScanTask::acknowledge(std::uint32_t partition, std::uint64_t token)
 {
+    if (!closed_tokens_.empty()) {
+        closed_tokens_.at(partition);
+        return;
+    }
     results_.at(partition)->buffer.acknowledge(token);
 }
 
@@ -458,15 +469,15 @@ void ScanTask::release()
     std::unordered_set<std::optional<std::int64_t>>().swap(distinct_);
     decltype(groups_)().swap(groups_);
     splits_.cancel();
-    for (auto& output : results_) {
-        output->pending.clear();
-        output->buffer.destroy();
+    for (const auto& output : results_) {
+        closed_tokens_.push_back(output->buffer.first_token());
     }
+    results_.clear();
 }
 
 void ScanTask::cancel()
 {
-    if (state_ != ScanState::finished && state_ != ScanState::failed) {
+    if (state_ != ScanState::finished && state_ != ScanState::failed && state_ != ScanState::canceled) {
         release();
         state_ = ScanState::canceled;
     }
