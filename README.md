@@ -40,6 +40,20 @@ GitHub Actions 在同一次构建上运行组件测试、Java Page 字节对照�
 
 ## 原版 Trino 的 Iceberg 对照入口
 
+### 容器演示
+
+Linux x86-64 安装 Docker Compose v2 并初始化 DuckDB 子模块后，可从源码构建 Worker 镜像并验证两台 C++ Worker 的 S3 读取和 Direct Exchange。
+
+```sh
+git submodule update --init --recursive
+python3 deploy/native-iceberg/run_demo.py \
+  --output-dir test/localrun/native-iceberg-demo --build-jobs 2
+```
+
+脚本启动原版 Trino 484 Coordinator、两个 XDuckDB、SeaweedFS 4.25 和一个用于生成数据及对照 SQL 的独立 Java Trino。Worker 使用测试桶的只读凭据，Native Coordinator 使用 Trino 的只读访问控制。两个 SQL 入口只发布到回环地址，内部节点通信使用隔离容器网络内的 HTTP。实验网络使用 `172.29.84.0/24`，需要确保该网段可用。`result.json` 保存镜像身份、固定快照、源对象、三个 Stage 的 Task 地址、交换量和行集。脚本退出时回收本次 Compose 项目的容器和样本卷。
+
+### 本地进程对照
+
 本机完整对照使用 Java 25、公开的 [Trino 484 发行包](https://repo.maven.apache.org/maven2/io/trino/trino-server/484/trino-server-484.tar.gz) 和 [SQLite JDBC 3.51.1.0](https://repo.maven.apache.org/maven2/org/xerial/sqlite-jdbc/3.51.1.0/sqlite-jdbc-3.51.1.0.jar)。将 JDBC JAR 放入解压目录的 `plugin/iceberg/`，令 `JAVA_HOME` 指向 Java 25，然后运行。
 
 ```sh

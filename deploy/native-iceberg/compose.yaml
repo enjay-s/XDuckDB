@@ -1,0 +1,99 @@
+name: xduckdb-native-iceberg
+
+x-trino: &trino
+  image: trinodb/trino:484@sha256:0d22d9d4333a49dbb3194118d9a14e6726ed90f7eb76afdfe883df90a8b6ece1
+  environment:
+    XDUCKDB_TRINO_SHARED_SECRET: ${XDUCKDB_TRINO_SHARED_SECRET:?Set a fixture shared secret}
+    XDUCKDB_CATALOG_SECRET: ${XDUCKDB_FIXTURE_WRITE_SECRET:?Set a fixture catalog secret}
+
+x-native: &native
+  image: xduckdb:trino-484
+  platform: linux/amd64
+  pull_policy: never
+  build:
+    context: ../..
+    args:
+      BUILD_JOBS: ${BUILD_JOBS:-2}
+  environment: &native-env
+    XDUCKDB_TRINO_SHARED_SECRET: ${XDUCKDB_TRINO_SHARED_SECRET:?Set a fixture shared secret}
+    XDUCKDB_COORDINATOR_HOST: 172.29.84.10
+    XDUCKDB_EXCHANGE_PEERS: 172.29.84.11:8080,172.29.84.12:8080
+    XDUCKDB_S3_PREFIX: s3://xduckdb-tables/
+    XDUCKDB_S3_ENDPOINT: 172.29.84.13:8333
+    XDUCKDB_S3_USE_SSL: 'false'
+    AWS_ACCESS_KEY_ID: fixture-reader
+    AWS_SECRET_ACCESS_KEY: ${XDUCKDB_FIXTURE_READ_SECRET:?Set a fixture reader secret}
+    AWS_REGION: us-east-1
+  depends_on:
+    - coordinator
+  read_only: true
+  tmpfs:
+    - /tmp
+
+services:
+  storage:
+    image: chrislusf/seaweedfs:4.25@sha256:c42a5268ca13fcb65e0fae925886b107f4bf294d8db15e1be5509d55104eb509
+    command: ["mini", "-dir=/data", "-ip=172.29.84.13", "-tableBucket=xduckdb-tables", "-s3.config=/run/xduckdb/s3.json", "-admin.ui=false", "-webdav=false"]
+    volumes:
+      - ${XDUCKDB_FIXTURE_S3_CONFIG:?Set the fixture S3 config}:/run/xduckdb/s3.json:ro
+      - warehouse:/data
+    networks:
+      lake:
+        ipv4_address: 172.29.84.13
+
+  coordinator:
+    <<: *trino
+    depends_on:
+      - storage
+    volumes:
+      - ./config/native.properties:/etc/trino/config.properties:ro
+      - ./config/jvm.config:/etc/trino/jvm.config:ro
+      - ./config/iceberg.properties:/etc/trino/catalog/lake.properties:ro
+      - ./config/access-control.properties:/etc/trino/access-control.properties:ro
+    ports:
+      - "127.0.0.1:${XDUCKDB_NATIVE_PORT:-18080}:8080"
+    networks:
+      lake:
+        ipv4_address: 172.29.84.10
+
+  native-a:
+    <<: *native
+    command: ["8080", "lake:normal:default", "/var/lib/xduckdb", "8080", "native-a", "docker"]
+    environment:
+      <<: *native-env
+      XDUCKDB_WORKER_HOST: 172.29.84.11
+    networks:
+      lake:
+        ipv4_address: 172.29.84.11
+
+  native-b:
+    <<: *native
+    command: ["8080", "lake:normal:default", "/var/lib/xduckdb", "8080", "native-b", "docker"]
+    environment:
+      <<: *native-env
+      XDUCKDB_WORKER_HOST: 172.29.84.12
+    networks:
+      lake:
+        ipv4_address: 172.29.84.12
+
+  java-reference:
+    <<: *trino
+    depends_on:
+      - storage
+    volumes:
+      - ./config/java.properties:/etc/trino/config.properties:ro
+      - ./config/jvm.config:/etc/trino/jvm.config:ro
+      - ./config/iceberg.properties:/etc/trino/catalog/lake.properties:ro
+    ports:
+      - "127.0.0.1:${XDUCKDB_JAVA_PORT:-18081}:8080"
+    networks:
+      - lake
+
+networks:
+  lake:
+    ipam:
+      config:
+        - subnet: 172.29.84.0/24
+
+volumes:
+  warehouse:

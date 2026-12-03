@@ -1,0 +1,6 @@
+.git
+.github
+build
+test/localrun
+**/.git
+**/__pycache__
