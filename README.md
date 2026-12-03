@@ -77,6 +77,22 @@ bash deploy/java-reference/run_network_iceberg.sh \
 
 独立部署时同时设置 Worker 的 `XDUCKDB_TLS_CERTIFICATE`、`XDUCKDB_TLS_PRIVATE_KEY` 和 `XDUCKDB_TLS_CA`，三者分别指向服务证书、私钥和受信 CA 的 PEM 文件。Coordinator 启用 HTTPS 并配置 `internal-communication.https.required=true` 和显式 truststore。Worker 注册、Task 请求和 Direct Exchange 使用 HTTPS，证书 SAN 必须匹配实际 IPv4。内部授权继续使用 `X-Trino-Internal-Bearer`，证书用于验证服务端身份。三项变量均未提供时使用默认 HTTP。
 
+### 运行 Java 与 XDuckDB 性能对照
+
+Linux 上使用同一 Trino 发行包、SQLite JDBC 和 Worker 构建物。`--cpus` 顺序为 Coordinator、客户端、Worker A、Worker B，填写四个当前进程可用的逻辑 CPU。
+
+```sh
+python3 deploy/java-reference/run_iceberg_benchmark.py \
+  --trino-server /path/to/trino-server-484 \
+  --worker build/release/xduckdb-local-worker \
+  --output-dir test/localrun/iceberg-benchmark \
+  --cpus 20 21 22 23 --rows 1000000 --warmups 5 --samples 12
+```
+
+脚本生成四批 Parquet 并固定快照，交替执行两个拓扑的列比较过滤、全局 SUM、低基数和高基数分组 SUM。每组比较行集及真实 Task 落点，记录客户端耗时、Worker 进程 CPU、Exchange 字节和进程峰值 RSS。两套 Worker 使用相同 CPU 绑定，串行发起查询。结果对应共享本地文件、回环 HTTP 和预热后的样本，Java 堆与 DuckDB 内存预算分别为 1 GiB 和 256 MiB。Java 峰值 RSS 包含样本写入阶段。
+
+每个 Worker 的 Task 登记表限 128 项，终态保留五分钟。连续增加样本可能触发准入 503。脚本在查询失败时退出，并在 `cases.jsonl` 保留已经完成的用例，供区分短时性能与持续执行容量。
+
 ### 纯 Java 对照
 
 纯 Java REST/S3 基线可独立运行。
