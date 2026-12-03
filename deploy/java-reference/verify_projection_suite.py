@@ -14,7 +14,7 @@ import time
 from urllib.error import HTTPError
 
 from verify import execute, fetch
-from verify_native_scan import run_query, start_worker
+from verify_native_scan import run_expected_failure, run_query, start_worker
 
 
 def verify_tls_listener(endpoint, address, ca):
@@ -66,6 +66,8 @@ def main():
     parser.add_argument("--schema-evolution", action="store_true", help="修改专用样本表，验证改名、新增可空字段与时间旅行")
     parser.add_argument("--identity-partitions", action="store_true", help="在样本 schema 新建 identity 分区表并对账")
     parser.add_argument("--ascii-partition-paths", action="store_true", help="使用非空 ASCII 分区目录名，适配对象存储测试")
+    parser.add_argument("--verify-read-only", action="store_true", help="验证只读 Coordinator 拒绝写入和 DDL")
+    parser.add_argument("--s3-prefix", help="验证样本数据文件位于此 S3 前缀")
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
     if not re.fullmatch(r"[a-z][a-z0-9_]*(?:\.[a-z][a-z0-9_]*){2}", args.table):
@@ -108,6 +110,12 @@ def main():
         raise RuntimeError("Fixture has no Iceberg snapshot")
     snapshot_id = before[0][0]
     snapshot = f"{table} FOR VERSION AS OF {snapshot_id}"
+    files = []
+    if args.s3_prefix:
+        _, rows = execute(java, f'SELECT file_path FROM {catalog_schema}."{table_name}$files" WHERE content = 0')
+        files = sorted(row[0] for row in rows)
+        if len(files) < 2 or any(not file.startswith(args.s3_prefix) for file in files):
+            raise RuntimeError("Expected multiple Iceberg data files inside the fixture S3 prefix")
     cases = [
         ("projection", f"SELECT amount, id FROM {snapshot}", 1, 0),
         ("filter", f"SELECT amount, id FROM {snapshot} WHERE amount > id", 1, 0),
@@ -135,7 +143,14 @@ def main():
         announced_at = None
         while True:
             now = time.monotonic()
-            if set(fetch(native + "/v1/announce")) == uris:
+            if args.verify_read_only:
+                _, discovered = execute(native, "SELECT node_id FROM system.runtime.nodes WHERE NOT coordinator AND state = 'active'")
+                expected_nodes = set(nodes)
+                actual_nodes = {row[0] for row in discovered}
+            else:
+                actual_nodes = set(fetch(native + "/v1/announce"))
+                expected_nodes = uris
+            if actual_nodes == expected_nodes:
                 if announced_at is None:
                     announced_at = now
                 # Coordinator 的节点状态刷新间隔为 5 秒。
@@ -178,6 +193,15 @@ def main():
 
         with ThreadPoolExecutor(max_workers=2) as pool:
             results = list(pool.map(run, cases))
+        read_only = {}
+        if args.verify_read_only:
+            for name, sql in {
+                "insert": f"INSERT INTO {table} (id) VALUES (BIGINT '99')",
+                "delete": f"DELETE FROM {table} WHERE id = BIGINT '1'",
+                "alter": f"ALTER TABLE {table} ADD COLUMN denied BIGINT",
+                "create": f"CREATE TABLE {catalog_schema}.denied (id BIGINT)",
+            }.items():
+                read_only[name] = run_expected_failure(native, sql, "PERMISSION_DENIED")
         _, after = execute(java, snapshot_query)
         if after != before:
             raise RuntimeError("Iceberg snapshot changed during the differential run")
@@ -291,6 +315,10 @@ def main():
             report["network_namespaces"] = namespaces
         if tls_checks:
             report["tls_checks"] = tls_checks
+        if read_only:
+            report["read_only_checks"] = read_only
+        if files:
+            report["s3_data_files"] = files
         if deletion:
             report["position_delete"] = deletion
         if evolution:

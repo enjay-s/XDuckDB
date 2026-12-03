@@ -47,7 +47,7 @@ python3 deploy/java-reference/run_local_iceberg.py \
   --output-dir test/localrun/iceberg-demo
 ```
 
-脚本在尚未创建的输出目录内生成配置和 Iceberg 数据，启动两个回环 Coordinator、两个 Java Worker 和两个 Native Worker。它记录六类 SQL 的快照、行集、Task 和交换读写，并关闭本次启动的进程。输出中的 `native-differential.json` 可直接核对路由与结果，`identity.json` 绑定本次 Worker 和结果文件。
+脚本在尚未创建的输出目录内生成配置和 Iceberg 数据，启动两个回环 Coordinator、两个 Java Worker 和两个 Native Worker。它记录六类 SQL 的快照、行集、Task 和交换读写，并关闭本次启动的进程。Native Coordinator 启用 Trino 的 `read-only` 访问控制，脚本核对 INSERT、DELETE、ALTER TABLE 和 CREATE TABLE 返回 `PERMISSION_DENIED`，并检查快照未变化。输出中的 `native-differential.json` 记录路由与结果，`identity.json` 绑定本次 Worker 和结果文件。
 
 加上 `--position-delete` 会由 Java Worker 在脚本生成的样本表上删除 `id=4`，检查 Iceberg 保留原有数据行并增加一份 Parquet 位置删除文件，再对照旧快照、删除后投影、过滤及 SUM。Worker 按原始数据文件路径及文件内绝对行号应用删除，每个 split 最多接受 64 个删除文件、合计 262144 条删除记录。等值删除与 v3 deletion vector 仍会显式拒绝。
 
@@ -142,6 +142,20 @@ Join 用例设置 `join_distribution_type=PARTITIONED`，要求三个 Stage、�
 每进程使用两个执行线程，每个 Task 独占一个 DuckDB 连接及 1 MiB 未确认输出页预算。HASH Task 将预算平分给已声明的输出分区，各分区独立读取、确认和关闭。当前最多准入 16 个活跃 Task，登记表上限为 128 条，过期终态在新任务准入时回收。任务和内存统计目前覆盖本地协议及交换验收所需字段。
 
 ### 通过 REST Catalog 规划并读取 S3 Parquet
+
+用公开 [SeaweedFS 4.25](https://github.com/seaweedfs/seaweedfs/releases/tag/4.25) 的 `weed` 和匹配 DuckDB v2.0.0 的官方签名 `httpfs` 扩展，可以在同一套隔离网络中验证 REST Catalog、S3 数据读取及内部 HTTPS。
+
+```sh
+bash deploy/java-reference/run_network_iceberg.sh \
+  --trino-server /path/to/trino-server-484 \
+  --worker build/release/xduckdb-local-worker \
+  --seaweedfs /path/to/weed \
+  --httpfs /path/to/httpfs.duckdb_extension \
+  --output-dir test/localrun/iceberg-tls-s3 \
+  --tls --position-delete --schema-evolution --identity-partitions
+```
+
+脚本启动专用 SeaweedFS 并生成样本。Java 侧负责写入和变更快照，C++ Worker 使用限定在测试桶的 `Read` 和 `List` 凭据。Native Coordinator 启用 SQL 只读策略。内部注册和交换使用 HTTPS，测试 REST/S3 服务使用隔离网络内的 HTTP。报告核对源数据文件的 S3 前缀、真实 Task 的 HTTPS 路由和每条行集，记录 SeaweedFS 与 `httpfs` 的 SHA256。此模式无需 SQLite JDBC。
 
 Coordinator 使用 Iceberg REST Catalog 规划快照和 split，Worker 通过 DuckDB `httpfs` 读取 split 指定的对象。Coordinator 的 Catalog 设置 `iceberg.rest-catalog.vended-credentials-enabled=false`。SeaweedFS 4.25 自带 REST Catalog，使用 `iceberg.rest-catalog.security=SIGV4` 并预建 S3 Tables table bucket。原版 Trino 侧其余 Catalog 字段见 `deploy/java-reference/config/iceberg.properties`，按环境设置地址、仓库和身份。
 

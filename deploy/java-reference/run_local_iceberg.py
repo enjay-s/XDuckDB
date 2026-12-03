@@ -56,10 +56,13 @@ def make_tls_fixture(root, hosts):
     return ca
 
 
-def start_trino(stack, launcher, root, port, coordinator, discovery, catalog, env, host="127.0.0.1", tls=None):
+def start_trino(stack, launcher, root, port, coordinator, discovery, catalog, env, host="127.0.0.1", tls=None,
+                read_only=False):
     etc = root / "etc"
     (etc / "catalog").mkdir(parents=True)
     (etc / "catalog" / "lake.properties").write_text(catalog)
+    if read_only:
+        (etc / "access-control.properties").write_text("access-control.name=read-only\n")
     (etc / "node.properties").write_text(
         f"node.id={root.name}\nnode.environment={ENVIRONMENT}\nnode.data-dir={root / 'data'}\n"
         f"node.bind-ip={host}\nnode.internal-address={host}\n"
@@ -132,6 +135,64 @@ def initialize_catalog(path):
         """)
 
 
+def start_object_store(stack, root, weed, host, env, httpfs):
+    bucket = "xduckdb-tables"
+    region = "us-east-1"
+    writer, reader = ({"accessKey": f"xduckdb-{role}", "secretKey": secrets.token_urlsafe(32)}
+                      for role in ("writer", "reader"))
+    private = Path(stack.enter_context(TemporaryDirectory(prefix="s3-auth-", dir=root)))
+    config = private / "s3.json"
+    config.write_text(json.dumps({"identities": [
+        {"name": "writer", "credentials": [writer], "actions": ["Admin"]},
+        {"name": "reader", "credentials": [reader], "actions": [f"Read:{bucket}", f"List:{bucket}"]},
+    ]}))
+    ports = choose_ports([host] * 11)
+    master, master_grpc, volume, volume_grpc, filer, filer_grpc, s3, s3_grpc, iceberg, admin, admin_grpc = ports
+    data = root / "object-store"
+    data.mkdir()
+    log = stack.enter_context((root / "object-store.log").open("w"))
+    service = subprocess.Popen(
+        [str(weed), "mini", f"-dir={data}", f"-ip={host}", f"-ip.bind={host}",
+         f"-master.port={master}", f"-master.port.grpc={master_grpc}", f"-volume.port={volume}",
+         f"-volume.port.grpc={volume_grpc}", f"-filer.port={filer}", f"-filer.port.grpc={filer_grpc}",
+         f"-s3.port={s3}", f"-s3.port.grpc={s3_grpc}", f"-s3.port.iceberg={iceberg}",
+         f"-tableBucket={bucket}", f"-s3.config={config}", f"-admin.port={admin}", f"-admin.port.grpc={admin_grpc}",
+         "-admin.ui=false", "-webdav=false"],
+        stdout=log, stderr=subprocess.STDOUT,
+    )
+
+    def stop():
+        if service.poll() is None:
+            service.terminate()
+            try:
+                service.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                service.kill()
+                service.wait()
+
+    stack.callback(stop)
+    deadline = time.monotonic() + 30
+    while time.monotonic() < deadline and service.poll() is None:
+        if "Iceberg service is ready" in (root / "object-store.log").read_text():
+            break
+        time.sleep(0.2)
+    else:
+        raise RuntimeError("SeaweedFS REST Catalog did not start. See object-store.log")
+    for key in ("AWS_SESSION_TOKEN", "AWS_SECURITY_TOKEN"):
+        env.pop(key, None)
+    env.update(AWS_ACCESS_KEY_ID=reader["accessKey"], AWS_SECRET_ACCESS_KEY=reader["secretKey"],
+               AWS_REGION=region, XDUCKDB_HTTPFS_EXTENSION=str(httpfs),
+               XDUCKDB_S3_ENDPOINT=f"{host}:{s3}", XDUCKDB_S3_PREFIX=f"s3://{bucket}/", XDUCKDB_S3_USE_SSL="false",
+               XDUCKDB_CATALOG_ACCESS_KEY=writer["accessKey"], XDUCKDB_CATALOG_SECRET_KEY=writer["secretKey"])
+    return (
+        "connector.name=iceberg\niceberg.catalog.type=rest\niceberg.rest-catalog.security=SIGV4\n"
+        f"iceberg.rest-catalog.uri=http://{host}:{iceberg}\niceberg.rest-catalog.warehouse=s3://{bucket}/\n"
+        "iceberg.rest-catalog.vended-credentials-enabled=false\nfs.s3.enabled=true\n"
+        f"s3.endpoint=http://{host}:{s3}\ns3.region={region}\ns3.path-style-access=true\n"
+        "s3.aws-access-key=${ENV:XDUCKDB_CATALOG_ACCESS_KEY}\ns3.aws-secret-key=${ENV:XDUCKDB_CATALOG_SECRET_KEY}\n"
+    )
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--trino-server", type=Path, required=True, help="已解压的 trino-server-484")
@@ -144,6 +205,8 @@ def main():
                         help="Coordinator 监听地址及两个可达的 Worker IPv4 地址")
     parser.add_argument("--worker-netns-pids", nargs=2, type=int, metavar=("PID_A", "PID_B"))
     parser.add_argument("--tls", action="store_true", help="验证内部 HTTPS 与独立 IP SAN，需 --native-hosts")
+    parser.add_argument("--seaweedfs", type=Path, help="公开 SeaweedFS 4.25 weed 二进制，启用 REST/S3 样本")
+    parser.add_argument("--httpfs", type=Path, help="与 DuckDB v2.0.0 匹配的官方 httpfs 扩展")
     args = parser.parse_args()
     server = args.trino_server.resolve()
     worker = args.worker.resolve()
@@ -152,8 +215,14 @@ def main():
     plugin = server / "plugin" / "iceberg"
     if not os.access(launcher, os.X_OK) or not os.access(worker, os.X_OK):
         parser.error("需要可执行的 Trino launcher 与 XDuckDB Worker")
-    if not list(plugin.glob("*trino-iceberg-484.jar")) or not list(plugin.glob("*sqlite-jdbc-*.jar")):
-        parser.error("需要原版 484 Iceberg plugin，且其目录下需要公开 sqlite-jdbc JAR")
+    if not list(plugin.glob("*trino-iceberg-484.jar")):
+        parser.error("需要原版 484 Iceberg plugin")
+    if bool(args.seaweedfs) != bool(args.httpfs):
+        parser.error("REST/S3 样本需要同时指定 --seaweedfs 和 --httpfs")
+    if args.seaweedfs and (not os.access(args.seaweedfs, os.X_OK) or not args.httpfs.is_file()):
+        parser.error("需要可执行的 weed 和有效 httpfs 扩展")
+    if not args.seaweedfs and not list(plugin.glob("*sqlite-jdbc-*.jar")):
+        parser.error("本地 JDBC Catalog 需要在 Iceberg plugin 目录下放置公开 sqlite-jdbc JAR")
     if root.exists():
         parser.error("请选择尚未创建的输出目录")
     if args.worker_netns_pids and not args.native_hosts:
@@ -163,21 +232,26 @@ def main():
     root.mkdir(parents=True)
     warehouse = root / "warehouse"
     warehouse.mkdir()
-    initialize_catalog(root / "catalog.sqlite")
-    catalog = (
-        "connector.name=iceberg\niceberg.catalog.type=jdbc\niceberg.jdbc-catalog.catalog-name=fixture\n"
-        "iceberg.jdbc-catalog.driver-class=org.sqlite.JDBC\n"
-        f"iceberg.jdbc-catalog.connection-url=jdbc:sqlite:{root / 'catalog.sqlite'}\n"
-        "iceberg.jdbc-catalog.default-warehouse-dir=local:///lake\niceberg.jdbc-catalog.schema-version=V0\n"
-        f"fs.local.enabled=true\nlocal.location={warehouse}\n"
-    )
     env = dict(os.environ, XDUCKDB_TRINO_SHARED_SECRET=secrets.token_urlsafe(32))
+    for key in ("XDUCKDB_S3_PREFIX", "XDUCKDB_S3_ENDPOINT", "XDUCKDB_S3_USE_SSL", "XDUCKDB_HTTPFS_EXTENSION"):
+        env.pop(key, None)
     native_hosts = args.native_hosts or ["127.0.0.1"]
     java_port, worker_a_port, worker_b_port, native_port, *native_worker_ports = choose_ports(
         ["127.0.0.1"] * 3 + [native_hosts[0]] * len(native_hosts))
     java_discovery = f"discovery.uri=http://127.0.0.1:{java_port}\n"
     scripts = Path(__file__).resolve().parent
     with ExitStack() as stack:
+        if args.seaweedfs:
+            catalog = start_object_store(stack, root, args.seaweedfs.resolve(), native_hosts[0], env, args.httpfs.resolve())
+        else:
+            initialize_catalog(root / "catalog.sqlite")
+            catalog = (
+                "connector.name=iceberg\niceberg.catalog.type=jdbc\niceberg.jdbc-catalog.catalog-name=fixture\n"
+                "iceberg.jdbc-catalog.driver-class=org.sqlite.JDBC\n"
+                f"iceberg.jdbc-catalog.connection-url=jdbc:sqlite:{root / 'catalog.sqlite'}\n"
+                "iceberg.jdbc-catalog.default-warehouse-dir=local:///lake\niceberg.jdbc-catalog.schema-version=V0\n"
+                f"fs.local.enabled=true\nlocal.location={warehouse}\n"
+            )
         tls = None
         if args.tls:
             tls = Path(stack.enter_context(TemporaryDirectory(prefix="tls-", dir=root)))
@@ -189,7 +263,7 @@ def main():
         ]:
             start_trino(stack, launcher, root / name, port, coordinator, java_discovery, catalog, env)
         start_trino(stack, launcher, root / "native-coordinator", native_port, True, "discovery.type=ANNOUNCE\n",
-                    catalog, env, native_hosts[0], tls)
+                    catalog, env, native_hosts[0], tls, read_only=True)
         java = wait_for_coordinator(f"http://127.0.0.1:{java_port}", root / "java-coordinator")
         scheme = "https" if tls else "http"
         wait_for_coordinator(f"{scheme}://{native_hosts[0]}:{native_port}", root / "native-coordinator")
@@ -200,7 +274,10 @@ def main():
         suite = [sys.executable, str(scripts / "verify_projection_suite.py"),
                         "--worker", str(worker), "--warehouse", str(warehouse), "--coordinator-port", str(native_port),
                         "--environment", ENVIRONMENT, "--java-endpoint", java,
-                        "--table", table, "--varchar-column", "label", "--output", str(root / "native-differential.json")]
+                        "--table", table, "--varchar-column", "label", "--verify-read-only",
+                        "--output", str(root / "native-differential.json")]
+        if args.seaweedfs:
+            suite += ["--ascii-partition-paths", "--s3-prefix", env["XDUCKDB_S3_PREFIX"]]
         if args.position_delete:
             suite.append("--position-delete")
         if args.schema_evolution:
@@ -217,6 +294,9 @@ def main():
         subprocess.run(suite, env=env, check=True, timeout=360)
     identity = {"trino": "484", "worker_sha256": sha256(worker),
                 "files": {name: sha256(root / name) for name in ("java-fixture.json", "native-differential.json")}}
+    if args.seaweedfs:
+        identity["seaweedfs_sha256"] = sha256(args.seaweedfs)
+        identity["httpfs_sha256"] = sha256(args.httpfs)
     (root / "identity.json").write_text(json.dumps(identity, indent=2) + "\n")
 
 

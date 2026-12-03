@@ -17,7 +17,8 @@ from verify import execute, fetch
 def start_worker(stack, args, node_id, host="127.0.0.1", listen_port=0, peers="", netns_pid=None):
     env = dict(os.environ, XDUCKDB_WORKER_HOST=host, XDUCKDB_EXCHANGE_PEERS=peers)
     env["XDUCKDB_COORDINATOR_HOST"] = getattr(args, "coordinator_host", "127.0.0.1")
-    for key in ("XDUCKDB_TLS_CERTIFICATE", "XDUCKDB_TLS_PRIVATE_KEY", "XDUCKDB_TLS_CA"):
+    for key in ("XDUCKDB_TLS_CERTIFICATE", "XDUCKDB_TLS_PRIVATE_KEY", "XDUCKDB_TLS_CA",
+                "XDUCKDB_CATALOG_ACCESS_KEY", "XDUCKDB_CATALOG_SECRET_KEY"):
         env.pop(key, None)
     tls = getattr(args, "tls_fixture", None)
     if tls:
