@@ -35,18 +35,19 @@ def start_worker(stack, args, node_id, host="127.0.0.1", listen_port=0, peers=""
     )
 
     def stop():
-        worker.terminate()
-        try:
-            worker.wait(timeout=5)
-        except subprocess.TimeoutExpired:
-            worker.kill()
-            worker.wait()
+        if worker.poll() is None:
+            worker.terminate()
+            try:
+                worker.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                worker.kill()
+                worker.wait()
         worker.stdout.close()
 
     stack.callback(stop)
     if not select.select([worker.stdout], [], [], 10)[0]:
         raise TimeoutError(f"{node_id} did not bind")
-    return int(worker.stdout.readline())
+    return worker, int(worker.stdout.readline())
 
 
 def run_query(endpoint, sql, session=None):
@@ -110,7 +111,7 @@ def main():
     endpoint = f"http://127.0.0.1:{args.coordinator_port}"
     with ExitStack() as stack:
         ids = ["native-a", "native-b"]
-        ports = [start_worker(stack, args, node) for node in ids]
+        ports = [start_worker(stack, args, node)[1] for node in ids]
         denied = []
         for port in ports:
             try:

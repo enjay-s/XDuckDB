@@ -57,7 +57,7 @@ def make_tls_fixture(root, hosts):
 
 
 def start_trino(stack, launcher, root, port, coordinator, discovery, catalog, env, host="127.0.0.1", tls=None,
-                read_only=False):
+                read_only=False, worker_loss=False):
     etc = root / "etc"
     (etc / "catalog").mkdir(parents=True)
     (etc / "catalog" / "lake.properties").write_text(catalog)
@@ -81,7 +81,7 @@ def start_trino(stack, launcher, root, port, coordinator, discovery, catalog, en
         "exchange.compression-codec=NONE\nprotocol.spooling.enabled=false\n"
         "internal-communication.http2.enabled=false\n"
         "internal-communication.shared-secret=${ENV:XDUCKDB_TRINO_SHARED_SECRET}\n"
-        + discovery
+        + discovery + ("query.remote-task.max-error-duration=10s\n" if worker_loss else "")
     )
     command = [str(launcher), "--etc-dir", str(etc)]
     subprocess.run(command + ["start"], env=env, check=True)
@@ -205,6 +205,7 @@ def main():
                         help="Coordinator 监听地址及两个可达的 Worker IPv4 地址")
     parser.add_argument("--worker-netns-pids", nargs=2, type=int, metavar=("PID_A", "PID_B"))
     parser.add_argument("--tls", action="store_true", help="验证内部 HTTPS 与独立 IP SAN，需 --native-hosts")
+    parser.add_argument("--worker-loss", action="store_true", help="在隔离网络验证 Worker 掉线和重新注册")
     parser.add_argument("--seaweedfs", type=Path, help="公开 SeaweedFS 4.25 weed 二进制，启用 REST/S3 样本")
     parser.add_argument("--httpfs", type=Path, help="与 DuckDB v2.0.0 匹配的官方 httpfs 扩展")
     args = parser.parse_args()
@@ -229,6 +230,8 @@ def main():
         parser.error("Worker network namespaces require --native-hosts")
     if args.tls and not args.native_hosts:
         parser.error("TLS fixture requires --native-hosts")
+    if args.worker_loss and not args.worker_netns_pids:
+        parser.error("Worker loss fixture requires run_network_iceberg.sh")
     root.mkdir(parents=True)
     warehouse = root / "warehouse"
     warehouse.mkdir()
@@ -263,7 +266,7 @@ def main():
         ]:
             start_trino(stack, launcher, root / name, port, coordinator, java_discovery, catalog, env)
         start_trino(stack, launcher, root / "native-coordinator", native_port, True, "discovery.type=ANNOUNCE\n",
-                    catalog, env, native_hosts[0], tls, read_only=True)
+                    catalog, env, native_hosts[0], tls, read_only=True, worker_loss=args.worker_loss)
         java = wait_for_coordinator(f"http://127.0.0.1:{java_port}", root / "java-coordinator")
         scheme = "https" if tls else "http"
         wait_for_coordinator(f"{scheme}://{native_hosts[0]}:{native_port}", root / "native-coordinator")
@@ -291,6 +294,8 @@ def main():
             suite += ["--worker-netns-pids", *map(str, args.worker_netns_pids)]
         if tls:
             suite += ["--tls-fixture", str(tls)]
+        if args.worker_loss:
+            suite += ["--worker-loss-log", str(root / "native-coordinator/data/var/log/server.log")]
         subprocess.run(suite, env=env, check=True, timeout=360)
     identity = {"trino": "484", "worker_sha256": sha256(worker),
                 "files": {name: sha256(root / name) for name in ("java-fixture.json", "native-differential.json")}}

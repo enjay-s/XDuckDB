@@ -8,10 +8,12 @@ import json
 import os
 from pathlib import Path
 import re
+import signal
 import socket
 import ssl
 import time
 from urllib.error import HTTPError
+from urllib.parse import urlsplit
 
 from verify import execute, fetch
 from verify_native_scan import run_expected_failure, run_query, start_worker
@@ -48,6 +50,89 @@ def verify_tls_listener(endpoint, address, ca):
             "mismatched_ip_san": "rejected", "plaintext": "rejected"}
 
 
+def query_tasks(query):
+    return [task["taskStatus"] for stage in (query.get("stages") or {}).get("stages", [])
+            for task in stage["tasks"]]
+
+
+def wait_for_worker_nodes(endpoint, expected, timeout=50, settle=0):
+    deadline = time.monotonic() + timeout
+    stable_since = None
+    while time.monotonic() < deadline:
+        _, rows = execute(endpoint, "SELECT node_id FROM system.runtime.nodes WHERE NOT coordinator AND state = 'active'")
+        now = time.monotonic()
+        if {row[0] for row in rows} != expected:
+            stable_since = None
+        else:
+            if stable_since is None:
+                stable_since = now
+            if now - stable_since >= settle:
+                return
+        time.sleep(0.5)
+    raise TimeoutError(f"Active Worker membership did not settle on {sorted(expected)}")
+
+
+def fail_query_on_worker_loss(endpoint, worker, victim, survivor, join_sql, session, coordinator_log):
+    # 暂停本次 runner 启动的进程，使样本查询等到故障注入。
+    worker.send_signal(signal.SIGSTOP)
+    try:
+        page = fetch(endpoint + "/v1/statement", join_sql, session)
+        query_id = page["id"]
+        query_url = endpoint + "/v1/query/" + query_id
+        deadline = time.monotonic() + 8
+        while page.get("nextUri") and time.monotonic() < deadline:
+            try:
+                query = fetch(query_url)
+            except HTTPError as error:
+                # 排队请求尚未创建完整 QueryInfo，先继续 statement 轮询。
+                if error.code != 410:
+                    raise
+            else:
+                observed = [task for task in query_tasks(query) if task["nodeId"] in (victim, survivor)]
+                if query["state"] == "RUNNING" and {task["nodeId"] for task in observed} == {victim, survivor}:
+                    break
+            page = fetch(page["nextUri"])
+        else:
+            raise RuntimeError(f"{query_id}: query did not schedule tasks on both Workers before failure injection")
+        start = time.monotonic()
+        worker.kill()
+        if worker.wait(timeout=5) != -signal.SIGKILL:
+            raise RuntimeError(f"{victim} did not exit from fixture SIGKILL")
+    finally:
+        # 在注入前出错时解除暂停，交回 ExitStack 的标准清理。
+        if worker.poll() is None:
+            worker.send_signal(signal.SIGCONT)
+
+    deadline = start + 40
+    while page.get("nextUri") and "error" not in page and time.monotonic() < deadline:
+        page = fetch(page["nextUri"])
+    error = page.get("error", {}).get("errorName")
+    terminal = fetch(query_url)
+    failure = terminal.get("failureInfo") or {}
+    remote_host = failure.get("remoteHost")
+    victim_tasks = {task["self"] for task in observed if task["nodeId"] == victim}
+    victim_authorities = {urlsplit(uri).netloc for uri in victim_tasks}
+    # RequestErrorTracker 在 Coordinator 日志记录具体 Task URI，API 的包装错误可能省略远端地址。
+    refused_tasks = set()
+    with coordinator_log.open() as log:
+        for line in log:
+            if "io.trino.server.remotetask.RequestErrorTracker" in line and "Server refused connection" in line:
+                refused_tasks.update(uri for uri in victim_tasks if uri in line)
+    endpoint_matches = bool(refused_tasks) and (remote_host is None or remote_host in victim_authorities)
+    transport_errors = {"TOO_MANY_REQUESTS_FAILED", "REMOTE_TASK_ERROR", "REMOTE_HOST_GONE", "PAGE_TRANSPORT_TIMEOUT"}
+    if terminal["state"] != "FAILED" or error not in transport_errors or not endpoint_matches:
+        raise RuntimeError(f"{query_id}: expected Worker loss at {victim_authorities}, "
+                           f"got {terminal['state']} / {error} at {remote_host}, refused {sorted(refused_tasks)}")
+    return {
+        "query_id": query_id, "state": terminal["state"], "error": error, "removed_node": victim,
+        "failed_remote_host": remote_host or urlsplit(min(refused_tasks)).netloc,
+        "refused_task_uris": sorted(refused_tasks),
+        "failure_seconds": round(time.monotonic() - start, 3),
+        "scheduled_tasks": sorted([task["taskId"], task["nodeId"], task["state"]] for task in observed),
+        "final_tasks": sorted([task["taskId"], task["nodeId"], task["state"]] for task in query_tasks(terminal)),
+    }
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--worker", required=True)
@@ -67,6 +152,7 @@ def main():
     parser.add_argument("--identity-partitions", action="store_true", help="在样本 schema 新建 identity 分区表并对账")
     parser.add_argument("--ascii-partition-paths", action="store_true", help="使用非空 ASCII 分区目录名，适配对象存储测试")
     parser.add_argument("--verify-read-only", action="store_true", help="验证只读 Coordinator 拒绝写入和 DDL")
+    parser.add_argument("--worker-loss-log", type=Path, help="验证掉线时用于关联 Task URI 的本次 Coordinator 日志")
     parser.add_argument("--s3-prefix", help="验证样本数据文件位于此 S3 前缀")
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
@@ -92,6 +178,8 @@ def main():
         parser.error("A non-loopback Coordinator requires explicit Worker endpoints")
     if args.worker_netns_pids and (not args.native_endpoints or any(pid <= 1 for pid in args.worker_netns_pids)):
         parser.error("Worker network namespaces require valid process IDs and fixed Worker endpoints")
+    if args.worker_loss_log and (not args.worker_netns_pids or not args.verify_read_only or not args.worker_loss_log.is_file()):
+        parser.error("Worker loss testing requires the isolated read-only fixture and its Coordinator log")
     namespaces = {}
     if args.worker_netns_pids:
         namespaces = {node: os.readlink(f"/proc/{pid}/ns/net") for node, pid in zip(
@@ -132,35 +220,33 @@ def main():
     with ExitStack() as stack:
         peers = ",".join(f"{host}:{port}" for host, port in worker_addresses) if args.native_endpoints else ""
         endpoints = {}
+        processes = {}
         tls_checks = {}
         for node, (host, port), pid in zip(nodes, worker_addresses, args.worker_netns_pids or [None, None]):
-            bound_port = start_worker(stack, args, node, host, port, peers, pid)
+            process, bound_port = start_worker(stack, args, node, host, port, peers, pid)
+            processes[node] = process
             endpoints[node] = f"{scheme}://{host}:{bound_port}"
             if args.tls_fixture:
                 tls_checks[node] = verify_tls_listener(endpoints[node], (host, bound_port), args.tls_fixture / "ca.pem")
         uris = set(endpoints.values())
-        deadline = time.monotonic() + 45
-        announced_at = None
-        while True:
-            now = time.monotonic()
-            if args.verify_read_only:
-                _, discovered = execute(native, "SELECT node_id FROM system.runtime.nodes WHERE NOT coordinator AND state = 'active'")
-                expected_nodes = set(nodes)
-                actual_nodes = {row[0] for row in discovered}
+        if args.verify_read_only:
+            wait_for_worker_nodes(native, set(nodes), settle=6)
+        else:
+            deadline = time.monotonic() + 45
+            announced_at = None
+            while time.monotonic() < deadline:
+                now = time.monotonic()
+                if set(fetch(native + "/v1/announce")) == uris:
+                    if announced_at is None:
+                        announced_at = now
+                    # Coordinator 的节点状态刷新间隔为 5 秒。
+                    if now - announced_at >= 6:
+                        break
+                else:
+                    announced_at = None
+                time.sleep(1)
             else:
-                actual_nodes = set(fetch(native + "/v1/announce"))
-                expected_nodes = uris
-            if actual_nodes == expected_nodes:
-                if announced_at is None:
-                    announced_at = now
-                # Coordinator 的节点状态刷新间隔为 5 秒。
-                if now - announced_at >= 6:
-                    break
-            else:
-                announced_at = None
-            if now >= deadline:
                 raise TimeoutError("Native discovery did not settle on the two fixture processes")
-            time.sleep(1)
 
         def run(case, single_partition=False):
             name, sql, stages, consumers = case
@@ -193,6 +279,20 @@ def main():
 
         with ThreadPoolExecutor(max_workers=2) as pool:
             results = list(pool.map(run, cases))
+        worker_loss = None
+        if args.worker_loss_log:
+            join = next(case for case in cases if case[0] == "partitioned_join")
+            victim, survivor = nodes
+            worker_loss = fail_query_on_worker_loss(native, processes[victim], victim, survivor, join[1], sessions[join[0]],
+                                                     args.worker_loss_log)
+            wait_for_worker_nodes(native, {survivor})
+            worker_loss["active_nodes_before_restart"] = [survivor]
+            host, port = worker_addresses[0]
+            _, replacement_port = start_worker(stack, args, victim, host, port, peers, args.worker_netns_pids[0])
+            if replacement_port != port:
+                raise RuntimeError("Replacement Worker did not reuse the fixture endpoint")
+            wait_for_worker_nodes(native, set(nodes), settle=6)
+            worker_loss["recovered_query"] = run(join)
         read_only = {}
         if args.verify_read_only:
             for name, sql in {
@@ -317,6 +417,8 @@ def main():
             report["tls_checks"] = tls_checks
         if read_only:
             report["read_only_checks"] = read_only
+        if worker_loss:
+            report["worker_loss"] = worker_loss
         if s3_data_files:
             report["s3_data_files"] = s3_data_files
         if deletion:
@@ -329,6 +431,9 @@ def main():
         output.write("\n")
     for result in results:
         print(f"{result['name']}: {result['query_id']}, {len(result['rows'])} rows")
+    if worker_loss:
+        print(f"worker_loss: {worker_loss['query_id']} failed with {worker_loss['error']}, "
+              f"{worker_loss['recovered_query']['query_id']} recovered")
     if deletion:
         for result in deletion["queries"]:
             print(f"position_delete/{result['name']}: {result['query_id']}, {len(result['rows'])} rows")

@@ -157,6 +157,8 @@ bash deploy/java-reference/run_network_iceberg.sh \
 
 脚本启动专用 SeaweedFS 并生成样本。Java 侧负责写入和变更快照，C++ Worker 使用限定在测试桶的 `Read` 和 `List` 凭据。Native Coordinator 启用 SQL 只读策略。内部注册和交换使用 HTTPS，测试 REST/S3 服务使用隔离网络内的 HTTP。报告核对源数据文件的 S3 前缀、真实 Task 的 HTTPS 路由和每条行集，记录 SeaweedFS 与 `httpfs` 的 SHA256。此模式无需 SQLite JDBC。
 
+加上 `--worker-loss` 可在同一隔离拓扑验证失败和恢复。脚本暂停自己启动的一个 Worker，确认分区 Join 已经向两个节点分配 Task，再终止该进程。它核对查询失败、失败端点和节点摘除，然后在原地址启动替代进程，用同一个 Coordinator 和 Iceberg 快照发起新的 Join 并重新核对行集和 Exchange。故障用例把 Coordinator 远端 Task 通信超时设为 10 秒，执行模式为 `retry-policy=NONE`。
+
 Coordinator 使用 Iceberg REST Catalog 规划快照和 split，Worker 通过 DuckDB `httpfs` 读取 split 指定的对象。Coordinator 的 Catalog 设置 `iceberg.rest-catalog.vended-credentials-enabled=false`。SeaweedFS 4.25 自带 REST Catalog，使用 `iceberg.rest-catalog.security=SIGV4` 并预建 S3 Tables table bucket。原版 Trino 侧其余 Catalog 字段见 `deploy/java-reference/config/iceberg.properties`，按环境设置地址、仓库和身份。
 
 在启动 Worker 前注入 `AWS_ACCESS_KEY_ID`、`AWS_SECRET_ACCESS_KEY`、`AWS_REGION` 和可选的 `AWS_SESSION_TOKEN`。凭据应限定到只读仓库前缀。下载与构建平台和 `v2.0.0` 版本匹配的官方 `httpfs.duckdb_extension`，按以下方式配置。`XDUCKDB_S3_USE_SSL` 默认 `true`，本机明文测试服务可明确设为 `false`。
