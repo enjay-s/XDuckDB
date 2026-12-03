@@ -1,4 +1,4 @@
-name: 构建与 Iceberg split 验证
+name: 构建与 Trino 484 Iceberg 对照
 
 on:
   push:
@@ -10,17 +10,83 @@ permissions:
 jobs:
   test:
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
         with:
           submodules: recursive
+          persist-credentials: false
       - name: 配置
         run: cmake -S . -B build/release -G Ninja -DCMAKE_BUILD_TYPE=Release
       - name: 编译
         run: CMAKE_BUILD_PARALLEL_LEVEL=2 cmake --build build/release --parallel 2
       - name: 组件测试
         run: ctest --test-dir build/release --output-on-failure
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '25.0.2+10'
+      - name: 下载并校验公开测试依赖
+        shell: bash
+        run: |
+          mkdir -p test/localrun/ci-deps
+          cd test/localrun/ci-deps
+          download() {
+            curl --fail --silent --show-error --location --retry 3 --max-time 300 --output "$1" "$2"
+            printf '%s  %s\n' "$3" "$1" | sha256sum --check --strict
+          }
+          download trino.tar.gz \
+            https://github.com/trinodb/trino/releases/download/484/trino-server-484.tar.gz \
+            4b2d05f2e52fcc156b2f137cabc886353e5dde782d12bf71e290ffc13463b81a
+          tar -xzf trino.tar.gz
+          download trino-server-484/plugin/iceberg/sqlite-jdbc-3.51.1.0.jar \
+            https://github.com/xerial/sqlite-jdbc/releases/download/3.51.1.0/sqlite-jdbc-3.51.1.0.jar \
+            29eda0d1e5ab235b0f1baad05c531106c59c4a72c92a51a4b9c1a4e4c84abffe
+          download seaweedfs.tar.gz \
+            https://github.com/seaweedfs/seaweedfs/releases/download/4.25/linux_amd64.tar.gz \
+            13ddd150b496a4f73ad649e245b3f1f6e7fb4227c18d57f6a2d56ef83bb31d41
+          tar -xzf seaweedfs.tar.gz weed
+          download httpfs.duckdb_extension.gz \
+            https://extensions.duckdb.org/v2.0.0/linux_amd64/httpfs.duckdb_extension.gz \
+            ee6c7d7e60a5da1b6f6bf6156b4298b55ddce0496a5bfe628bd6ab6d47eb8e3e
+          gzip -dk httpfs.duckdb_extension.gz
+      - name: 原版 Java Page 字节对照
+        run: |
+          bash tests/page-oracle.sh test/localrun/ci-deps/trino-server-484/lib \
+            build/release/iceberg_split_test test/localrun/ci-page-oracle
+      - name: 只读 JDBC Iceberg 差分
+        run: |
+          python3 deploy/java-reference/run_local_iceberg.py \
+            --trino-server test/localrun/ci-deps/trino-server-484 \
+            --worker build/release/xduckdb-local-worker \
+            --output-dir test/localrun/ci-iceberg-jdbc \
+            --position-delete --schema-evolution --identity-partitions
+      - name: REST/S3、HTTPS 交换与 Worker 恢复
+        shell: bash
+        run: |
+          # GitHub 托管的一次性虚拟机需要允许测试用户建立网络命名空间。
+          if ! unshare --user --map-root-user --net true &&
+              [[ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]]; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          fi
+          bash deploy/java-reference/run_network_iceberg.sh \
+            --trino-server test/localrun/ci-deps/trino-server-484 \
+            --worker build/release/xduckdb-local-worker \
+            --seaweedfs test/localrun/ci-deps/weed \
+            --httpfs test/localrun/ci-deps/httpfs.duckdb_extension \
+            --output-dir test/localrun/ci-iceberg-s3 \
+            --tls --worker-loss --position-delete --schema-evolution --identity-partitions
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: trino-484-xduckdb-iceberg
+          path: |
+            test/localrun/ci-iceberg-jdbc/identity.json
+            test/localrun/ci-iceberg-jdbc/java-fixture.json
+            test/localrun/ci-iceberg-jdbc/native-differential.json
+            test/localrun/ci-iceberg-s3/identity.json
+            test/localrun/ci-iceberg-s3/java-fixture.json
+            test/localrun/ci-iceberg-s3/native-differential.json
 
   java-reference:
     runs-on: ubuntu-24.04

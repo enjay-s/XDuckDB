@@ -31,6 +31,8 @@ bash tests/page-oracle.sh /path/to/trino-server-484/lib \
   build/release/iceberg_split_test test/localrun/page-oracle
 ```
 
+GitHub Actions 在同一次构建上运行组件测试、Java Page 字节对照、JDBC Iceberg 差分和 REST/S3 联合差分。REST/S3 用例跨独立网络命名空间验证 HTTPS Exchange 和 Worker 掉线恢复。工作流固定公开测试依赖，并上传两套差分的快照、行集、Task 路由和版本校验和。[CI 工作流](.github/workflows/build.yml)
+
 ## 两个公开仓库
 
 - [XDuckDB](https://github.com/enjay-s/XDuckDB) 存放 Worker 实现、测试和构建入口。
