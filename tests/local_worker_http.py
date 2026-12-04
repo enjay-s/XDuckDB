@@ -5,6 +5,7 @@ import base64
 from contextlib import contextmanager
 import hmac
 import http.client
+from http.server import BaseHTTPRequestHandler, HTTPServer
 import json
 import os
 from pathlib import Path
@@ -13,6 +14,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 
 
@@ -206,6 +208,78 @@ def running_worker(executable, catalog, directory, extra=(), env=None):
                 worker.kill()
 
 
+def check_exchange_retry(call, document):
+    # 对同一个结果 token 注入暂时不可用，然后返回空输入的 EOS。
+    statuses = [408, 429, 502, 503, 504, 204]
+    requests = []
+    producer = "retry.1.0.0"
+    output = f"/v1/task/{producer}/results/0"
+
+    class Peer(BaseHTTPRequestHandler):
+        def do_GET(self):
+            index = len(requests)
+            requests.append(("GET", self.path))
+            status = statuses[index] if index < len(statuses) else 400
+            self.send_response(status)
+            if status == 204:
+                self.send_header("X-Trino-Task-Instance-Id", "17")
+                self.send_header("X-Trino-Page-Sequence-Id", "0")
+                self.send_header("X-Trino-Page-End-Sequence-Id", "0")
+                self.send_header("X-Trino-Buffer-Complete", "true")
+                self.send_header("X-Trino-Task-Failed", "false")
+            self.end_headers()
+
+        def do_DELETE(self):
+            requests.append(("DELETE", self.path))
+            self.send_response(204)
+            self.end_headers()
+
+        def log_message(self, *args):
+            pass
+
+    with HTTPServer(("127.0.0.1", 0), Peer) as peer:
+        thread = threading.Thread(target=peer.serve_forever)
+        thread.start()
+        try:
+            update = copy.deepcopy(document)
+            fragment = update["fragment"]
+            key = fragment["outputPartitioningScheme"]["outputLayout"][0]
+            fragment["partitionedSources"] = []
+            fragment["root"] = {
+                "@type": "aggregation", "step": "FINAL", "aggregations": {}, "preGroupedSymbols": [],
+                "groupingSets": {"groupingKeys": [key], "groupingSetCount": 1, "globalGroupingSets": []},
+                "source": {"@type": "remoteSource", "id": "17", "sourceFragmentIds": ["1"],
+                           "outputs": [key], "retryPolicy": "NONE", "exchangeType": "REPARTITION"},
+            }
+            split = update["splitAssignments"][0]["splits"][0]
+            split["split"] = {"catalogHandle": "$remote:normal:remote", "connectorSplit": {
+                "@type": "system:io.trino.split.RemoteSplit", "exchangeInput": {
+                    "@type": "direct", "taskId": producer, "location": f"http://127.0.0.1:{peer.server_port}{output}"}}}
+            for attempt, expected_failed in enumerate((False, True)):
+                if expected_failed:
+                    statuses[:] = [404]
+                    requests.clear()
+                task = f"/v1/task/retry.0.0.{attempt}"
+                require(call("POST", task, update)[0] == 200, "Remote Task was rejected")
+                for _ in range(50):
+                    code, headers, _ = call("GET", task + "/results/0/0")
+                    require(code == 204, "Empty input must produce an empty result")
+                    failed = headers["x-trino-task-failed"] == "true"
+                    if failed or headers["x-trino-buffer-complete"] == "true":
+                        break
+                else:
+                    raise RuntimeError("Remote Task did not finish the read")
+                require(failed == expected_failed, f"Unexpected Task failure={failed} after {requests}")
+                expected = [("GET", output + "/0")] * len(statuses)
+                if not expected_failed:
+                    expected.append(("DELETE", output))
+                require(requests == expected, f"Unexpected exchange requests: {requests}")
+                require(call("DELETE", task + "/results/0")[0] == 204, "Consumer cleanup failed")
+        finally:
+            peer.shutdown()
+            thread.join()
+
+
 def check_concurrent_tasks(executable, directory):
     # 用固定、仅供 fixture 使用的密钥，避免依赖正在运行的 Java 进程。
     secret = "xduckdb-test-fixture"
@@ -225,6 +299,8 @@ def check_concurrent_tasks(executable, directory):
 
         def call(method, path, body=None):
             return fetch(port, method, path, body, headers)
+
+        check_exchange_retry(call, document)
 
         require(call("POST", slow, document)[0] == 200, "Slow Task was rejected")
         for _ in range(100):
