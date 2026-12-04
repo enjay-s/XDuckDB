@@ -22,10 +22,6 @@ jobs:
         run: CMAKE_BUILD_PARALLEL_LEVEL=2 cmake --build build/release --parallel 2
       - name: 组件测试
         run: ctest --test-dir build/release --output-on-failure
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: '25.0.2+10'
       - name: 下载并校验公开测试依赖
         shell: bash
         run: |
@@ -35,6 +31,14 @@ jobs:
             curl --fail --silent --show-error --location --retry 3 --max-time 300 --output "$1" "$2"
             printf '%s  %s\n' "$3" "$1" | sha256sum --check --strict
           }
+          download temurin.tar.gz \
+            https://github.com/adoptium/temurin25-binaries/releases/download/jdk-25.0.2%2B10/OpenJDK25U-jdk_x64_linux_hotspot_25.0.2_10.tar.gz \
+            987387933b64b9833846dee373b640440d3e1fd48a04804ec01a6dbf718e8ab8
+          mkdir temurin
+          tar -xzf temurin.tar.gz -C temurin --strip-components=1
+          "$PWD/temurin/bin/java" -version
+          printf 'JAVA_HOME=%s\n' "$PWD/temurin" >> "$GITHUB_ENV"
+          printf '%s\n' "$PWD/temurin/bin" >> "$GITHUB_PATH"
           download trino.tar.gz \
             https://github.com/trinodb/trino/releases/download/484/trino-server-484.tar.gz \
             4b2d05f2e52fcc156b2f137cabc886353e5dde782d12bf71e290ffc13463b81a
