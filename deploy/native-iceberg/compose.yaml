@@ -7,9 +7,10 @@ x-trino: &trino
     XDUCKDB_CATALOG_SECRET: ${XDUCKDB_FIXTURE_WRITE_SECRET:?Set a fixture catalog secret}
 
 x-native: &native
-  image: xduckdb:trino-484
+  image: ${XDUCKDB_WORKER_IMAGE:-xduckdb:trino-484}
   platform: linux/amd64
   pull_policy: never
+  stop_grace_period: ${XDUCKDB_STOP_GRACE_PERIOD:-60s}
   build:
     context: ../..
     args:
@@ -21,6 +22,17 @@ x-native: &native
     XDUCKDB_S3_PREFIX: s3://xduckdb-tables/
     XDUCKDB_S3_ENDPOINT: 172.29.84.13:8333
     XDUCKDB_S3_USE_SSL: 'false'
+    XDUCKDB_DUCKDB_MEMORY_BYTES: ${XDUCKDB_DUCKDB_MEMORY_BYTES:-268435456}
+    XDUCKDB_MAX_ACTIVE_TASKS: ${XDUCKDB_MAX_ACTIVE_TASKS:-16}
+    XDUCKDB_EXCHANGE_REQUEST_BYTES: ${XDUCKDB_EXCHANGE_REQUEST_BYTES:-65536}
+    XDUCKDB_SCAN_AGGREGATION: ${XDUCKDB_SCAN_AGGREGATION:-false}
+    XDUCKDB_FINAL_AGGREGATION: ${XDUCKDB_FINAL_AGGREGATION:-false}
+    XDUCKDB_JOIN_PIPELINE: ${XDUCKDB_JOIN_PIPELINE:-false}
+    XDUCKDB_DUCKDB_ASYNC_THREADS: ${XDUCKDB_DUCKDB_ASYNC_THREADS:-4}
+    XDUCKDB_DUCKDB_SPILL_DIRECTORY: /var/lib/xduckdb/spill
+    XDUCKDB_DUCKDB_SPILL_BYTES: ${XDUCKDB_DUCKDB_SPILL_BYTES:-2147483648}
+    XDUCKDB_SHUTDOWN_GRACE_SECONDS: ${XDUCKDB_SHUTDOWN_GRACE_SECONDS:-12}
+    XDUCKDB_SHUTDOWN_TIMEOUT_SECONDS: ${XDUCKDB_SHUTDOWN_TIMEOUT_SECONDS:-30}
     AWS_ACCESS_KEY_ID: fixture-reader
     AWS_SECRET_ACCESS_KEY: ${XDUCKDB_FIXTURE_READ_SECRET:?Set a fixture reader secret}
     AWS_REGION: us-east-1
@@ -59,6 +71,8 @@ services:
   native-a:
     <<: *native
     command: ["8080", "lake:normal:default", "/var/lib/xduckdb", "8080", "native-a", "docker"]
+    volumes:
+      - native-a-spill:/var/lib/xduckdb/spill
     environment:
       <<: *native-env
       XDUCKDB_WORKER_HOST: 172.29.84.11
@@ -69,6 +83,8 @@ services:
   native-b:
     <<: *native
     command: ["8080", "lake:normal:default", "/var/lib/xduckdb", "8080", "native-b", "docker"]
+    volumes:
+      - native-b-spill:/var/lib/xduckdb/spill
     environment:
       <<: *native-env
       XDUCKDB_WORKER_HOST: 172.29.84.12
@@ -84,6 +100,7 @@ services:
       - ./config/java.properties:/etc/trino/config.properties:ro
       - ./config/jvm.config:/etc/trino/jvm.config:ro
       - ./config/iceberg.properties:/etc/trino/catalog/lake.properties:ro
+      - ./config/tpch.properties:/etc/trino/catalog/tpch.properties:ro
     ports:
       - "127.0.0.1:${XDUCKDB_JAVA_PORT:-18081}:8080"
     networks:
@@ -97,3 +114,5 @@ networks:
 
 volumes:
   warehouse:
+  native-a-spill:
+  native-b-spill:

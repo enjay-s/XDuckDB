@@ -28,7 +28,9 @@ void Executor::stop()
     }
     ready_.notify_all();
     for (auto& thread : threads_) {
-        thread.join();
+        if (thread.joinable()) {
+            thread.join();
+        }
     }
 }
 

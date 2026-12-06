@@ -21,7 +21,7 @@ public:
 
     bool announce(int worker_port) const;
     bool authenticate(std::string_view token) const;
-    std::string info() const;
+    std::string info(bool shutting_down) const;
     const std::string& id() const { return node_id_; }
     std::string token() const;
     const std::string& host() const { return worker_host_; }

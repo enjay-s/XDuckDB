@@ -13,7 +13,7 @@ def replay(executable, warehouse, requests):
     scan = root["source"] if root["@type"] == "output" else root
     catalog = scan["table"]["catalogHandle"]
     rows = []
-    with running_worker(executable, catalog, warehouse) as port:
+    with running_worker(executable, catalog, warehouse) as (port, _):
         for document in requests:
             code, _, response = fetch(port, "POST", TASK, document)
             require(code == 200, f"Native TaskUpdate returned {code}: {response.decode('utf-8', 'replace')}")

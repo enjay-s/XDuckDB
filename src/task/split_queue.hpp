@@ -21,6 +21,7 @@ public:
     void apply(const protocol::TaskUpdate& update);
     std::optional<WorkItem> try_pop();
     bool input_complete() const;
+    bool source_sealed(const std::string& node) const;
     void cancel();
 
 private:

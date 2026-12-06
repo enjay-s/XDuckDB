@@ -120,6 +120,12 @@ bool SplitQueue::input_complete() const
     return true;
 }
 
+bool SplitQueue::source_sealed(const std::string& node) const
+{
+    const std::lock_guard<std::mutex> lock(mutex_);
+    return sources_.at(node).no_more_splits;
+}
+
 void SplitQueue::cancel()
 {
     const std::lock_guard<std::mutex> lock(mutex_);

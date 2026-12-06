@@ -1,11 +1,17 @@
 #include "exchange/bigint_partition.hpp"
 #include "exchange/result_buffer.hpp"
 #include "iceberg/parquet_scan.hpp"
+#include "plan/fragment.hpp"
 #include "protocol/bigint_page.hpp"
 #include "protocol/task_update.hpp"
 #include "task/bigint_join.hpp"
+#include "task/decimal_sum.hpp"
+#include "task/grouped_aggregation.hpp"
+#include "task/ordered_projection.hpp"
+#include "task/resource_limit.hpp"
 #include "task/split_queue.hpp"
 #include "task/scan_task.hpp"
+#include "engine/expression_evaluator.hpp"
 
 #include "duckdb.h"
 
@@ -168,7 +174,7 @@ void result_buffer()
 void identity_partitions()
 {
     using xduckdb::iceberg::ColumnType;
-    using xduckdb::protocol::BigintScanPlan;
+    using xduckdb::plan::BigintScanPlan;
     using xduckdb::protocol::Scalar;
     using xduckdb::protocol::decode_scalar_block;
     const std::string text = "DgAAAFZBUklBQkxFX1dJRFRIAQAAAAABAAAABgAAAOS4iua1tw==";
@@ -183,18 +189,18 @@ void identity_partitions()
         {2, ColumnType::varchar}, {3, ColumnType::bigint}});
     plan.partition_constraints.emplace(2, std::string("上海"));
     xduckdb::iceberg::Split split{"part.parquet", 0, 1, 1, {}, 0, {}, 0, {text, number}};
-    const auto values = xduckdb::protocol::bind_partition_values(plan, split);
+    const auto values = xduckdb::plan::bind_partition_values(plan, split);
     require(values.at(2) == Scalar{std::string("上海")} && values.at(3) == Scalar{std::int64_t{10}},
             "Partition values did not bind in the spec's field order");
     plan.partition_constraints.at(2) = std::string("");
     try {
-        xduckdb::protocol::bind_partition_values(plan, split);
+        xduckdb::plan::bind_partition_values(plan, split);
         throw std::runtime_error("A split violating its enforced partition predicate was accepted");
     } catch (const std::invalid_argument&) {
     }
     split.spec_id = 1;
     try {
-        xduckdb::protocol::bind_partition_values(plan, split);
+        xduckdb::plan::bind_partition_values(plan, split);
         throw std::runtime_error("An unknown partition spec was accepted");
     } catch (const std::invalid_argument&) {
     }
@@ -222,10 +228,12 @@ void task_splits()
         throw std::runtime_error("Unknown source was accepted");
     } catch (const std::invalid_argument&) {
     }
-    require(!queue.try_pop() && !queue.input_complete(), "Failed updates must not publish splits");
+    require(!queue.try_pop() && !queue.input_complete() && !queue.source_sealed("left"),
+            "Failed updates must not publish splits or seal a source");
     queue.apply({std::nullopt,
                  {{"left", {IcebergSplit{8, {"data.parquet", 100, 100, 200}}}, true}, {"right", {}, true}}});
-    require(std::get<IcebergSplit>(queue.try_pop()->split).sequence == 8 && queue.input_complete(),
+    require(queue.source_sealed("left") && queue.source_sealed("right") &&
+            std::get<IcebergSplit>(queue.try_pop()->split).sequence == 8 && queue.input_complete(),
             "Final split and empty second source must close input");
     queue.apply(initial);
     require(queue.input_complete() && !queue.try_pop(), "A stale update must not reopen a completed source");
@@ -237,15 +245,19 @@ void task_splits()
 void partitioned_join(duckdb_database database)
 {
     using xduckdb::protocol::BigintColumn;
-    using xduckdb::protocol::BigintJoinPlan;
+    using xduckdb::plan::BigintJoinPlan;
+    using xduckdb::protocol::BlockType;
+    using xduckdb::plan::ScalarExpression;
+    using xduckdb::protocol::VarcharColumn;
     using xduckdb::task::BigintJoin;
     struct Connection {
         duckdb_connection handle = nullptr;
         ~Connection() { duckdb_disconnect(&handle); }
-    } matching, empty;
+    } matching, empty, filtered, anti_empty, anti_values, anti_null, right_outer;
     require(duckdb_connect(database, &matching.handle) == DuckDBSuccess &&
-            duckdb_connect(database, &empty.handle) == DuckDBSuccess, "Could not open join connections");
-    const BigintJoinPlan plan{{"left", "1", 2, 1}, {"right", "2", 2, 0}, {3, 0}};
+            duckdb_connect(database, &empty.handle) == DuckDBSuccess &&
+            duckdb_connect(database, &filtered.handle) == DuckDBSuccess, "Could not open join connections");
+    const BigintJoinPlan plan{{"left", "1", 2, {1}}, {"right", "2", 2, {0}}, {3, 0}};
     BigintJoin first(matching.handle, plan);
     BigintJoin second(empty.handle, plan);
     const auto capacity = duckdb_vector_size();
@@ -254,22 +266,461 @@ void partitioned_join(duckdb_database database)
     keys[0] = std::nullopt;
     keys[capacity] = -7;
     first.append(true, {payload, keys});
-    first.append(true, {{std::nullopt, 42}, {-7, std::nullopt}});
-    first.append(false, {{-7, std::nullopt}, {11, 12}});
-    first.append(false, {{-7}, {std::nullopt}});
-    second.append(true, {{1}, {-7}});
+    first.append(true, {BigintColumn{std::nullopt, 42}, BigintColumn{-7, std::nullopt}});
+    first.append(false, {BigintColumn{-7, std::nullopt}, BigintColumn{11, 12}});
+    first.append(false, {BigintColumn{-7}, BigintColumn{std::nullopt}});
+    second.append(true, {BigintColumn{1}, BigintColumn{-7}});
     require(!second.next(), "An empty join input must produce zero rows");
 
     using Row = std::array<std::optional<std::int64_t>, 2>;
     std::vector<Row> actual;
     while (const auto page = first.next()) {
-        for (std::size_t row = 0; row < page->front().size(); ++row) {
-            actual.push_back({(*page)[0][row], (*page)[1][row]});
+        const auto& right = std::get<BigintColumn>(page->columns[0]);
+        const auto& left = std::get<BigintColumn>(page->columns[1]);
+        for (std::size_t row = 0; row < page->count; ++row) {
+            actual.push_back({right[row], left[row]});
         }
     }
     std::sort(actual.begin(), actual.end());
     const std::vector<Row> expected{{std::nullopt, std::nullopt}, {std::nullopt, 99}, {11, std::nullopt}, {11, 99}};
     require(actual == expected, "Join lost duplicate matches or changed NULL key and payload semantics");
+
+    using Op = ScalarExpression::Op;
+    const BigintJoinPlan residual{
+        {"left", "1", 2, {0}, {BlockType::long_array, BlockType::long_array}},
+        {"right", "2", 2, {0}, {BlockType::long_array, BlockType::variable_width}},
+        {1}, false, ScalarExpression{Op::equal, 0, {}, 0,
+            {{Op::input, 3}, {Op::constant, 0, std::string("match")}}}};
+    BigintJoin filtered_join(filtered.handle, residual);
+    filtered_join.append(true, {BigintColumn{1, 1, 2}, BigintColumn{12, 13, 99}});
+    filtered_join.append(false, {BigintColumn{1, 1, 2}, VarcharColumn{"match", std::nullopt, "other"}});
+    std::vector<std::int64_t> kept;
+    while (const auto rows = filtered_join.next()) {
+        require(rows->columns.size() == 1, "Join exposed a column used only by the residual predicate");
+        for (const auto value : std::get<BigintColumn>(rows->columns[0])) {
+            kept.push_back(value.value());
+        }
+    }
+    std::sort(kept.begin(), kept.end());
+    require(kept == std::vector<std::int64_t>{12, 13}, "Join residual changed duplicate or NULL semantics");
+
+    BigintJoinPlan anti{{"left", "1", 1, {0}}, {"right", "2", 1, {0}}, {0}};
+    anti.null_aware_anti = true;
+    for (const auto [connection, build, expected] : {
+            std::tuple<Connection*, BigintColumn, BigintColumn>{&anti_empty, {}, {1, 2, 2, std::nullopt}},
+            {&anti_values, {1, 1}, {2, 2}}, {&anti_null, {1, std::nullopt}, {}}}) {
+        require(duckdb_connect(database, &connection->handle) == DuckDBSuccess, "Could not open anti join connection");
+        BigintJoin join(connection->handle, anti);
+        join.append(true, {BigintColumn{1, 2, 2, std::nullopt}});
+        join.append(false, {build});
+        BigintColumn result;
+        while (const auto page = join.next()) {
+            const auto& values = std::get<BigintColumn>(page->columns[0]);
+            result.insert(result.end(), values.begin(), values.end());
+        }
+        auto sorted = expected;
+        std::sort(result.begin(), result.end());
+        std::sort(sorted.begin(), sorted.end());
+        require(result == sorted, "NOT IN changed duplicate, NULL or empty-input semantics");
+    }
+
+    require(duckdb_connect(database, &right_outer.handle) == DuckDBSuccess, "Could not open RIGHT JOIN connection");
+    BigintJoinPlan outer{{"left", "1", 2, {0}}, {"right", "2", 2, {0}}, {1, 2}};
+    outer.right_outer = true;
+    outer.match_filter = ScalarExpression{Op::negate, 0, {}, 0,
+        {{Op::equal, 0, {}, 0, {{Op::input, 1}, {Op::input, 3}}}}};
+    BigintJoin join(right_outer.handle, outer);
+    join.append(true, {BigintColumn{1, 2, 2, 3}, BigintColumn{7, 7, 8, std::nullopt}});
+    join.append(false, {BigintColumn{1, 2, 3, 4}, BigintColumn{7, 7, 7, 7}});
+    std::vector<Row> outer_rows;
+    while (const auto page = join.next()) {
+        for (std::size_t row = 0; row < page->count; ++row) {
+            outer_rows.push_back({std::get<BigintColumn>(page->columns[1])[row],
+                                  std::get<BigintColumn>(page->columns[0])[row]});
+        }
+    }
+    std::sort(outer_rows.begin(), outer_rows.end());
+    const std::vector<Row> expected_outer{{1, std::nullopt}, {2, 8}, {3, std::nullopt}, {4, std::nullopt}};
+    require(outer_rows == expected_outer, "RIGHT JOIN must preserve rows with no TRUE match");
+}
+
+void streaming_join(duckdb_connection connection)
+{
+    using namespace xduckdb::protocol;
+    using namespace xduckdb::plan;
+    using namespace xduckdb::task;
+    using xduckdb::engine::QueryPipeline;
+    using Status = QueryPipeline::Status;
+    const auto bigint = BlockType::long_array;
+    const auto text = BlockType::variable_width;
+    BigintScanPlan fragment;
+    const BigintJoinPlan first{{"left", "", 2, {0}, {bigint, text}},
+                              {"right", "1", 1, {0}, {bigint}}, {0, 1, 2}, true};
+    BigintJoinPlan second{{"third", "2", 1, {0}, {bigint}},
+                          {"first", "", 3, {0}, {bigint, text, bigint}}, {0, 2, 3}};
+    second.previous_output_on_right = true;
+    fragment.joins = {first, second};
+    const auto plan = JoinPipelinePlan::bind(fragment);
+    require(plan && plan->sources.size() == 3, "Two joins must bind their three independent sources");
+    const auto advance = [](JoinPipeline& pipeline) {
+        for (int step = 0; step < 1000; ++step) {
+            const auto status = pipeline.step();
+            if (pipeline.waiting() || status == Status::finished || status == Status::output) return status;
+        }
+        throw std::runtime_error("Join pipeline did not advance");
+    };
+    {
+        JoinPipeline aborted(connection, *plan);
+        advance(aborted);
+        require(aborted.waiting(), "Remote Join did not give up its compute slot while waiting");
+    }
+    JoinPipeline pipeline(connection, *plan);
+    const std::string payload = "left-payload";
+    const auto right = frame_serialized_pages({encode_projection({BigintColumn{1, 1, std::nullopt}}, 3)});
+    const auto third = frame_serialized_pages({encode_projection({BigintColumn{1, 2, std::nullopt}}, 3)});
+    const std::array<std::string, 3> frames{"", right, third};
+    std::array<bool, 3> sent{};
+    bool finished = false;
+    std::vector<std::pair<std::int64_t, std::optional<std::int64_t>>> actual;
+    for (int step = 0; step < 1000 && !finished; ++step) {
+        const auto status = advance(pipeline);
+        if (status == Status::finished) finished = true;
+        if (status == Status::output) {
+            const auto output = pipeline.output();
+            const auto& key = std::get<BigintColumn>(output.columns[0]);
+            const auto& values = std::get<VarcharColumn>(output.columns[1]);
+            const auto& match_key = std::get<BigintColumn>(output.columns[2]);
+            for (std::size_t row = 0; row < output.count; ++row) {
+                require(values[row] == std::string_view(payload), "Join failed to copy the borrowed VARCHAR payload");
+                actual.emplace_back(key[row].value(), match_key[row]);
+            }
+        }
+        for (std::size_t i = 0; i < sent.size(); ++i) {
+            auto& source = pipeline.source(i);
+            if (!source.waiting()) continue;
+            if (sent[i]) {
+                source.finish();
+            } else if (i == 0) {
+                source.push({{BigintColumn{1, 2, std::nullopt}, VarcharColumn{payload, payload, std::nullopt}}, 3});
+            } else {
+                source.push(frames[i], 1);
+            }
+            sent[i] = true;
+        }
+    }
+    std::sort(actual.begin(), actual.end());
+    require(finished && actual == decltype(actual){{1, 1}, {1, 1}, {2, std::nullopt}},
+            "Join chain lost duplicates, NULL keys or outer rows");
+}
+
+void join_planning_settings(duckdb_connection connection)
+{
+    using xduckdb::engine::QueryPipeline;
+    using QueryPlan = QueryPipeline::Planning;
+    query(connection, "SET GLOBAL enable_optimizer=true");
+    {
+        QueryPipeline pipeline(connection, "SELECT 1", QueryPlan::preserve_join_order);
+        while (pipeline.step() != QueryPipeline::Status::finished) {}
+    }
+    // 继承的设置在编译后仍应跟随数据库全局值变化。
+    query(connection, "SET GLOBAL enable_optimizer=false");
+    query(connection, "SELECT CASE WHEN current_setting('enable_optimizer') THEN error('Session override leaked') END");
+    query(connection, "SET SESSION enable_optimizer=true");
+    bool rejected = false;
+    try {
+        QueryPipeline invalid(connection, "SELECT * FROM missing_join_source", QueryPlan::preserve_join_order);
+    } catch (const std::runtime_error&) {
+        rejected = true;
+    }
+    require(rejected, "Invalid Join input must fail at preparation");
+    query(connection, "SELECT CASE WHEN NOT current_setting('enable_optimizer') THEN error('Session setting lost') END");
+    query(connection, "RESET SESSION enable_optimizer");
+    query(connection, "RESET GLOBAL enable_optimizer");
+}
+
+void streaming_join_aggregation(duckdb_connection connection)
+{
+    using namespace xduckdb::protocol;
+    using namespace xduckdb::plan;
+    using namespace xduckdb::task;
+    using Op = ScalarExpression::Op;
+    using Status = xduckdb::engine::QueryPipeline::Status;
+    const auto bigint = BlockType::long_array;
+    const auto text = BlockType::variable_width;
+    BigintScanPlan fragment;
+    BigintJoinPlan join{{"probe", "1", 2, {0}, {bigint, bigint}},
+                       {"build", "2", 2, {0}, {bigint, text}}, {1}};
+    const std::string accepted{"a\0'b", 4};
+    join.filter = ScalarExpression{Op::in, 0, {}, 0, {
+        {Op::input, 3}, {Op::constant, 0, accepted}, {Op::constant}}};
+    fragment.joins.push_back(std::move(join));
+    GroupedAggregationPlan aggregate{};
+    aggregate.partial = true;
+    aggregate.input_layout = {bigint};
+    aggregate.aggregates = {{GroupedAggregationPlan::Aggregate::Kind::sum_decimal,
+        ScalarExpression{Op::input, 0, {}, 12}, 38, BlockType::int128_array}};
+    aggregate.outputs = {{text, 0, {}}};
+    fragment.grouped_aggregation = aggregate;
+    const auto plan = JoinPipelinePlan::bind(fragment, true);
+    require(plan && plan->partial_aggregation && plan->output == std::vector<BlockType>{text},
+            "Join and PARTIAL SUM must bind a single DuckDB pipeline with a Trino state result");
+    require(!JoinPipelinePlan::bind(fragment)->partial_aggregation, "Disabled Join aggregation must keep separate operators");
+
+    for (const bool match : {true, false}) {
+        const auto probe = frame_serialized_pages({encode_projection({BigintColumn{1, 1, 2}, BigintColumn{125, std::nullopt, 900}}, 3)});
+        const auto build = frame_serialized_pages({encode_projection({BigintColumn{1, 1, 2, 2},
+            VarcharColumn{match ? std::string_view(accepted) : "other", "other", std::nullopt, "other"}}, 4)});
+        const std::array<std::string, 2> frames{probe, build};
+        std::array<bool, 2> sent{};
+        DecimalSum expected;
+        if (match) expected.add({0, 125});
+        const auto state = expected.serialize(false);
+        JoinPipeline pipeline(connection, *plan);
+        std::size_t output_rows = 0;
+        bool finished = false;
+        for (int step = 0; step < 1000 && !finished; ++step) {
+            const auto status = pipeline.step();
+            finished = status == Status::finished;
+            if (status == Status::output) {
+                const auto output = pipeline.output();
+                for (const auto value : std::get<VarcharColumn>(output.columns[0])) {
+                    require(value == state, "Join aggregation changed NULL or the Trino DECIMAL state bytes");
+                    ++output_rows;
+                }
+            }
+            for (std::size_t channel = 0; channel < sent.size(); ++channel) {
+                auto& source = pipeline.source(channel);
+                if (!source.waiting()) continue;
+                if (sent[channel]) source.finish();
+                else source.push(frames[channel], 1);
+                sent[channel] = true;
+            }
+        }
+        require(finished && output_rows == 1, "Scalar PARTIAL SUM must return one row, including on empty Join output");
+    }
+}
+
+void streaming_join_distinct(duckdb_connection connection)
+{
+    using namespace xduckdb::protocol;
+    using namespace xduckdb::plan;
+    using namespace xduckdb::task;
+    using Status = xduckdb::engine::QueryPipeline::Status;
+    const auto bigint = BlockType::long_array;
+    const auto text = BlockType::variable_width;
+    BigintScanPlan fragment;
+    fragment.joins = {BigintJoinPlan{{"local", "", 2, {0}, {bigint, bigint}},
+                                     {"remote", "2", 2, {0}, {bigint, text}}, {0, 3}}};
+    GroupedAggregationPlan keys{};
+    keys.partial = true;
+    keys.input_layout = {bigint, bigint};
+    keys.keys = {bigint, bigint};
+    keys.key_channels = {1, 0};
+    keys.outputs = {{bigint, 1, {}}, {bigint, 0, {}}};
+    fragment.upstream_aggregation = keys;
+    keys.input_layout = {bigint, text};
+    keys.keys = {bigint, text};
+    keys.key_channels = {0, 1};
+    keys.outputs = {{bigint, 0, {}}, {text, 1, {}}};
+    fragment.grouped_aggregation = keys;
+    const auto plan = JoinPipelinePlan::bind(fragment, true);
+    require(plan && plan->aggregate_input && plan->partial_aggregation,
+            "Distinct inputs and outputs must bind within the Join pipeline");
+    require(!JoinPipelinePlan::bind(fragment), "Join input must retain its original aggregation when fusion is disabled");
+
+    const auto remote = frame_serialized_pages({encode_projection({BigintColumn{1, 1, 2},
+        VarcharColumn{std::nullopt, std::nullopt, "b"}}, 3)});
+    JoinPipeline pipeline(connection, *plan);
+    std::array<bool, 2> sent{};
+    std::vector<std::pair<std::int64_t, std::optional<std::string>>> rows;
+    bool finished = false;
+    for (int step = 0; step < 1000 && !finished; ++step) {
+        const auto status = pipeline.step();
+        finished = status == Status::finished;
+        if (status == Status::output) {
+            const auto output = pipeline.output();
+            const auto& numbers = std::get<BigintColumn>(output.columns[0]);
+            const auto& labels = std::get<VarcharColumn>(output.columns[1]);
+            for (std::size_t row = 0; row < output.count; ++row) {
+                rows.emplace_back(numbers[row].value(), labels[row] ?
+                    std::optional<std::string>(std::string(*labels[row])) : std::nullopt);
+            }
+        }
+        for (std::size_t channel = 0; channel < sent.size(); ++channel) {
+            auto& source = pipeline.source(channel);
+            if (!source.waiting()) continue;
+            if (sent[channel]) {
+                source.finish();
+            } else if (channel == 0) {
+                source.push({{BigintColumn{1, 1, 1, 2, std::nullopt}, BigintColumn{9, 9, 10, 9, 9}}, 5});
+            } else {
+                source.push(remote, 1);
+            }
+            sent[channel] = true;
+        }
+    }
+    std::sort(rows.begin(), rows.end());
+    require(finished && rows == decltype(rows){{1, std::nullopt}, {2, "b"}},
+            "Join DISTINCT changed duplicate rows, NULL grouping keys or input column order");
+}
+
+void streaming_right_join_local_aggregation(duckdb_connection connection)
+{
+    using namespace xduckdb::protocol;
+    using namespace xduckdb::plan;
+    using namespace xduckdb::task;
+    using Op = ScalarExpression::Op;
+    using Kind = GroupedAggregationPlan::Aggregate::Kind;
+    using Status = xduckdb::engine::QueryPipeline::Status;
+    const auto bigint = BlockType::long_array;
+    const auto text = BlockType::variable_width;
+    const auto boolean = BlockType::bit_array;
+    BigintScanPlan fragment;
+    BigintJoinPlan join{{"left", "3", 3, {0}, {bigint, bigint, boolean}},
+                        {"right", "4", 4, {0}, {bigint, bigint, text, bigint}}, {3, 4, 5, 6, 2}};
+    join.right_outer = true;
+    join.match_filter = ScalarExpression{Op::negate, 0, {}, 0, {{Op::equal, 0, {}, 0, {
+        {Op::input, 1}, {Op::input, 4}}}}};
+    fragment.joins.push_back(std::move(join));
+    fragment.aggregate_join_right = true;
+    fragment.join_input_projection = {{bigint, ScalarExpression{Op::input, 0}},
+        {bigint, ScalarExpression{Op::input, 1}}, {text, ScalarExpression{Op::input, 2}}, {bigint, {}}};
+    GroupedAggregationPlan distinct{};
+    distinct.input_layout = {bigint, bigint, text, bigint};
+    distinct.keys = distinct.input_layout;
+    distinct.key_channels = {0, 1, 2, 3};
+    distinct.outputs = {{bigint, 0, {}}, {bigint, 1, {}}, {text, 2, {}}, {bigint, 3, {}}};
+    fragment.upstream_aggregation = distinct;
+
+    GroupedAggregationPlan any{};
+    any.partial = true;
+    any.input_layout = {bigint, bigint, text, bigint, boolean};
+    any.keys = distinct.keys;
+    any.key_channels = distinct.key_channels;
+    any.aggregates = {{Kind::bool_or, ScalarExpression{Op::input, 4}, 0, boolean}};
+    any.outputs = distinct.outputs;
+    any.outputs.push_back({boolean, 4, {}});
+    fragment.intermediate_aggregation = any;
+    any.partial = false;
+    any.outputs = {{text, 2, {}}, {boolean, 4, {}}};
+    fragment.finalize_local_aggregation = any;
+
+    GroupedAggregationPlan count{};
+    count.partial = true;
+    count.input_layout = {text, boolean};
+    count.keys = {text};
+    count.key_channels = {0};
+    count.aggregates = {{Kind::count, {}, 0, bigint}};
+    count.outputs = {{text, 0, {}}, {bigint, 1, {}}};
+    count.filter = ScalarExpression{Op::negate, 0, {}, 0, {{Op::coalesce, 0, {}, 0, {
+        {Op::input, 1}, {Op::constant, 0, Int128{0, 0}}}}}};
+    fragment.grouped_aggregation = count;
+
+    require(!JoinPipelinePlan::bind(fragment), "Disabled aggregate fusion must leave the Task operator plan in place");
+    const auto plan = JoinPipelinePlan::bind(fragment, true, std::numeric_limits<std::int64_t>::min());
+    require(plan && plan->aggregations == 4 && plan->aggregate_input && plan->partial_aggregation &&
+            plan->output == std::vector<BlockType>{text, bigint},
+            "RIGHT JOIN and four aggregates must bind with their Trino output layout");
+    fragment.grouped_aggregation->filter = ScalarExpression{Op::is_null};
+    const auto unsupported = JoinPipelinePlan::bind(fragment, true);
+    require(unsupported && unsupported->aggregations == 1 && !unsupported->partial_aggregation,
+            "Unsupported output expression must keep the whole local aggregation chain outside DuckDB");
+
+    const auto left = frame_serialized_pages({encode_projection(
+        {BigintColumn{10, 20, 20, 30, 40, std::nullopt}, BigintColumn{7, 8, 8, std::nullopt, 9, 1},
+         BooleanColumn{true, true, true, true, false, true}}, 6)});
+    const auto right = frame_serialized_pages({encode_projection(
+        {BigintColumn{10, 10, 10, 20, 20, 30, 40, std::nullopt, 10}, BigintColumn{7, 7, 7, 7, 8, 7, 7, 7, 7},
+         VarcharColumn{"same", "same", "same", "excluded", "keep", "keep", "keep", std::nullopt, std::nullopt},
+         BigintColumn{99, 99, 100, 1, 2, 3, 4, 5, 6}}, 9)});
+    for (const bool empty_probe : {false, true}) {
+        JoinPipeline pipeline(connection, *plan);
+        std::array<bool, 2> sent{empty_probe, false};
+        std::vector<std::pair<std::optional<std::string>, std::int64_t>> rows;
+        bool finished = false;
+        for (int step = 0; step < 1000 && !finished; ++step) {
+            const auto status = pipeline.step();
+            finished = status == Status::finished;
+            if (status == Status::output) {
+                const auto output = pipeline.output();
+                const auto& names = std::get<VarcharColumn>(output.columns[0]);
+                const auto& counts = std::get<BigintColumn>(output.columns[1]);
+                for (std::size_t index = 0; index < output.count; ++index) {
+                    rows.emplace_back(names[index] ? std::optional<std::string>(std::string(*names[index])) : std::nullopt,
+                                      counts[index].value());
+                }
+            }
+            for (std::size_t channel = 0; channel < sent.size(); ++channel) {
+                auto& source = pipeline.source(channel);
+                if (!source.waiting()) continue;
+                if (sent[channel]) source.finish();
+                else source.push(channel == 0 ? left : right, 1);
+                sent[channel] = true;
+            }
+        }
+        std::sort(rows.begin(), rows.end());
+        decltype(rows) expected{{std::nullopt, 2}, {"keep", 3}, {"same", 2}};
+        if (empty_probe) expected.insert(expected.begin() + 1, {"excluded", 1});
+        require(finished && rows == expected,
+                "Local Join aggregation changed NULL matching, deduplication or the cardinality of assigned IDs");
+    }
+}
+
+void external_join()
+{
+    using xduckdb::protocol::BigintColumn;
+    using xduckdb::plan::BigintJoinPlan;
+    using xduckdb::protocol::BlockType;
+    using xduckdb::protocol::VarcharColumn;
+    using xduckdb::task::BigintJoin;
+    struct Instance {
+        duckdb_database database = nullptr;
+        duckdb_connection connection = nullptr;
+        ~Instance()
+        {
+            duckdb_disconnect(&connection);
+            duckdb_close(&database);
+        }
+    } instance;
+    require(duckdb_open(nullptr, &instance.database) == DuckDBSuccess &&
+            duckdb_connect(instance.database, &instance.connection) == DuckDBSuccess, "Could not open external join");
+    query(instance.connection, "SET threads = 1");
+    query(instance.connection, "SET memory_limit = '24MiB'");
+    query(instance.connection, "SET max_temp_directory_size = '256MiB'");
+    const BigintJoinPlan plan{
+        {"left", "1", 2, {0}, {BlockType::long_array, BlockType::variable_width}},
+        {"right", "2", 1, {0}}, {0, 1}};
+    BigintJoin join(instance.connection, plan);
+    constexpr std::int64_t row_count = 320000;
+    constexpr std::int64_t batch_size = 2048;
+    // 二进制载荷保留每行的身份，避免只校验 Join 行数。
+    const std::string payload(160, 'x');
+    const VarcharColumn payloads(batch_size, payload);
+    for (std::int64_t start = 0; start < row_count; start += batch_size) {
+        BigintColumn keys;
+        const auto count = std::min(batch_size, row_count - start);
+        for (std::int64_t offset = 0; offset < count; ++offset) {
+            keys.push_back(start + offset);
+        }
+        join.append(true, {keys, VarcharColumn(payloads.begin(), payloads.begin() + count)});
+    }
+    join.append(false, {BigintColumn{1, 160000, 319999, row_count, std::nullopt}});
+    duckdb_result spill{};
+    const auto spill_status = duckdb_query(instance.connection, "SELECT count(*) FROM duckdb_temporary_files()", &spill);
+    const auto spilled = spill_status == DuckDBSuccess && duckdb_value_int64(&spill, 0, 0) > 0;
+    duckdb_destroy_result(&spill);
+    require(spilled, "Large Join inputs must use DuckDB-managed spill under a constrained memory budget");
+    std::vector<std::int64_t> matches;
+    while (const auto result = join.next()) {
+        const auto& keys = std::get<BigintColumn>(result->columns[0]);
+        const auto& values = std::get<VarcharColumn>(result->columns[1]);
+        for (std::size_t row = 0; row < result->count; ++row) {
+            require(keys[row].has_value() && values[row] == payload, "External join changed the input values");
+            matches.push_back(*keys[row]);
+        }
+    }
+    std::sort(matches.begin(), matches.end());
+    require(matches == std::vector<std::int64_t>{1, 160000, 319999}, "External join lost or duplicated matches");
 }
 
 void varchar_projection(duckdb_connection connection)
@@ -340,6 +791,767 @@ void nullable_field_evolution(duckdb_connection connection)
         }
     }
     std::filesystem::remove(path);
+}
+
+void final_aggregation_pipeline(duckdb_connection connection)
+{
+    using namespace xduckdb::protocol;
+    using namespace xduckdb::plan;
+    using namespace xduckdb::task;
+    using Kind = GroupedAggregationPlan::Aggregate::Kind;
+    using Op = ScalarExpression::Op;
+    using Status = xduckdb::engine::QueryPipeline::Status;
+    const auto text = BlockType::variable_width;
+    const auto bigint = BlockType::long_array;
+    const auto wide = BlockType::int128_array;
+    xduckdb::engine::RemotePageStream::register_function(connection);
+    FinalAggregationPlan::register_functions(connection);
+    BigintScanPlan input;
+    input.remote_fragment = "1";
+    auto& group = input.grouped_aggregation.emplace();
+    group.input_layout = {text, text, text, bigint};
+    group.keys = {text};
+    group.key_channels = {0};
+    group.aggregates = {
+        {Kind::sum_decimal, ScalarExpression{Op::input, 1}, 38, wide},
+        {Kind::avg_decimal, ScalarExpression{Op::input, 2}, 12, bigint},
+        {Kind::count, ScalarExpression{Op::input, 3}, 0, bigint},
+    };
+    group.outputs = {{text, 0, {}}, {wide, 1, {}}, {bigint, 2, {}}, {bigint, 3, {}}};
+    const auto plan = FinalAggregationPlan::bind(input);
+    require(plan.has_value(), "Valid FINAL RemoteSource aggregation did not bind");
+    const auto wait = [](FinalAggregationPipeline& pipeline) {
+        for (int attempt = 0; attempt < 1000 && !pipeline.input().waiting(); ++attempt) {
+            const auto state = pipeline.step();
+            require(state == Status::running || state == Status::waiting, "FINAL produced output before EOS");
+        }
+        require(pipeline.input().waiting(), "FINAL pipeline did not park at its source");
+    };
+    {
+        FinalAggregationPipeline canceled(connection, *plan, group.input_layout);
+        wait(canceled);
+    }
+    // 关闭挂起查询后同一连接可以启动新的 source。
+    auto pipeline = std::make_unique<FinalAggregationPipeline>(connection, *plan, group.input_layout);
+    wait(*pipeline);
+    DecimalSum sum;
+    const Int128 large{4878909776184769953LL, 618659596260605952ULL};
+    sum.add(large);
+    sum.add(large);
+    const auto carried = sum.serialize(false);
+    DecimalSum negative;
+    negative.add({-large.high - 1, std::uint64_t{0} - large.low});
+    const auto negative_state = negative.serialize(false);
+    DecimalSum first_avg;
+    first_avg.add({0, 2});
+    first_avg.add({0, 3});
+    const auto first_avg_state = first_avg.serialize(true);
+    DecimalSum second_avg;
+    second_avg.add({0, 3});
+    second_avg.add({0, 4});
+    const auto second_avg_state = second_avg.serialize(true);
+    pipeline->input().push(frame_serialized_pages({encode_projection({
+        VarcharColumn{"a", std::nullopt}, VarcharColumn{*carried, std::nullopt},
+        VarcharColumn{*first_avg_state, std::nullopt}, BigintColumn{2, 0}}, 2)}), 1);
+    wait(*pipeline);
+    pipeline->input().push(frame_serialized_pages({encode_projection({
+        VarcharColumn{"a"}, VarcharColumn{*negative_state}, VarcharColumn{*second_avg_state}, BigintColumn{2}}, 1)}), 1);
+    wait(*pipeline);
+    pipeline->input().finish();
+    std::size_t count = 0;
+    bool done = false;
+    for (int attempt = 0; attempt < 1000 && !done; ++attempt) {
+        const auto state = pipeline->step();
+        if (state == Status::finished) done = true;
+        if (state != Status::output) continue;
+        const auto rows = pipeline->output();
+        for (std::size_t row = 0; row < rows.count; ++row) {
+            const auto key = std::get<VarcharColumn>(rows.columns[0])[row];
+            const auto sum = std::get<Int128Column>(rows.columns[1])[row];
+            const auto average = std::get<BigintColumn>(rows.columns[2])[row];
+            const auto partial_count = std::get<BigintColumn>(rows.columns[3])[row];
+            require(key ? (*key == "a" && sum && sum->high == large.high && sum->low == large.low &&
+                           average == 3 && partial_count == 4)
+                        : (!sum && !average && partial_count == 0),
+                    "FINAL changed NULL, DECIMAL carry, average or COUNT");
+            ++count;
+        }
+    }
+    require(done && count == 2, "FINAL did not produce both groups");
+    pipeline.reset();
+
+    {
+        FinalAggregationPipeline rejected(connection, *plan, group.input_layout);
+        wait(rejected);
+        const std::string key(1024 * 1024, 'x');
+        rejected.input().push(frame_serialized_pages({encode_projection({
+            VarcharColumn{key}, VarcharColumn{std::nullopt}, VarcharColumn{std::nullopt}, BigintColumn{0}}, 1)}), 1);
+        bool limit_hit = false;
+        for (int attempt = 0; attempt < 1000 && !limit_hit; ++attempt) {
+            try {
+                const auto state = rejected.step();
+                require(state == Status::running || state == Status::waiting, "Oversized row reached FINAL output");
+            } catch (const ResourceLimitExceeded&) {
+                limit_hit = true;
+            }
+        }
+        require(limit_hit, "FINAL source did not enforce its vector byte budget");
+    }
+}
+
+void scan_aggregation_pipeline(duckdb_connection connection)
+{
+    using namespace xduckdb::protocol;
+    using namespace xduckdb::plan;
+    using namespace xduckdb::task;
+    using xduckdb::iceberg::ColumnType;
+    using Kind = GroupedAggregationPlan::Aggregate::Kind;
+    using Op = ScalarExpression::Op;
+    using Status = ScanAggregationPipeline::Status;
+    const auto text = BlockType::variable_width;
+    const auto bigint = BlockType::long_array;
+    const auto wide = BlockType::int128_array;
+    register_scan_aggregation_functions(connection);
+    const std::filesystem::path path = "iceberg-scan-aggregation-fixture.parquet";
+    query(connection, "COPY (SELECT w, k, DATE '1998-12-01' + d AS d FROM (VALUES "
+        "('90000000000000000000000000000000000000'::DECIMAL(38,0), 'a', 0), "
+        "('90000000000000000000000000000000000000'::DECIMAL(38,0), 'a', 0), "
+        "(NULL, NULL, 0), (1, 'a', 1), (2, 'a', NULL)) t(w, k, d)) "
+        "TO 'iceberg-scan-aggregation-fixture.parquet' (FORMAT parquet, FIELD_IDS {w: 17, k: 18, d: 19})");
+    const auto size = std::filesystem::file_size(path);
+    xduckdb::iceberg::Split split{path.string(), 0, size, size};
+    split.record_count = 5;
+    split.data_location = path.string();
+    BigintScanPlan input;
+    input.columns = {{17, ColumnType::decimal, false, 38, 0}, {18, ColumnType::varchar}, {19, ColumnType::date}};
+    GroupedAggregationPlan group{};
+    group.partial = true;
+    group.input_layout = {wide, text, BlockType::int_array};
+    group.keys = {text};
+    group.key_channels = {1};
+    group.aggregates = {
+        {Kind::sum_decimal, ScalarExpression{Op::input, 0}, 38, wide},
+        {Kind::avg_decimal, ScalarExpression{Op::input, 0}, 38, wide},
+        {Kind::count, ScalarExpression{Op::input, 0}, 0},
+        {Kind::count, std::nullopt, 0},
+    };
+    group.outputs = {{text, 0, {}}, {text, 1, {}}, {text, 2, {}}, {bigint, 3, {}}, {bigint, 4, {}}};
+    group.filter = ScalarExpression{Op::less_equal, 0, {}, 0, {
+        {Op::input, 2}, {Op::constant, 0, Int128{0, static_cast<std::uint64_t>(
+            duckdb_to_date({1998, 12, 1}).days)}}}};
+    input.grouped_aggregation = group;
+    const auto plan = ScanAggregationPlan::bind(input);
+    require(plan.has_value(), "Valid scan aggregation did not bind");
+    const auto read = [&](const xduckdb::iceberg::Split& source, int repeats) {
+        std::size_t groups = 0;
+        bool done = false;
+        DecimalSum expected;
+        for (int i = 0; i < repeats; ++i) expected.add({4878909776184769953LL, 618659596260605952ULL});
+        const auto sum = expected.serialize(false);
+        const auto avg = expected.serialize(true);
+        ScanAggregationPipeline pipeline(connection, source, input, {}, *plan);
+        for (int attempt = 0; attempt < 1000 && !done; ++attempt) {
+            switch (pipeline.step()) {
+                case Status::running:
+                case Status::waiting: break;
+                case Status::finished: done = true; break;
+                case Status::output: {
+                    const auto rows = pipeline.output();
+                    for (std::size_t row = 0; row < rows.count; ++row) {
+                        const auto key = std::get<VarcharColumn>(rows.columns[0])[row];
+                        const auto total = std::get<VarcharColumn>(rows.columns[1])[row];
+                        const auto average = std::get<VarcharColumn>(rows.columns[2])[row];
+                        const auto nonnull = std::get<BigintColumn>(rows.columns[3])[row];
+                        const auto count = std::get<BigintColumn>(rows.columns[4])[row];
+                        require(key ? (*key == "a" && total && *total == *sum && average && *average == *avg &&
+                                        nonnull == repeats && count == repeats)
+                                    : (!total && !average && nonnull == 0 && count == 1),
+                                "Scan aggregation changed a filter, NULL or aggregate state");
+                        ++groups;
+                    }
+                    break;
+                }
+            }
+        }
+        require(done && groups == (source.length ? 2 : 0), "Scan aggregation output count or EOS mismatch");
+    };
+    read(split, 2);
+    auto empty = split;
+    empty.length = 0;
+    read(empty, 0);
+
+    const std::filesystem::path deletes = "iceberg-scan-aggregation-delete.parquet";
+    query(connection, "COPY (SELECT 'iceberg-scan-aggregation-fixture.parquet' AS f, 0::BIGINT AS p) "
+                      "TO 'iceberg-scan-aggregation-delete.parquet' "
+                      "(FORMAT parquet, FIELD_IDS {f: 2147483546, p: 2147483545})");
+    split.position_deletes.push_back({deletes.string(), std::filesystem::file_size(deletes), 1});
+    read(split, 1);
+    {
+        ScanAggregationPipeline abandoned(connection, split, input, {}, *plan);
+        abandoned.step();
+    }
+    query(connection, "SELECT 1");
+    input.grouped_aggregation->aggregates[0].input = ScalarExpression{Op::multiply, 0, {}, 38,
+        {{Op::input, 0}, {Op::input, 0}}};
+    require(!ScanAggregationPlan::bind(input), "A potentially overflowing expression was bound into DuckDB");
+    std::filesystem::remove(deletes);
+    std::filesystem::remove(path);
+}
+
+void typed_projection(duckdb_connection connection)
+{
+    using xduckdb::iceberg::ColumnType;
+    using xduckdb::iceberg::ParquetScan;
+    using namespace xduckdb::protocol;
+    using namespace xduckdb::plan;
+    const std::filesystem::path path = "iceberg-typed-fixture.parquet";
+    query(connection,
+        "COPY (SELECT i::INTEGER AS n, (DATE '1970-01-01' + i::INTEGER) AS d, "
+        "(i * 1.25)::DECIMAL(12,2) AS price, "
+        "(i * 100000000000000000000)::DECIMAL(38,0) AS wide FROM range(-1, 2) t(i)) "
+        "TO 'iceberg-typed-fixture.parquet' (FORMAT parquet, FIELD_IDS {n: 17, d: 18, price: 19, wide: 20})");
+    const auto size = std::filesystem::file_size(path);
+    const xduckdb::iceberg::Split split{path.string(), 0, size, size};
+    ParquetScan scan(connection, split, {{17, ColumnType::integer}, {18, ColumnType::date},
+                                        {19, ColumnType::decimal, false, 12, 2},
+                                        {20, ColumnType::decimal, false, 38, 0}});
+    const auto page = scan.next_projection(1024);
+    const Int32Column ints{-1, 0, 1};
+    const BigintColumn prices{-125, 0, 125};
+    const Int128Column wide{Int128{-6, 10680464442257309696ULL}, Int128{0, 0},
+                            Int128{5, 7766279631452241920ULL}};
+    require(page && page->rows == 3 && page->bytes == encode_projection({ints, ints, prices, wide}, 3)
+            && !scan.next_projection(1024), "Typed Parquet projection changed a date or unscaled decimal");
+    try {
+        ParquetScan invalid(connection, split, {{19, ColumnType::decimal, false, 12, 3}});
+        throw std::runtime_error("A different Parquet decimal scale was accepted");
+    } catch (const std::invalid_argument&) {
+    }
+
+    const std::string date_comparison_fragment = R"({
+        "id":"1","partitionedSources":["17"],"languageFunctions":{},
+        "outputPartitioningScheme":{
+            "outputLayout":[{"type":"bigint","name":"id"}],"replicateNullsAndAny":false,
+            "partitioning":{"handle":{"scaleWriters":false,"connectorHandle":
+                {"partitioning":"SINGLE","function":"SINGLE"}},"arguments":[]}},
+        "root":{"@type":"filter","id":"18","predicate":{"@type":"call",
+            "function":{"catalogHandle":"system:normal:system","functionKind":"SCALAR",
+                "functionId":"$operator$less_than<t:orderable>(t,t):boolean",
+                "signature":{"name":{"catalogName":"system","schemaName":"builtin",
+                    "functionName":"$operator$less_than"},"returnType":"boolean","argumentTypes":["date","date"]}},
+            "arguments":[{"@type":"reference","type":"date","name":"earlier"},
+                         {"@type":"reference","type":"date","name":"later"}]},
+            "source":{"@type":"tableScan","id":"17","updateTarget":false,
+                "outputSymbols":[{"type":"bigint","name":"id"},{"type":"date","name":"earlier"},
+                                 {"type":"date","name":"later"}],
+                "table":{"catalogHandle":"lake:normal:example","connectorHandle":{
+                    "tableType":"DATA","formatVersion":2,"enforcedPredicate":{"columnDomains":[]},
+                    "unenforcedPredicate":{"columnDomains":[]}}},
+                "assignments":{
+                    "6|bigint|id":{"type":"bigint","baseType":"bigint","path":[],
+                        "baseColumnIdentity":{"id":17,"typeCategory":"PRIMITIVE"}},
+                    "4|date|earlier":{"type":"date","baseType":"date","path":[],
+                        "baseColumnIdentity":{"id":18,"typeCategory":"PRIMITIVE"}},
+                    "4|date|later":{"type":"date","baseType":"date","path":[],
+                        "baseColumnIdentity":{"id":19,"typeCategory":"PRIMITIVE"}}}}}
+    })";
+    const auto compared = decode_bigint_scan_plan(date_comparison_fragment, "lake:normal:example");
+    require(compared.predicate && compared.columns.size() == 1 && !compared.scan_filter,
+            "Typed DATE comparison must bind to the Parquet scan without projecting its input columns");
+
+    const std::filesystem::path comparison_path = "iceberg-date-comparison.parquet";
+    query(connection,
+        "COPY (SELECT * FROM (VALUES "
+        "(1::BIGINT, DATE '1969-12-31', DATE '1970-01-01'), "
+        "(2::BIGINT, DATE '1970-01-01', DATE '1970-01-01'), "
+        "(3::BIGINT, DATE '1970-01-02', DATE '1970-01-01'), "
+        "(4::BIGINT, NULL, DATE '1970-01-01'), "
+        "(5::BIGINT, DATE '1970-01-01', NULL)) t(id, first_date, last_date)) "
+        "TO 'iceberg-date-comparison.parquet' (FORMAT parquet, FIELD_IDS {id: 17, first_date: 18, last_date: 19})");
+    const auto comparison_bytes = std::filesystem::file_size(comparison_path);
+    ParquetScan comparison(connection, {comparison_path.string(), 0, comparison_bytes, comparison_bytes},
+                           compared.columns, compared.predicate);
+    const auto compared_page = comparison.next();
+    require(compared_page == BigintPage{BigintColumn{1}} && !comparison.next(),
+            "DuckDB DATE comparison must preserve pre-epoch ordering and SQL NULL semantics");
+    std::filesystem::remove(comparison_path);
+
+    const auto update = R"json({
+        "extraCredentials":{},"tableCredentials":{},"dynamicFilterDomains":{},"speculative":false,
+        "outputIds":{"@type":"pipelined","version":1,"type":"PARTITIONED","noMoreBufferIds":true,"buffers":{"0":0,"1":1}},
+        "fragment":{"id":"1","partitionedSources":["17"],"languageFunctions":{},
+            "outputPartitioningScheme":{"outputLayout":[{"type":"date","name":"d"},{"type":"decimal(12,2)","name":"price"}],
+                "replicateNullsAndAny":false,"bucketToPartition":[0,1],
+                "partitioning":{"handle":{"scaleWriters":false,"connectorHandle":{"partitioning":"FIXED","function":"HASH"}},
+                    "arguments":[{"expression":{"@type":"reference","type":"decimal(12,2)","name":"price"}},
+                                 {"expression":{"@type":"reference","type":"date","name":"d"}}]}},
+            "root":{"@type":"tableScan","id":"17","updateTarget":false,
+                "outputSymbols":[{"type":"date","name":"d"},{"type":"decimal(12,2)","name":"price"}],
+                "table":{"catalogHandle":"lake:normal:example","connectorHandle":{
+                    "tableType":"DATA","formatVersion":2,"enforcedPredicate":{"columnDomains":[]},
+                    "unenforcedPredicate":{"columnDomains":[]}}},
+                "assignments":{"4|date|d":{"type":"date","baseType":"date","path":[],
+                                            "baseColumnIdentity":{"id":18,"typeCategory":"PRIMITIVE"}},
+                    "13|decimal(12,2)|price":{"type":"decimal(12,2)","baseType":"decimal(12,2)","path":[],
+                                            "baseColumnIdentity":{"id":19,"typeCategory":"PRIMITIVE"}}}}},
+        "splitAssignments":[{"planNodeId":"17","noMoreSplits":true,"splits":[{"sequenceId":1,"planNodeId":"17",
+            "split":{"catalogHandle":"lake:normal:example","connectorSplit":{
+                "fileFormat":"PARQUET","deletes":[],"partitionValues":[],"start":0,"path":")json" +
+        std::filesystem::absolute(path).string() + R"(","fileSize":)" + std::to_string(size) +
+        R"(,"length":)" + std::to_string(size) + "}}}]}]}";
+    xduckdb::task::ScanTask task(connection, "lake:normal:example", ".", update, 2048);
+    using xduckdb::task::ScanState;
+    for (int step = 0; task.state() != ScanState::draining && step < 10; ++step) {
+        require(task.step() != ScanState::failed, "Composite HASH scan failed");
+    }
+    require(task.state() == ScanState::draining, "Composite HASH scan did not complete");
+    const std::vector<ProjectionColumn> input{ints, prices};
+    for (std::uint32_t partition = 0; partition < 2; ++partition) {
+        Int32Column expected_dates;
+        BigintColumn expected_prices;
+        for (std::size_t row = 0; row < ints.size(); ++row) {
+            if (xduckdb::exchange::hash_partition(input, row, {1, 0}, {0, 1}) == partition) {
+                expected_dates.push_back(ints[row]);
+                expected_prices.push_back(prices[row]);
+            }
+        }
+        auto result = task.results(partition, 0, 2048);
+        const auto expected = expected_dates.empty() ? std::vector<std::string>{} :
+            std::vector<std::string>{encode_projection({expected_dates, expected_prices}, expected_dates.size())};
+        require(result.pages == expected, "Composite HASH changed the partition or typed payload");
+        require(task.results(partition, result.next_token, 2048).complete, "Composite HASH output did not reach EOS");
+        task.finish_results(partition);
+    }
+    require(task.state() == ScanState::finished, "Composite HASH did not release its output buffers");
+    std::filesystem::remove(path);
+}
+
+void ordered_projection(duckdb_database database)
+{
+    using namespace xduckdb::protocol;
+    using namespace xduckdb::plan;
+    using xduckdb::task::OrderedProjection;
+    using Mode = RemoteProjectionPlan::Mode;
+    const auto page = [](const VarcharColumn& keys, const BigintColumn& values) {
+        return encode_projection({keys, values}, keys.size());
+    };
+    const RemoteProjectionPlan plan{Mode::sort, {"2"}, {BlockType::variable_width, BlockType::long_array},
+                                    {{0, false, true}, {1, true, false}}, {1, 0}};
+    OrderedProjection sorter(plan, database);
+    sorter.append("left", page({"b", std::nullopt, "a", "b"}, {1, 0, 2, 3}));
+    const auto sorted = sorter.next(1024);
+    require(sorted && sorted->bytes == encode_projection({BigintColumn{0, 2, 3, 1},
+            VarcharColumn{std::nullopt, "a", "b", "b"}}, 4),
+            "Mixed-type local sort changed NULL ordering, key directions or output channels");
+    require(!sorter.next(1024), "Sort emitted duplicate rows after EOS");
+
+    auto merge_plan = plan;
+    merge_plan.mode = Mode::merge;
+    OrderedProjection merge(merge_plan);
+    merge.add_source("left");
+    merge.add_source("right");
+    merge.append("left", page({std::nullopt, "a"}, {0, 4}));
+    require(!merge.next(1024), "Merge produced a row before every stream supplied a head or EOS");
+    merge.append("right", page({"a", "b"}, {3, 2}));
+    merge.finish("right");
+    const auto prefix = merge.next(1024);
+    require(prefix && prefix->bytes == encode_projection({BigintColumn{0, 4}, VarcharColumn{std::nullopt, "a"}}, 2),
+            "Merge failed before a page boundary");
+    require(merge.needs_input("left") && !merge.needs_input("right"), "Merge requested buffered input");
+    merge.append("left", page({"b"}, {1}));
+    merge.finish("left");
+    const auto suffix = merge.next(1024);
+    require(suffix && suffix->bytes == encode_projection({BigintColumn{3, 2, 1}, VarcharColumn{"a", "b", "b"}}, 3),
+            "Merge changed order across page boundaries");
+    require(!merge.next(1024), "Merge did not reach EOS");
+
+    auto top_plan = plan;
+    top_plan.mode = Mode::top_n;
+    top_plan.top_count = 4;
+    OrderedProjection top(top_plan);
+    top.append("left", page({"z", "b", "c", std::nullopt}, {10, 2, 3, 0}));
+    top.append("right", page({"b", "a", "a", std::nullopt}, {8, 4, 4, 1}));
+    const auto top_rows = top.next(1024);
+    require(top_rows && top_rows->bytes == encode_projection({BigintColumn{1, 0, 4, 4},
+            VarcharColumn{std::nullopt, std::nullopt, "a", "a"}}, 4),
+            "TopN changed NULL order, lost a duplicate or retained an evicted row");
+    require(!top.next(1024), "TopN did not reach EOS");
+
+    top_plan.top_count = 0;
+    OrderedProjection empty_top(top_plan);
+    empty_top.append("left", page({"z"}, {10}));
+    require(!empty_top.next(1024), "Zero-count TopN emitted a row");
+}
+
+void external_grouped_aggregation(duckdb_database database)
+{
+    using namespace xduckdb::protocol;
+    using namespace xduckdb::plan;
+    using xduckdb::task::GroupedAggregation;
+    using Kind = GroupedAggregationPlan::Aggregate::Kind;
+    using Op = ScalarExpression::Op;
+    const auto bigint = BlockType::long_array;
+    const auto varchar = BlockType::variable_width;
+    const GroupedAggregationPlan final{false, {bigint, bigint}, {bigint}, {0},
+        {{Kind::sum_bigint, ScalarExpression{Op::input, 1}, 0}},
+        {{bigint, 0, {}}, {bigint, 1, {}}}};
+    GroupedAggregation aggregate(final, database);
+    constexpr std::int64_t groups = 80000;
+    for (std::int64_t first = 0; first < groups; first += 1000) {
+        BigintColumn keys;
+        for (std::int64_t key = first; key < first + 1000; ++key) keys.push_back(key);
+        aggregate.add({{std::move(keys), BigintColumn(1000, 4)}, 1000});
+    }
+    // 新输入混合已经进入哈希表的键、溢写后的键以及 NULL。
+    aggregate.add({{BigintColumn{0, groups - 1, 0, std::nullopt},
+                    BigintColumn{-1, 2, std::nullopt, std::nullopt}}, 4});
+    std::vector<bool> seen(groups);
+    bool seen_null = false;
+    while (const auto page = aggregate.next(4096)) {
+        const auto& keys = std::get<BigintColumn>(page->columns[0]);
+        const auto& values = std::get<BigintColumn>(page->columns[1]);
+        for (std::size_t row = 0; row < page->count; ++row) {
+            if (!keys[row]) {
+                require(!seen_null && !values[row], "External aggregation changed NULL group semantics");
+                seen_null = true;
+                continue;
+            }
+            const auto key = *keys[row];
+            require(key >= 0 && key < groups && !seen[key], "External aggregation repeated a group");
+            require(values[row] == (key == 0 ? 3 : key == groups - 1 ? 6 : 4),
+                    "External aggregation changed merged BIGINT state");
+            seen[key] = true;
+        }
+    }
+    require(seen_null && std::all_of(seen.begin(), seen.end(), [](bool value) { return value; }),
+            "External aggregation lost groups");
+
+    GroupedAggregation overflow(final, database);
+    for (std::int64_t first = 0; first < groups; first += 1000) {
+        BigintColumn keys;
+        for (std::int64_t key = first; key < first + 1000; ++key) keys.push_back(key);
+        overflow.add({{std::move(keys), BigintColumn(1000, std::nullopt)}, 1000});
+    }
+    const auto key = groups - 1;
+    overflow.add({{BigintColumn{key, key, key}, BigintColumn{INT64_MAX, 1, -1}}, 3});
+    try {
+        while (overflow.next(4096)) {}
+        throw std::runtime_error("External aggregation reordered an overflowing partial state");
+    } catch (const std::overflow_error&) {
+    }
+
+    auto no_aggregates = final;
+    no_aggregates.input_layout = {varchar};
+    no_aggregates.keys = {varchar};
+    no_aggregates.aggregates.clear();
+    no_aggregates.outputs = {{varchar, 0, {}}};
+    GroupedAggregation distinct(no_aggregates, database);
+    distinct.add({{VarcharColumn{"a", "b", "long-value", "long-value", "b", ""}}, 6});
+    std::vector<std::string> strings;
+    while (const auto page = distinct.next(72)) {
+        for (const auto value : std::get<VarcharColumn>(page->columns.front())) strings.emplace_back(*value);
+    }
+    std::sort(strings.begin(), strings.end());
+    require(strings == std::vector<std::string>{"", "a", "b", "long-value"},
+            "Grouped projection lost a variable-width key at an output page boundary");
+
+    const auto boolean = BlockType::bit_array;
+    const auto wide = BlockType::int128_array;
+    const GroupedAggregationPlan hash{false, {bigint, varchar, bigint, boolean}, {bigint, varchar}, {0, 1},
+        {{Kind::sum_decimal, ScalarExpression{Op::input, 2}, 38, wide, true},
+         {Kind::avg_decimal, ScalarExpression{Op::input, 2}, 18, bigint, true},
+         {Kind::count, ScalarExpression{Op::input, 2}, 0},
+         {Kind::bool_or, ScalarExpression{Op::input, 3}, 0, boolean}},
+        {{bigint, 0, {}}, {varchar, 1, {}}, {wide, 2, {}}, {bigint, 3, {}},
+         {bigint, 4, {}}, {boolean, 5, {}}}, {}, {}, {}, {}, true};
+    GroupedAggregation hashed(hash, database);
+    const std::string_view embedded_zero("a\0b", 3);
+    for (std::int64_t first = 0; first < groups; first += 1000) {
+        BigintColumn keys;
+        for (std::int64_t id = first; id < first + 1000; ++id) keys.push_back(id);
+        hashed.add({{std::move(keys), VarcharColumn(1000, embedded_zero),
+                    BigintColumn(1000, 4), BooleanColumn(1000, false)}, 1000});
+    }
+    hashed.add({{BigintColumn{0, 0, 0, groups - 1, std::nullopt, std::nullopt},
+                 VarcharColumn{embedded_zero, embedded_zero, "", embedded_zero, std::nullopt, std::nullopt},
+                 BigintColumn{-7, std::nullopt, std::nullopt, 8, std::nullopt, std::nullopt},
+                 BooleanColumn{true, std::nullopt, std::nullopt, true, std::nullopt, std::nullopt}}, 6});
+    std::fill(seen.begin(), seen.end(), false);
+    seen_null = false;
+    bool seen_empty = false;
+    while (const auto page = hashed.next(4096)) {
+        for (std::size_t row = 0; row < page->count; ++row) {
+            const auto id = std::get<BigintColumn>(page->columns[0])[row];
+            const auto label = std::get<VarcharColumn>(page->columns[1])[row];
+            const auto sum = numeric_value(page->columns[2], row);
+            const auto average = std::get<BigintColumn>(page->columns[3])[row];
+            const auto count = std::get<BigintColumn>(page->columns[4])[row];
+            const auto flag = std::get<BooleanColumn>(page->columns[5])[row];
+            if (!id || label == "") {
+                auto& observed = id ? seen_empty : seen_null;
+                require(!observed && !sum && !average && count == 0 && !flag,
+                        "Hash aggregation must retain all-NULL groups");
+                require(id ? *id == 0 : !label, "Hash aggregation combined NULL and empty keys");
+                observed = true;
+                continue;
+            }
+            require(*id >= 0 && *id < groups && !seen[*id] && label == embedded_zero,
+                    "Hash aggregation changed a composite key");
+            const auto expected = *id == 0 ? -3 : *id == groups - 1 ? 12 : 4;
+            require(sum && xduckdb::engine::narrow_numeric(*sum) == expected, "Hash aggregation lost a DECIMAL sum");
+            require(average == (*id == 0 ? -2 : *id == groups - 1 ? 6 : 4),
+                    "Hash aggregation changed DECIMAL AVG rounding");
+            const bool updated = *id == 0 || *id == groups - 1;
+            require(count == (updated ? 2 : 1) && flag == updated, "Hash aggregation lost COUNT or BOOL_OR state");
+            seen[*id] = true;
+        }
+    }
+    require(seen_null && seen_empty && std::all_of(seen.begin(), seen.end(), [](bool value) { return value; }),
+            "Hash aggregation lost groups across the memory threshold");
+}
+
+void decimal_sum_states()
+{
+    using namespace xduckdb::protocol;
+    using namespace xduckdb::plan;
+    using xduckdb::task::DecimalSum;
+    const DecimalPartialPlan plan{{ScalarExpression::Op::input}, {}, {}};
+    DecimalSum first;
+    DecimalSum second;
+    DecimalSum merged;
+    first.add(plan, {{BigintColumn{-123, std::nullopt, 11}}, 3});
+    second.add(plan, {{BigintColumn{114}}, 1});
+    merged.merge(first.finish(true));
+    merged.merge(DecimalSum{}.finish(true));
+    merged.merge(second.finish(true));
+    require(merged.finish(false) == encode_projection({Int128Column{Int128{0, 2}}}, 1),
+            "DECIMAL SUM merge must preserve signs and skip NULL states");
+    require(DecimalSum{}.finish(false) == encode_projection({Int128Column{std::nullopt}}, 1),
+            "An empty DECIMAL SUM final result must be NULL");
+    DecimalSum overflow;
+    const Int128 large{5421010862427522170LL, 687399551400673279ULL};
+    overflow.add(plan, {{Int128Column{large, large}}, 2});
+    try {
+        overflow.finish(false);
+        throw std::runtime_error("A DECIMAL(38) overflow was accepted");
+    } catch (const std::overflow_error&) {
+    }
+    try {
+        merged.merge(encode_projection({VarcharColumn{"short"}}, 1));
+        throw std::runtime_error("A malformed DECIMAL partial state was accepted");
+    } catch (const std::invalid_argument&) {
+    }
+    const auto average = overflow.value(true, 38);
+    require(average && average->high == large.high && average->low == large.low,
+            "DECIMAL AVG lost the 128-bit carry");
+    DecimalSum negative;
+    negative.add(Int128{-1, static_cast<std::uint64_t>(-1)});
+    negative.add(Int128{-1, static_cast<std::uint64_t>(-2)});
+    const auto rounded = negative.value(true, 12);
+    require(rounded && xduckdb::engine::narrow_numeric(*rounded) == -2,
+            "DECIMAL AVG must round negative ties away from zero");
+}
+
+void scalar_expressions_and_grouped_bigint_sum()
+{
+    using namespace xduckdb::protocol;
+    using namespace xduckdb::plan;
+    using xduckdb::engine::evaluate_numeric;
+    using xduckdb::task::GroupedAggregation;
+    using xduckdb::engine::narrow_numeric;
+    using Op = ScalarExpression::Op;
+    using Kind = GroupedAggregationPlan::Aggregate::Kind;
+
+    const ScalarExpression input{Op::input, 0};
+    const ScalarExpression one{Op::constant, 0, Int128{0, 1}};
+    const ScalarExpression zero{Op::constant, 0, Int128{0, 0}};
+    const ScalarExpression is_priority{Op::in, 0, {}, 0,
+        {input, {Op::constant, 0, std::string("1-URGENT")}, {Op::constant}}};
+    const ScalarExpression conditional{Op::searched_case, 0, {}, 0, {is_priority, one, zero}};
+    const ProjectionPage columns{VarcharColumn{"1-URGENT", "other", std::nullopt}};
+    require(narrow_numeric(*evaluate_numeric(is_priority, columns, 0)) == 1 &&
+            !evaluate_numeric(is_priority, columns, 1) && !evaluate_numeric(is_priority, columns, 2),
+            "Trino IN must distinguish a match from unknown");
+    require(narrow_numeric(*evaluate_numeric(conditional, columns, 0)) == 1 &&
+            narrow_numeric(*evaluate_numeric(conditional, columns, 1)) == 0,
+            "Trino CASE must take ELSE when WHEN is unknown");
+    const ScalarExpression unselected{Op::input, 100};
+    const ScalarExpression lazy{Op::searched_case, 0, {}, 0, {one, one, unselected}};
+    require(narrow_numeric(*evaluate_numeric(lazy, columns, 2)) == 1,
+            "Trino CASE must evaluate only the selected branch");
+
+    // 原版 Trino SortedRangeSet 的字典编码。四个边界是 MAIL、MAIL、SHIP、SHIP。
+    const auto dictionary = decode_variable_block(
+        "CgAAAERJQ1RJT05BUlkEAAAADgAAAFZBUklBQkxFX1dJRFRIAgAAAAACAAAABAAAAAgAAABNQUlMU0hJUAAAAAAAAAAAAQAAAAEAAAA=", 4);
+    require(dictionary == std::vector<std::optional<std::string>>{"MAIL", "MAIL", "SHIP", "SHIP"},
+            "Dictionary decoding changed the Trino range endpoints");
+    const ScanDomain domain{0, false, {{std::string("1-URGENT"), std::string("1-URGENT"), true, true}}};
+    require(xduckdb::engine::matches_scan({}, {domain}, columns, 0) &&
+            !xduckdb::engine::matches_scan({}, {domain}, columns, 1) &&
+            !xduckdb::engine::matches_scan({}, {domain}, columns, 2),
+            "String range constraints must reject non-matches and NULL");
+
+    const std::vector<BlockType> layout{BlockType::variable_width, BlockType::long_array};
+    const GroupedAggregationPlan partial{true, layout, {BlockType::variable_width}, {0},
+        {{Kind::sum_bigint, ScalarExpression{Op::input, 1}, 0}},
+        {{BlockType::variable_width, 0, {}}, {BlockType::long_array, 1, {}}}};
+    auto final = partial;
+    final.partial = false;
+    GroupedAggregation first(partial);
+    GroupedAggregation second(partial);
+    GroupedAggregation result(final);
+    first.add({{VarcharColumn{"total", "null"}, BigintColumn{7, std::nullopt}}, 2});
+    second.add({{VarcharColumn{"total", "null"}, BigintColumn{-3, std::nullopt}}, 2});
+    for (auto* phase : {&first, &second}) {
+        while (const auto page = phase->next(1024)) {
+            result.merge(encode_projection(page->columns, page->count));
+        }
+    }
+    const auto values = result.next(1024);
+    require(values && values->count == 2, "Grouped BIGINT SUM lost an all-NULL group");
+    const auto& keys = std::get<VarcharColumn>(values->columns[0]);
+    const auto& sums = std::get<BigintColumn>(values->columns[1]);
+    for (std::size_t row = 0; row < values->count; ++row) {
+        require(keys[row] == "total" ? sums[row] == 4 : keys[row] == "null" && !sums[row],
+                "Grouped BIGINT SUM changed NULL or merge semantics");
+    }
+    GroupedAggregation overflow(final);
+    const auto page = encode_projection({VarcharColumn{"key", "key"}, BigintColumn{INT64_MAX, 1}}, 2);
+    try {
+        overflow.merge(page);
+        throw std::runtime_error("Grouped BIGINT SUM accepted an overflowing partial state");
+    } catch (const std::overflow_error&) {
+    }
+
+    const ScalarExpression year{Op::year, 0, {}, 0, {input}};
+    const ProjectionPage dates{Int32Column{-1, 0, 11016, std::nullopt}};
+    const std::vector<std::int64_t> expected_years{1969, 1970, 2000};
+    for (std::size_t row = 0; row < expected_years.size(); ++row) {
+        require(narrow_numeric(evaluate_numeric(year, dates, row).value()) == expected_years[row],
+                "Trino year(DATE) changed the calendar year");
+    }
+    require(!evaluate_numeric(year, dates, 3), "Trino year(DATE) must preserve NULL");
+}
+
+void decimal_extrema()
+{
+    using namespace xduckdb::protocol;
+    using namespace xduckdb::plan;
+    using xduckdb::task::GroupedAggregation;
+    using Kind = GroupedAggregationPlan::Aggregate::Kind;
+    using Op = ScalarExpression::Op;
+    const auto wide = BlockType::int128_array;
+    const GroupedAggregationPlan partial{true, {wide}, {}, {},
+        {{Kind::min, ScalarExpression{Op::input, 0}, 0, wide}, {Kind::max, ScalarExpression{Op::input, 0}, 0, wide}},
+        {{wide, 0, {}}, {wide, 1, {}}}};
+    auto final = partial;
+    final.partial = false;
+    final.input_layout = {wide, wide};
+    final.aggregates[1].input->channel = 1;
+    GroupedAggregation first(partial);
+    GroupedAggregation second(partial);
+    GroupedAggregation empty(partial);
+    GroupedAggregation result(final);
+    const Int128 smallest{-2, UINT64_MAX};
+    const Int128 largest{1, 9};
+    first.add({{Int128Column{smallest, Int128{-1, 0}, std::nullopt}}, 3});
+    second.add({{Int128Column{Int128{1, 0}, largest}}, 2});
+    for (auto* phase : {&empty, &first, &second}) {
+        const auto rows = phase->next(1024);
+        require(rows && rows->count == 1, "An empty global MIN/MAX must emit nullable states");
+        result.merge(encode_projection(rows->columns, rows->count));
+        require(!phase->next(1024), "Global MIN/MAX must emit exactly one row");
+    }
+    const auto rows = result.next(1024);
+    require(rows && encode_projection(rows->columns, rows->count) ==
+        encode_projection({Int128Column{smallest}, Int128Column{largest}}, 1),
+        "Trino DECIMAL MIN/MAX changed sign, wide values, or NULL merge semantics");
+
+    final.keys = {BlockType::long_array};
+    final.key_channels = {0};
+    final.input_layout = {BlockType::long_array, wide, wide};
+    final.aggregates[0].input->channel = 1;
+    final.aggregates[1].input->channel = 2;
+    final.outputs = {{BlockType::long_array, 0, {}}};
+    final.output_filter = ScalarExpression{Op::less, 0, {},
+        0, {{Op::constant, 0, Int128{0, 0}}, {Op::input, 2}}};
+    GroupedAggregation filtered(final);
+    filtered.merge(encode_projection({BigintColumn{1, 2, 3}, Int128Column{smallest, smallest, std::nullopt},
+        Int128Column{largest, smallest, std::nullopt}}, 3));
+    const auto selected = filtered.next(1024);
+    require(selected && selected->count == 1 && std::get<BigintColumn>(selected->columns[0]) == BigintColumn{1},
+            "HAVING must use finalized values before projection and discard FALSE and NULL");
+    require(!filtered.next(1024), "HAVING emitted duplicate groups at EOS");
+
+    auto single = partial;
+    single.partial = false;
+    single.raw_input = true;
+    GroupedAggregation constants(single);
+    constants.add_constants({{std::monostate{}}, {smallest}, {largest}});
+    const auto extrema = constants.next(1024);
+    require(extrema && extrema->count == 1 && encode_projection(extrema->columns, extrema->count) ==
+        encode_projection({Int128Column{smallest}, Int128Column{largest}}, 1),
+        "SINGLE aggregation over Values must read raw inputs and emit final values");
+}
+
+void scalar_like_and_decimal_division()
+{
+    using namespace xduckdb::protocol;
+    using namespace xduckdb::plan;
+    using xduckdb::engine::evaluate_numeric;
+    using xduckdb::engine::narrow_numeric;
+    using Op = ScalarExpression::Op;
+    ScalarExpression like{Op::like, 0, std::string("PROMO_\\%%"), 0, {{Op::input, 0}}};
+    like.escape = '\\';
+    const ProjectionPage labels{VarcharColumn{"PROMO中%tail", "PROMO中国%tail", "PROMO%tail", std::nullopt}};
+    require(narrow_numeric(evaluate_numeric(like, labels, 0).value()) == 1 &&
+            narrow_numeric(evaluate_numeric(like, labels, 1).value()) == 0 &&
+            narrow_numeric(evaluate_numeric(like, labels, 2).value()) == 0 &&
+            !evaluate_numeric(like, labels, 3), "LIKE must match one Unicode character, escaped percent, and NULL");
+
+    ScalarExpression divide{Op::divide_decimal, 0, {}, 38, {{Op::input, 0}, {Op::input, 1}}};
+    const ProjectionPage small{BigintColumn{5, -5, 3, 0}, BigintColumn{2, 2, -2, 0}};
+    const std::vector<std::int64_t> expected{3, -3, -2};
+    for (std::size_t row = 0; row < expected.size(); ++row) {
+        require(narrow_numeric(evaluate_numeric(divide, small, row).value()) == expected[row],
+                "Trino DECIMAL division must round ties away from zero");
+    }
+    try {
+        evaluate_numeric(divide, small, 3);
+        throw std::runtime_error("DECIMAL division accepted a zero divisor");
+    } catch (const std::domain_error&) {
+    }
+    const Int128 large{5421010862427522170LL, 687399551400673279ULL};
+    divide.left_shift = 6;
+    const ProjectionPage wide{Int128Column{large}, Int128Column{large}};
+    require(narrow_numeric(evaluate_numeric(divide, wide, 0).value()) == 1000000,
+            "DECIMAL dividend scaling must retain a result even when the intermediate exceeds 128 bits");
+    const ProjectionPage large_remainder{Int128Column{Int128{large.high, large.low - 1}}, Int128Column{large}};
+    require(narrow_numeric(evaluate_numeric(divide, large_remainder, 0).value()) == 1000000,
+            "DECIMAL division must rescale a high remainder and round correctly");
+    divide.precision = 6;
+    try {
+        evaluate_numeric(divide, large_remainder, 0);
+        throw std::runtime_error("DECIMAL division accepted a rounding overflow");
+    } catch (const std::overflow_error&) {
+    }
+
+    ScalarExpression multiply{Op::multiply, 0, {}, 7, {{Op::input, 0}, {Op::input, 1}}};
+    multiply.reduce_scale = 1;
+    const ProjectionPage factors{BigintColumn{-5, 5, 4, std::nullopt}, BigintColumn{3, 3, 1, 1}};
+    require(narrow_numeric(evaluate_numeric(multiply, factors, 0).value()) == -2 &&
+            narrow_numeric(evaluate_numeric(multiply, factors, 1).value()) == 2 &&
+            narrow_numeric(evaluate_numeric(multiply, factors, 2).value()) == 0 &&
+            !evaluate_numeric(multiply, factors, 3), "DECIMAL multiplication must round after scaling and preserve NULL");
+    ScalarExpression cast{Op::cast, 0, {}, 7, {{Op::input, 0}}};
+    cast.left_shift = 4;
+    require(narrow_numeric(evaluate_numeric(cast, factors, 0).value()) == -50000,
+            "DECIMAL cast must multiply by the requested scale");
+    cast.left_shift = 0;
+    cast.reduce_scale = 1;
+    require(narrow_numeric(evaluate_numeric(cast, factors, 0).value()) == -1 &&
+            narrow_numeric(evaluate_numeric(cast, factors, 1).value()) == 1,
+            "DECIMAL cast must round half away from zero");
 }
 
 void parquet(duckdb_connection connection)
@@ -431,7 +1643,7 @@ void parquet(duckdb_connection connection)
         const std::string schema = R"("tableSchemaJson":"{\"type\":\"struct\",\"fields\":[{\"id\":17,\"type\":\"long\",)" +
             std::string(field_properties) + R"(}]}","storageProperties":{})";
         with_schema.replace(with_schema.find(marker), marker.size(), schema);
-        return xduckdb::protocol::decode_bigint_scan_plan(with_schema, "lake:normal:example");
+        return xduckdb::plan::decode_bigint_scan_plan(with_schema, "lake:normal:example");
     };
     require(schema_plan(R"(\"required\":false)").columns.at(0).missing_is_null &&
             !schema_plan(R"(\"required\":true)").columns.at(0).missing_is_null &&
@@ -550,8 +1762,83 @@ int main(int argc, char** argv)
             const auto mixed = xduckdb::protocol::encode_projection({text, expected}, expected.size());
             require(mixed == read_file(std::string(argv[1]) + ".varchar"), "Different Trino VARCHAR page bytes");
             std::ofstream(std::string(argv[2]) + ".varchar", std::ios::binary) << mixed;
+            const xduckdb::protocol::Int32Column dates{-1, std::nullopt, 0, 10957};
+            const xduckdb::protocol::BigintColumn short_decimal{-1234, std::nullopt, 0, 999999999999L};
+            const xduckdb::protocol::Int128Column long_decimal{
+                xduckdb::protocol::Int128{-1, static_cast<std::uint64_t>(-123456789L)}, std::nullopt,
+                xduckdb::protocol::Int128{0, 0}, xduckdb::protocol::Int128{5, 123456789L}};
+            const auto typed = xduckdb::protocol::encode_projection({dates, short_decimal, long_decimal}, dates.size());
+            require(typed == read_file(std::string(argv[1]) + ".typed"), "Different Trino typed page bytes");
+            std::ofstream(std::string(argv[2]) + ".typed", std::ios::binary) << typed;
+            xduckdb::protocol::BooleanColumn flags(65, false);
+            flags[0] = true;
+            flags[1] = std::nullopt;
+            flags[2] = true;
+            flags[64] = true;
+            const auto boolean_page = xduckdb::protocol::encode_projection({flags}, flags.size());
+            require(boolean_page == read_file(std::string(argv[1]) + ".boolean"), "Different Trino BOOLEAN page bytes");
+            const auto decoded = xduckdb::protocol::decode_projection(boolean_page);
+            require(std::get<xduckdb::protocol::BooleanColumn>(decoded.at(0)) == flags, "Failed to decode BIT_ARRAY");
+            std::ofstream(std::string(argv[2]) + ".boolean", std::ios::binary) << boolean_page;
+            const auto java_states = read_file(std::string(argv[1]) + ".decimal-states");
+            using xduckdb::task::DecimalSum;
+            std::vector<std::optional<std::string>> decimal_states;
+            for (const std::int64_t amount : {17, -25, 70}) {
+                DecimalSum partial;
+                partial.add({amount < 0 ? -1 : 0, static_cast<std::uint64_t>(amount)});
+                decimal_states.push_back(partial.serialize(false));
+            }
+            decimal_states.push_back(std::nullopt);
+            // ±9 × 10^37，各累加两次，分别产生正负进位。
+            for (const xduckdb::protocol::Int128 amount : {
+                     xduckdb::protocol::Int128{4878909776184769953LL, 618659596260605952ULL},
+                     xduckdb::protocol::Int128{-4878909776184769954LL, 17828084477448945664ULL}}) {
+                DecimalSum partial;
+                partial.add(amount);
+                partial.add(amount);
+                auto state = partial.serialize(false);
+                require(state && state->size() == 24, "Native DECIMAL SUM did not serialize the carry");
+                decimal_states.push_back(std::move(state));
+            }
+            xduckdb::protocol::VarcharColumn state_column;
+            for (const auto& state : decimal_states) {
+                state_column.push_back(state ? std::optional<std::string_view>(*state) : std::nullopt);
+            }
+            const auto native_states = xduckdb::protocol::encode_projection({state_column}, state_column.size());
+            require(native_states == java_states, "Native DECIMAL SUM partial state differs from Trino");
+            DecimalSum decimal_sum;
+            decimal_sum.merge(java_states);
+            const auto decimal_final = decimal_sum.finish(false);
+            require(decimal_final == read_file(std::string(argv[1]) + ".decimal-final"),
+                    "Native DECIMAL SUM did not combine Java states");
+            std::ofstream(std::string(argv[2]) + ".decimal-final", std::ios::binary) << decimal_final;
+            DecimalSum avg_first;
+            DecimalSum avg_second;
+            avg_first.add({0, 4});
+            avg_second.add({-1, static_cast<std::uint64_t>(-11)});
+            avg_second.add({-1, static_cast<std::uint64_t>(-6)});
+            const auto first_avg_state = avg_first.serialize(true);
+            const auto second_avg_state = avg_second.serialize(true);
+            const auto avg_states = xduckdb::protocol::encode_projection(
+                {xduckdb::protocol::VarcharColumn{*first_avg_state, *second_avg_state, std::nullopt}}, 3);
+            const auto avg_state_path = std::string(argv[1]) + ".average-states";
+            require(avg_states == read_file(avg_state_path), "Native AVG partial state differs from Trino");
+            std::ofstream(std::string(argv[2]) + ".average-states", std::ios::binary) << avg_states;
+            DecimalSum avg_merged;
+            const auto java_avg_wire = read_file(avg_state_path);
+            const auto java_avg_columns = xduckdb::protocol::decode_projection(java_avg_wire);
+            for (const auto& value : std::get<xduckdb::protocol::VarcharColumn>(java_avg_columns.front())) {
+                if (value) avg_merged.merge(*value, true);
+            }
+            const auto result = xduckdb::engine::narrow_numeric(*avg_merged.value(true, 12));
+            const auto avg_final = xduckdb::protocol::encode_bigint_page({result});
+            require(avg_final == read_file(std::string(argv[1]) + ".average-final"), "Native AVG final state differs from Trino");
+            std::ofstream(std::string(argv[2]) + ".average-final", std::ios::binary) << avg_final;
             const xduckdb::protocol::BigintColumn keys{0, std::nullopt, -1, INT64_MIN, INT64_MAX, 1, -5, 5, 8, 123456789012345};
             std::ofstream partitions(std::string(argv[2]) + ".partitions");
+            std::ofstream composite_partitions(std::string(argv[2]) + ".composite-partitions");
+            const std::vector<xduckdb::protocol::ProjectionColumn> mixed_keys{text, dates, short_decimal, long_decimal};
+            const std::vector<std::size_t> hash_channels{0, 1, 2, 3};
             for (const std::uint32_t buckets : {2, 3, 8, 127}) {
                 std::vector<std::uint32_t> mapping;
                 for (std::uint32_t bucket = 0; bucket < buckets; ++bucket) {
@@ -560,9 +1847,14 @@ int main(int argc, char** argv)
                 for (const auto key : keys) {
                     partitions << xduckdb::exchange::bigint_partition(key, mapping) << '\n';
                 }
+                for (std::size_t row = 0; row < text.size(); ++row) {
+                    composite_partitions << xduckdb::exchange::hash_partition(mixed_keys, row, hash_channels, mapping) << '\n';
+                }
             }
             partitions.close();
             require(static_cast<bool>(partitions), "Could not write the native hash partitions");
+            composite_partitions.close();
+            require(static_cast<bool>(composite_partitions), "Could not write the native composite hash partitions");
             return 0;
         }
         require(argc == 1 || (argc == 2 && std::string_view(argv[1]) == "--make-fixture"),
@@ -585,14 +1877,32 @@ int main(int argc, char** argv)
             query(connection,
                 "COPY (SELECT i AS renamed_id FROM range(170000) t(i)) "
                 "TO 'hash-http-fixture.parquet' (FORMAT parquet, FIELD_IDS {renamed_id: 17}, ROW_GROUP_SIZE 2048)");
+            query(connection,
+                "COPY (SELECT i AS renamed_id FROM range(3) t(i)) "
+                "TO 'broadcast-http-fixture.parquet' (FORMAT parquet, FIELD_IDS {renamed_id: 17})");
             duckdb_disconnect(&connection);
             duckdb_close(&database);
             return 0;
         }
         parquet(connection);
         partitioned_join(database);
+        external_join();
+        scalar_expressions_and_grouped_bigint_sum();
+        decimal_extrema();
+        scalar_like_and_decimal_division();
         varchar_projection(connection);
+        typed_projection(connection);
+        decimal_sum_states();
+        ordered_projection(database);
+        external_grouped_aggregation(database);
         nullable_field_evolution(connection);
+        scan_aggregation_pipeline(connection);
+        final_aggregation_pipeline(connection);
+        streaming_join(connection);
+        join_planning_settings(connection);
+        streaming_join_aggregation(connection);
+        streaming_join_distinct(connection);
+        streaming_right_join_local_aggregation(connection);
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
         duckdb_disconnect(&connection);

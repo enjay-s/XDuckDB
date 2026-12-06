@@ -9,6 +9,7 @@
 namespace xduckdb::protocol {
 
 inline constexpr std::size_t result_buffer_bytes = 1024 * 1024;
+inline constexpr std::size_t default_exchange_request_bytes = 64 * 1024;
 
 inline std::uint64_t page_token(std::string_view source)
 {

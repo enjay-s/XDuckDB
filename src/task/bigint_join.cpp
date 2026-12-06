@@ -1,6 +1,9 @@
 #include "task/bigint_join.hpp"
+#include "engine/expression_evaluator.hpp"
 
-#include "engine/bigint_chunk.hpp"
+#include "engine/temporary_table.hpp"
+#include "task/final_aggregation_pipeline.hpp"
+#include "task/scan_aggregation_pipeline.hpp"
 
 #include <algorithm>
 #include <array>
@@ -9,147 +12,575 @@
 namespace xduckdb::task {
 namespace {
 
-constexpr std::uint64_t max_input_rows = 262144;
+using namespace protocol;
+using namespace plan;
+using engine::column_name;
 
-struct Appender {
-    duckdb_appender handle = nullptr;
-    engine::DataChunk chunk;
-    ~Appender() { duckdb_appender_destroy(&handle); }
-};
-
-std::string column(std::size_t channel)
+std::string match_sql(const ScalarExpression& expression, std::size_t left_width, std::size_t right_width)
 {
-    return "c" + std::to_string(channel);
+    using Op = ScalarExpression::Op;
+    const auto operand = [&](const ScalarExpression& input) {
+        if (input.operation != Op::input || input.channel >= left_width + right_width) {
+            throw std::invalid_argument("Trino outer join comparison requires bound input symbols");
+        }
+        return input.channel < left_width ? "l." + column_name(input.channel) : "r." + column_name(input.channel - left_width);
+    };
+    if (expression.operation == Op::negate && expression.arguments.size() == 1) {
+        return "NOT (" + match_sql(expression.arguments.front(), left_width, right_width) + ')';
+    }
+    if (expression.arguments.size() != 2 || (expression.operation != Op::equal &&
+        expression.operation != Op::less && expression.operation != Op::less_equal)) {
+        throw std::invalid_argument("Unsupported Trino outer join match predicate");
+    }
+    const auto operation = expression.operation == Op::equal ? " = " : expression.operation == Op::less ? " < " : " <= ";
+    return operand(expression.arguments[0]) + operation + operand(expression.arguments[1]);
 }
 
-void initialize_table(duckdb_connection connection, const char* name, std::size_t width, Appender& appender)
+std::string join_sql(const BigintJoinPlan& plan, const std::string& left_relation, const std::string& right_relation,
+                     const std::vector<std::size_t>& channels, bool rename_columns, const std::string& residual = {})
 {
-    auto sql = std::string("CREATE TEMP TABLE ") + name + " (";
-    for (std::size_t channel = 0; channel < width; ++channel) {
-        if (channel != 0) {
-            sql += ", ";
+    const auto column = [&](std::size_t channel) {
+        return channel < plan.left.width ? "l." + column_name(channel) : "r." + column_name(channel - plan.left.width);
+    };
+    std::string sql = "SELECT ";
+    for (std::size_t i = 0; i < channels.size(); ++i) {
+        if (i != 0) sql += ", ";
+        sql += column(channels[i]);
+        if (rename_columns) sql += " AS " + column_name(i);
+    }
+    sql += " FROM " + (plan.left.distinct ? "(SELECT DISTINCT * FROM " + left_relation + ") l" : left_relation + " l");
+    if (plan.null_aware_anti) {
+        return sql + " WHERE l." + column_name(plan.left.keys.front()) + " NOT IN (SELECT r." +
+            column_name(plan.right.keys.front()) + " FROM " + right_relation + " r)";
+    }
+    if (plan.left.keys.empty()) {
+        sql += " CROSS JOIN " + right_relation + " r";
+        if (!residual.empty()) sql += " WHERE " + residual;
+        return sql;
+    }
+    sql += plan.left_outer ? " LEFT JOIN " : plan.right_outer ? " RIGHT JOIN " : " INNER JOIN ";
+    sql += right_relation + " r ON ";
+    for (std::size_t i = 0; i < plan.left.keys.size(); ++i) {
+        if (i != 0) sql += " AND ";
+        sql += "l." + column_name(plan.left.keys[i]) + " = r." + column_name(plan.right.keys[i]);
+    }
+    if (plan.match_filter) {
+        sql += " AND (" + match_sql(*plan.match_filter, plan.left.width, plan.right.width) + ')';
+    }
+    if (!residual.empty()) sql += " WHERE " + residual;
+    return sql;
+}
+
+std::optional<std::string> residual_sql(const ScalarExpression& expr, const BigintJoinPlan& plan)
+{
+    using Op = ScalarExpression::Op;
+    const auto operand = [&](const ScalarExpression& input) -> std::optional<std::string> {
+        if (input.operation == Op::input) {
+            const auto channel = input.channel;
+            if (channel >= plan.left.width + plan.right.width) return std::nullopt;
+            return channel < plan.left.width ? "l." + column_name(channel) : "r." + column_name(channel - plan.left.width);
         }
-        sql += column(channel) + " BIGINT";
+        if (input.operation != Op::constant) return std::nullopt;
+        if (const auto* value = std::get_if<std::string>(&input.constant)) {
+            // Trino VARCHAR 通过 Page 以字节序列传输，避免 SQL 转义和文本排序规则。
+            constexpr char digits[] = "0123456789ABCDEF";
+            std::string hex;
+            hex.reserve(value->size() * 2);
+            for (const unsigned char byte : *value) {
+                hex += digits[byte >> 4];
+                hex += digits[byte & 15];
+            }
+            return "from_hex('" + hex + "')";
+        }
+        if (std::holds_alternative<std::monostate>(input.constant)) return "NULL";
+        // 此处只绑定无算术的比较项，不能改变 Trino 的溢出或短路语义。
+        const auto number = bind_unscaled_sql(input, {});
+        return number ? std::optional<std::string>(number->sql) : std::nullopt;
+    };
+    if (expr.operation == Op::conjunction || expr.operation == Op::disjunction) {
+        const auto* op = expr.operation == Op::conjunction ? " AND " : " OR ";
+        std::string result;
+        for (const auto& argument : expr.arguments) {
+            const auto term = residual_sql(argument, plan);
+            if (!term) return std::nullopt;
+            if (!result.empty()) result += op;
+            result += *term;
+        }
+        return '(' + result + ')';
     }
-    sql += ")";
-    if (duckdb_query(connection, sql.c_str(), nullptr) != DuckDBSuccess ||
-        duckdb_appender_create(connection, nullptr, name, &appender.handle) != DuckDBSuccess) {
-        throw std::runtime_error("Could not initialize the DuckDB join input table");
+    if (expr.operation == Op::negate && expr.arguments.size() == 1) {
+        if (const auto term = residual_sql(expr.arguments.front(), plan)) return "NOT (" + *term + ')';
+        return std::nullopt;
     }
-    std::vector<duckdb_logical_type> types(width);
-    auto type = duckdb_create_logical_type(DUCKDB_TYPE_BIGINT);
-    if (!type) {
-        throw std::runtime_error("Could not create the DuckDB BIGINT type");
+    if (expr.operation == Op::in && expr.arguments.size() > 1) {
+        const auto value = operand(expr.arguments.front());
+        if (!value) return std::nullopt;
+        std::string sql = *value + " IN (";
+        for (std::size_t index = 1; index < expr.arguments.size(); ++index) {
+            const auto item = operand(expr.arguments[index]);
+            if (!item) return std::nullopt;
+            if (index != 1) sql += ", ";
+            sql += *item;
+        }
+        return sql + ')';
     }
-    std::fill(types.begin(), types.end(), type);
-    appender.chunk.handle = duckdb_create_data_chunk(types.data(), types.size());
-    duckdb_destroy_logical_type(&type);
-    if (!appender.chunk.handle) {
-        throw std::runtime_error("Could not create a DuckDB join input chunk");
+    if ((expr.operation == Op::equal || expr.operation == Op::less || expr.operation == Op::less_equal) &&
+        expr.arguments.size() == 2) {
+        const auto left = operand(expr.arguments[0]);
+        const auto right = operand(expr.arguments[1]);
+        if (!left || !right) return std::nullopt;
+        const auto* operation = expr.operation == Op::equal ? " = " : expr.operation == Op::less ? " < " : " <= ";
+        return *left + operation + *right;
     }
+    return std::nullopt;
+}
+
+bool direct_group_keys(const GroupedAggregationPlan& group)
+{
+    return group.keys.size() == group.key_channels.size() &&
+           std::none_of(group.key_expressions.begin(), group.key_expressions.end(), [](const auto& key) { return key; });
+}
+
+std::optional<std::string> distinct_projection(const GroupedAggregationPlan& group, const std::vector<BlockType>& output)
+{
+    if (!direct_group_keys(group) || group.raw_input || group.filter || group.output_filter || !group.constraints.empty() ||
+        !group.aggregates.empty() || group.key_channels.empty() || output.empty() || output.size() != group.outputs.size()) {
+        return std::nullopt;
+    }
+    std::string sql = "SELECT DISTINCT ";
+    std::vector<bool> used(group.key_channels.size());
+    for (std::size_t index = 0; index < group.outputs.size(); ++index) {
+        const auto& binding = group.outputs[index];
+        if (binding.expression || binding.channel >= used.size()) return std::nullopt;
+        const auto channel = group.key_channels.at(binding.channel);
+        if (binding.type != output[index] || binding.type != group.input_layout.at(channel)) return std::nullopt;
+        used[binding.channel] = true;
+        if (index) sql += ", ";
+        sql += column_name(channel) + " AS " + column_name(index);
+    }
+    // 移除未输出的键会错误合并不同的组。
+    if (std::find(used.begin(), used.end(), false) != used.end()) return std::nullopt;
+    return sql;
+}
+
+void append_item(std::string& list, const std::string& value)
+{
+    if (!list.empty()) list += ", ";
+    list += value;
+}
+
+std::optional<std::string> final_join_input(const GroupedAggregationPlan& group, const std::vector<BlockType>& layout,
+                                           const std::string& relation)
+{
+    const auto bound = FinalAggregationPlan::bind_group(group, relation);
+    if (!bound || bound->output.size() != layout.size()) return std::nullopt;
+    std::string projection;
+    for (std::size_t index = 0; index < layout.size(); ++index) {
+        const auto& output = bound->output[index];
+        const auto& expression = *output.expression;
+        if (expression.operation != ScalarExpression::Op::input || output.type != layout[index] ||
+            output.type != bound->intermediate.at(expression.channel)) {
+            return std::nullopt;
+        }
+        append_item(projection, "grouped.a" + std::to_string(expression.channel) + " AS " + column_name(index));
+    }
+    return "(SELECT " + projection + " FROM (" + bound->sql + ") grouped)";
+}
+
+std::optional<std::string> boolean_sql(const ScalarExpression& input, const std::vector<BlockType>& layout)
+{
+    using Op = ScalarExpression::Op;
+    switch (input.operation) {
+        case Op::input:
+            if (input.channel < layout.size() && layout[input.channel] == BlockType::bit_array) {
+                return column_name(input.channel);
+            }
+            break;
+        case Op::constant:
+            if (std::holds_alternative<std::monostate>(input.constant)) return "NULL::BOOLEAN";
+            if (const auto* value = std::get_if<Int128>(&input.constant); value && value->high == 0 && value->low <= 1) {
+                return value->low ? "TRUE" : "FALSE";
+            }
+            break;
+        case Op::negate:
+            if (input.arguments.size() == 1) {
+                if (const auto value = boolean_sql(input.arguments.front(), layout)) return "NOT (" + *value + ')';
+            }
+            break;
+        case Op::coalesce: {
+            std::string args;
+            for (const auto& argument : input.arguments) {
+                const auto value = boolean_sql(argument, layout);
+                if (!value) return std::nullopt;
+                append_item(args, *value);
+            }
+            if (!args.empty()) return "COALESCE(" + args + ')';
+            break;
+        }
+        default: break;
+    }
+    return std::nullopt;
+}
+
+std::optional<std::string> distinct_join_input(const GroupedAggregationPlan& group,
+                                              const std::vector<ProjectionBinding>& projection,
+                                              const std::vector<BlockType>& layout, std::int64_t unique_id_base,
+                                              const std::string& source)
+{
+    std::vector<BlockType> distinct_layout;
+    for (const auto& binding : group.outputs) distinct_layout.push_back(binding.type);
+    const auto distinct = distinct_projection(group, distinct_layout);
+    if (!distinct || projection.size() != layout.size()) return std::nullopt;
+
+    std::string columns;
+    bool has_unique_id = false;
+    for (std::size_t channel = 0; channel < projection.size(); ++channel) {
+        const auto& binding = projection[channel];
+        if (binding.type != layout[channel]) return std::nullopt;
+        std::string value;
+        if (!binding.expression) {
+            if (has_unique_id || binding.type != BlockType::long_array) return std::nullopt;
+            has_unique_id = true;
+            value = "CASE WHEN row_id < " + std::to_string(unique_row_id_limit) + " THEN (" +
+                std::to_string(unique_id_base) + ")::BIGINT + row_id ELSE error('Trino unique row ID overflow') END";
+        } else if (binding.expression->operation == ScalarExpression::Op::input) {
+            const auto input = binding.expression->channel;
+            if (input >= distinct_layout.size() || distinct_layout[input] != binding.type) return std::nullopt;
+            value = column_name(input);
+        } else {
+            if (binding.type != BlockType::bit_array) return std::nullopt;
+            const auto flag = boolean_sql(*binding.expression, distinct_layout);
+            if (!flag) return std::nullopt;
+            value = *flag;
+        }
+        append_item(columns, value + " AS " + column_name(channel));
+    }
+    if (!has_unique_id) return std::nullopt;
+    // ID 在 FINAL 去重之后生成。即使投影移除了原来的键，结果仍保留每个 distinct 组。
+    return "(SELECT " + columns + " FROM (SELECT *, row_number() OVER () - 1 AS row_id FROM (" +
+        *distinct + " FROM " + source + ") distinct_input) numbered_input)";
+}
+
+bool bind_boolean_count_group(std::string& sql, std::vector<BlockType>& layout, const GroupedAggregationPlan& group)
+{
+    if (!direct_group_keys(group) || group.input_layout != layout || group.keys.empty() || group.aggregates.empty() ||
+        group.outputs.empty() || group.output_filter || !group.constraints.empty()) {
+        return false;
+    }
+    std::string keys;
+    std::string select;
+    std::vector<BlockType> intermediate = group.keys;
+    for (std::size_t index = 0; index < group.keys.size(); ++index) {
+        const auto channel = group.key_channels[index];
+        if (channel >= layout.size() || layout[channel] != group.keys[index]) return false;
+        append_item(keys, column_name(channel));
+        append_item(select, column_name(channel) + " AS " + column_name(index));
+    }
+    for (const auto& aggregate : group.aggregates) {
+        using Kind = GroupedAggregationPlan::Aggregate::Kind;
+        std::string value;
+        if (aggregate.kind == Kind::bool_or && aggregate.input && aggregate.result_block == BlockType::bit_array) {
+            const auto input = boolean_sql(*aggregate.input, layout);
+            if (!input) return false;
+            value = "bool_or(" + *input + ')';
+        } else if (aggregate.kind == Kind::count && (group.partial || group.raw_input) &&
+                   !aggregate.input && aggregate.result_block == BlockType::long_array) {
+            value = "count(*)";
+        } else {
+            return false;
+        }
+        append_item(select, value + " AS " + column_name(intermediate.size()));
+        intermediate.push_back(aggregate.result_block);
+    }
+    std::string filter;
+    if (group.filter) {
+        if (!group.partial && !group.raw_input) return false;
+        const auto predicate = boolean_sql(*group.filter, layout);
+        if (!predicate) return false;
+        filter = " WHERE " + *predicate;
+    }
+    std::vector<BlockType> output;
+    std::string projection;
+    for (const auto& binding : group.outputs) {
+        if (binding.expression || binding.channel >= intermediate.size() || binding.type != intermediate[binding.channel]) {
+            return false;
+        }
+        append_item(projection, column_name(binding.channel) + " AS " + column_name(output.size()));
+        output.push_back(binding.type);
+    }
+    sql = "SELECT " + projection + " FROM (SELECT " + select + " FROM (" + sql + ") input" + filter +
+        " GROUP BY " + keys + ") grouped";
+    layout = std::move(output);
+    return true;
+}
+
+void bind_partial_aggregation(JoinPipelinePlan& plan, const GroupedAggregationPlan& group)
+{
+    if (!group.partial || group.input_layout != plan.output) return;
+    if (group.aggregates.empty()) {
+        std::vector<BlockType> layout;
+        for (const auto& binding : group.outputs) layout.push_back(binding.type);
+        if (const auto select = distinct_projection(group, layout)) {
+            plan.sql = *select + " FROM (" + plan.sql + ") joined";
+            plan.output = std::move(layout);
+            plan.partial_aggregation = true;
+            ++plan.aggregations;
+        }
+        return;
+    }
+    if (!group.keys.empty() || !direct_group_keys(group) || group.raw_input || group.filter || group.output_filter ||
+        !group.constraints.empty()) return;
+    std::vector<std::string> aggregates;
+    for (const auto& aggregate : group.aggregates) {
+        using Kind = GroupedAggregationPlan::Aggregate::Kind;
+        if ((aggregate.kind != Kind::sum_decimal && aggregate.kind != Kind::avg_decimal) || !aggregate.input) return;
+        const auto value = bind_unscaled_sql(*aggregate.input, [&](const ScalarExpression& input) -> std::optional<UnscaledSql> {
+            const auto type = plan.output.at(input.channel);
+            if (!input.precision || (type != BlockType::long_array && type != BlockType::int128_array)) {
+                return std::nullopt;
+            }
+            return UnscaledSql{column_name(input.channel) + "::HUGEINT", input.precision};
+        });
+        if (!value) return;
+        const auto* function = aggregate.kind == Kind::sum_decimal ? "xduckdb_partial_sum(" : "xduckdb_partial_avg(";
+        aggregates.push_back(function + value->sql + ')');
+    }
+    std::string output;
+    std::vector<BlockType> layout;
+    for (const auto& binding : group.outputs) {
+        if (binding.expression || binding.type != BlockType::variable_width) return;
+        if (!output.empty()) output += ", ";
+        output += aggregates.at(binding.channel);
+        layout.push_back(binding.type);
+    }
+    if (output.empty()) return;
+    plan.sql = "SELECT " + output + " FROM (" + plan.sql + ") joined";
+    plan.output = std::move(layout);
+    plan.partial_aggregation = true;
+    ++plan.aggregations;
 }
 
 }
 
 struct BigintJoin::State {
-    State(duckdb_connection connection, const protocol::BigintJoinPlan& input) : connection(connection), plan(input)
+    State(duckdb_connection connection, const plan::BigintJoinPlan& input) : connection(connection), plan(input)
     {
-        initialize_table(connection, "xduckdb_join_l", plan.left.width, appenders[0]);
-        initialize_table(connection, "xduckdb_join_r", plan.right.width, appenders[1]);
+        if ((plan.left.keys.empty() && (plan.left_outer || plan.right_outer)) ||
+            (plan.left_outer && plan.right_outer) || plan.left.keys.size() != plan.right.keys.size() ||
+            (plan.null_aware_anti && (plan.left.keys.size() != 1 || plan.left_outer || plan.right_outer || plan.filter ||
+                std::any_of(plan.projection.begin(), plan.projection.end(), [&](auto key) { return key >= plan.left.width; }))) ||
+            std::any_of(plan.left.keys.begin(), plan.left.keys.end(), [&](auto key) { return key >= plan.left.width; }) ||
+            std::any_of(plan.right.keys.begin(), plan.right.keys.end(), [&](auto key) { return key >= plan.right.width; })) {
+            throw std::invalid_argument("Invalid DuckDB join key layout");
+        }
+        if (plan.left.layout.empty()) plan.left.layout.assign(plan.left.width, BlockType::long_array);
+        if (plan.right.layout.empty()) plan.right.layout.assign(plan.right.width, BlockType::long_array);
+        tables[0].emplace(connection, "xduckdb_join_l", plan.left.layout);
+        tables[1].emplace(connection, "xduckdb_join_r", plan.right.layout);
+        auto layout = plan.projection;
+        if (plan.filter) {
+            // 剩余谓词可能引用不在输出中的列，按左右输入的原通道顺序绑定。
+            layout.clear();
+            for (std::size_t channel = 0; channel < plan.left.width + plan.right.width; ++channel) {
+                layout.push_back(channel);
+            }
+        }
+        query_channels = std::move(layout);
+        for (const auto channel : query_channels) {
+            output_types.push_back(channel < plan.left.width ? plan.left.layout.at(channel)
+                : plan.right.layout.at(channel - plan.left.width));
+        }
     }
-
-    ~State() { duckdb_destroy_result(&result); }
 
     void start()
     {
-        for (auto& appender : appenders) {
-            if (duckdb_appender_destroy(&appender.handle) != DuckDBSuccess) {
-                throw std::runtime_error("Could not finish the DuckDB join input");
-            }
+        for (auto& table : tables) {
+            table->finish();
         }
-        std::string sql = "SELECT ";
-        for (std::size_t index = 0; index < plan.projection.size(); ++index) {
-            if (index != 0) {
-                sql += ", ";
-            }
-            const auto channel = plan.projection[index];
-            sql += channel < plan.left.width ? "l." + column(channel) : "r." + column(channel - plan.left.width);
-        }
-        sql += " FROM xduckdb_join_l l INNER JOIN xduckdb_join_r r ON l." + column(plan.left.key) + " = r." + column(plan.right.key);
-        duckdb_prepared_statement prepared = nullptr;
-        auto status = duckdb_prepare(connection, sql.c_str(), &prepared);
-        if (status == DuckDBSuccess) {
-            status = duckdb_execute_prepared_streaming(prepared, &result);
-        }
-        duckdb_destroy_prepare(&prepared);
-        if (status != DuckDBSuccess) {
-            throw std::runtime_error("DuckDB could not execute the partitioned BIGINT join");
-        }
-        started = true;
+        const auto sql = join_sql(plan, "xduckdb_join_l", "xduckdb_join_r", query_channels, false);
+        stream.emplace(connection, sql, output_types);
     }
 
     duckdb_connection connection;
-    protocol::BigintJoinPlan plan;
-    std::array<Appender, 2> appenders;
-    duckdb_result result{};
-    std::uint64_t rows = 0;
-    bool started = false;
+    plan::BigintJoinPlan plan;
+    std::array<std::optional<engine::TemporaryTable>, 2> tables;
+    std::vector<std::size_t> query_channels;
+    std::vector<BlockType> output_types;
+    std::optional<engine::ProjectionStream> stream;
+    bool scalar_right_seen = false;
 };
 
-BigintJoin::BigintJoin(duckdb_connection connection, const protocol::BigintJoinPlan& plan)
+BigintJoin::BigintJoin(duckdb_connection connection, const plan::BigintJoinPlan& plan)
     : state_(std::make_unique<State>(connection, plan)) {}
 
 BigintJoin::~BigintJoin() = default;
 
-void BigintJoin::append(bool left, const protocol::BigintPage& page)
+void BigintJoin::append(bool left, const protocol::ProjectionPage& page)
 {
     const auto& input = left ? state_->plan.left : state_->plan.right;
-    if (state_->started || page.empty() || page.size() != input.width ||
-        page.front().size() > max_input_rows - state_->rows ||
-        std::any_of(page.begin(), page.end(), [&](const auto& column) { return column.size() != page.front().size(); })) {
-        throw std::invalid_argument("BIGINT join input differs from its layout or exceeds the per-Task row limit");
-    }
-    state_->rows += page.front().size();
-    auto& appender = state_->appenders[left ? 0 : 1];
-    const auto chunk = appender.chunk.handle;
-    const auto capacity = duckdb_vector_size();
-    for (std::size_t start = 0; start < page.front().size(); start += capacity) {
-        const auto count = std::min<std::size_t>(capacity, page.front().size() - start);
-        duckdb_data_chunk_reset(chunk);
-        for (std::size_t channel = 0; channel < page.size(); ++channel) {
-            const auto vector = duckdb_data_chunk_get_vector(chunk, channel);
-            auto* values = static_cast<std::int64_t*>(duckdb_vector_get_data(vector));
-            duckdb_vector_ensure_validity_writable(vector);
-            auto* validity = duckdb_vector_get_validity(vector);
-            for (std::size_t row = 0; row < count; ++row) {
-                const auto& value = page[channel][start + row];
-                if (value) {
-                    values[row] = *value;
-                } else {
-                    duckdb_validity_set_row_invalid(validity, row);
-                }
-            }
+    require_projection_layout(page, input.layout);
+    const auto rows = std::visit([](const auto& column) { return column.size(); }, page.front());
+    if (!left && input.keys.empty() && rows != 0) {
+        if (rows != 1 || state_->scalar_right_seen) {
+            throw std::invalid_argument("Trino CROSS JOIN requires a scalar right input");
         }
-        duckdb_data_chunk_set_size(chunk, count);
-        if (duckdb_append_data_chunk(appender.handle, chunk) != DuckDBSuccess) {
-            throw std::runtime_error("Could not append a DuckDB join input chunk");
-        }
+        state_->scalar_right_seen = true;
     }
+    state_->tables[left ? 0 : 1]->append(page);
 }
 
-std::optional<protocol::BigintPage> BigintJoin::next()
+std::optional<iceberg::ProjectedRows> BigintJoin::next()
 {
-    if (!state_->started) {
+    if (!state_->stream) {
         state_->start();
     }
-    const engine::DataChunk chunk(duckdb_fetch_chunk(state_->result));
-    if (!chunk.handle) {
-        if (duckdb_result_error(&state_->result)) {
-            throw std::runtime_error("DuckDB join failed while fetching a chunk");
-        }
-        return std::nullopt;
+    auto rows = state_->stream->next();
+    if (!rows || !state_->plan.filter) {
+        return rows;
     }
-    return engine::read_bigint_chunk(chunk.handle);
+    const auto& page = rows->columns;
+    std::vector<std::size_t> selected;
+    selected.reserve(rows->count);
+    for (std::size_t row = 0; row < rows->count; ++row) {
+        const auto match = engine::evaluate_numeric(*state_->plan.filter, page, row);
+        if (match && match->low != 0) {
+            selected.push_back(row);
+        }
+    }
+    ProjectionPage output;
+    output.reserve(state_->plan.projection.size());
+    for (const auto channel : state_->plan.projection) {
+        output.push_back(std::visit([&](const auto& values) -> ProjectionColumn {
+            std::decay_t<decltype(values)> projected;
+            projected.reserve(selected.size());
+            for (const auto row : selected) {
+                projected.push_back(values[row]);
+            }
+            return projected;
+        }, page[channel]));
+    }
+    return iceberg::ProjectedRows{std::move(output), selected.size()};
+}
+
+std::string JoinPipelinePlan::broadcast_table_name(std::size_t channel)
+{
+    return "xduckdb_broadcast_" + std::to_string(channel);
+}
+
+std::optional<JoinPipelinePlan> JoinPipelinePlan::bind(const BigintScanPlan& plan, bool partial_aggregation,
+                                                       std::int64_t unique_id_base, bool final_aggregation)
+{
+    if (plan.joins.empty()) return std::nullopt;
+    JoinPipelinePlan result;
+    // 同一 Fragment 的 Task 可能先消费不同的广播。先接收所有广播可解除彼此的确认依赖。
+    result.materialize_broadcasts = std::count_if(plan.joins.begin(), plan.joins.end(),
+        [](const auto& join) { return join.right.broadcast; }) > 1 ||
+        std::any_of(plan.joins.begin(), plan.joins.end(),
+            [](const auto& join) { return join.right.broadcast && join.left.keys.empty(); });
+    const auto source = [&](const JoinInput& input) {
+        const auto channel = result.sources.size();
+        result.sources.push_back(input);
+        if (result.materializes(channel)) return broadcast_table_name(channel);
+        return std::string(engine::RemotePageStream::function_name) + '(' + std::to_string(channel) + ')';
+    };
+    auto first = plan.joins.front().left;
+    std::string preceding;
+    if (plan.upstream_aggregation && !plan.aggregate_join_right) {
+        const auto& upstream = *plan.upstream_aggregation;
+        if (!plan.join_input_projection.empty() || !plan.scan_output.empty() || plan.scan_filter ||
+            !plan.scan_constraints.empty()) {
+            return std::nullopt;
+        }
+        const auto output_layout = first.layout;
+        first.layout = upstream.input_layout;
+        first.width = first.layout.size();
+        if (partial_aggregation && upstream.partial && first.fragment.empty()) {
+            const auto relation = source(first);
+            if (const auto select = distinct_projection(upstream, output_layout)) {
+                preceding = '(' + *select + " FROM " + relation + ')';
+            } else if (const auto aggregate = bind_partial_scan_input(upstream, plan.columns, output_layout, relation)) {
+                preceding = *aggregate;
+            }
+        } else if (final_aggregation && !upstream.partial && !first.fragment.empty()) {
+            if (const auto aggregate = final_join_input(upstream, output_layout, source(first))) {
+                preceding = *aggregate;
+            }
+        }
+        if (preceding.empty()) return std::nullopt;
+        result.aggregate_input = true;
+        ++result.aggregations;
+    } else {
+        preceding = source(first);
+    }
+    for (std::size_t index = 0; index < plan.joins.size(); ++index) {
+        const auto& join = plan.joins[index];
+        if (join.left.keys.empty() && (!join.right.broadcast || join.previous_output_on_right ||
+            (index == 0 && plan.aggregate_join_right))) {
+            return std::nullopt;
+        }
+        const auto residual = join.filter ? residual_sql(*join.filter, join) : std::optional<std::string>("");
+        if (!residual) return std::nullopt;
+        std::string incoming;
+        if (index == 0 && plan.upstream_aggregation && plan.aggregate_join_right) {
+            const auto& group = *plan.upstream_aggregation;
+            if (!partial_aggregation || group.partial || join.previous_output_on_right || join.right.fragment.empty() ||
+                !plan.output_projection.empty()) {
+                return std::nullopt;
+            }
+            auto remote = join.right;
+            remote.layout = group.input_layout;
+            remote.width = remote.layout.size();
+            auto right = distinct_join_input(group, plan.join_input_projection, join.right.layout, unique_id_base, source(remote));
+            if (!right) return std::nullopt;
+            incoming = std::move(*right);
+            result.aggregate_input = true;
+            ++result.aggregations;
+        } else {
+            incoming = source(join.previous_output_on_right ? join.left : join.right);
+        }
+        const auto& left = join.previous_output_on_right ? incoming : preceding;
+        const auto& right = join.previous_output_on_right ? preceding : incoming;
+        result.sql = join_sql(join, left, right, join.projection, true, *residual);
+        preceding = '(' + result.sql + ')';
+    }
+    const auto& last = plan.joins.back();
+    for (const auto channel : last.projection) {
+        result.output.push_back(channel < last.left.width ? last.left.layout.at(channel)
+            : last.right.layout.at(channel - last.left.width));
+    }
+    if (partial_aggregation && plan.grouped_aggregation && !plan.top_n_after_aggregation && plan.constant_rows.empty()) {
+        if (plan.intermediate_aggregation && plan.finalize_local_aggregation && plan.grouped_aggregation->partial) {
+            auto sql = result.sql;
+            auto output = result.output;
+            if (bind_boolean_count_group(sql, output, *plan.intermediate_aggregation) &&
+                bind_boolean_count_group(sql, output, *plan.finalize_local_aggregation) &&
+                bind_boolean_count_group(sql, output, *plan.grouped_aggregation)) {
+                result.sql = std::move(sql);
+                result.output = std::move(output);
+                result.partial_aggregation = true;
+                result.aggregations += 3;
+            }
+        } else if (!plan.intermediate_aggregation && !plan.finalize_local_aggregation) {
+            bind_partial_aggregation(result, *plan.grouped_aggregation);
+        }
+    }
+    return result;
+}
+
+JoinPipeline::JoinPipeline(duckdb_connection connection, const JoinPipelinePlan& plan) : plan_(plan)
+{
+    sources_.resize(plan.sources.size());
+    for (std::size_t channel = 0; channel < plan.sources.size(); ++channel) {
+        if (!plan.materializes(channel)) {
+            sources_[channel] = std::make_unique<engine::RemotePageStream>(connection, plan.sources[channel].layout, channel);
+        }
+    }
+    pipeline_.emplace(connection, plan.sql, engine::QueryPipeline::Planning::preserve_join_order);
+}
+
+bool JoinPipeline::waiting() const
+{
+    return std::any_of(sources_.begin(), sources_.end(), [](const auto& source) { return source && source->waiting(); });
 }
 
 }

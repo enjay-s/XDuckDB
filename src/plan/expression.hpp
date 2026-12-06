@@ -1,0 +1,40 @@
+#pragma once
+
+#include "protocol/bigint_page.hpp"
+
+namespace xduckdb::plan {
+
+using protocol::Int128;
+
+using ExpressionConstant = std::variant<std::monostate, Int128, std::string>;
+
+// 日期为 epoch days，DECIMAL 为未缩放整数。表达式持有常量，输入字符串引用当前批次。
+struct ScalarExpression {
+    enum class Op { input, constant, equal, less, less_equal, multiply, conjunction, disjunction,
+                    negate, is_null, in, searched_case, add, subtract, cast, divide_round, year, like, divide_decimal,
+                    coalesce, substring };
+    Op operation;
+    std::size_t channel = 0;
+    ExpressionConstant constant;
+    std::uint8_t precision = 0;
+    std::vector<ScalarExpression> arguments;
+    std::uint8_t left_shift = 0;
+    std::uint8_t right_shift = 0;
+    std::optional<char> escape;
+    std::uint8_t reduce_scale = 0;
+};
+
+struct ScanRange {
+    ExpressionConstant lower;
+    ExpressionConstant upper;
+    bool include_lower;
+    bool include_upper;
+};
+
+struct ScanDomain {
+    std::size_t channel;
+    bool null_allowed;
+    std::vector<ScanRange> ranges;
+};
+
+}

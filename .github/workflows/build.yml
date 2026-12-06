@@ -22,6 +22,8 @@ jobs:
         run: CMAKE_BUILD_PARALLEL_LEVEL=2 cmake --build build/release --parallel 2
       - name: 组件测试
         run: ctest --test-dir build/release --output-on-failure
+      - name: TPC-H 对账合同
+        run: PYTHONDONTWRITEBYTECODE=1 python3 tests/tpch_result_comparison.py
       - name: 下载并校验公开测试依赖
         shell: bash
         run: |
@@ -54,6 +56,12 @@ jobs:
             https://extensions.duckdb.org/v2.0.0/linux_amd64/httpfs.duckdb_extension.gz \
             ee6c7d7e60a5da1b6f6bf6156b4298b55ddce0496a5bfe628bd6ab6d47eb8e3e
           gzip -dk httpfs.duckdb_extension.gz
+      - name: 慢速 S3 扫描期间的 Task HTTP 可用性
+        working-directory: build/release
+        run: |
+          PYTHONDONTWRITEBYTECODE=1 python3 ../../tests/local_worker_http.py \
+            "$PWD/xduckdb-local-worker" "$PWD/iceberg_split_test" \
+            ../../test/localrun/ci-deps/httpfs.duckdb_extension
       - name: 原版 Java Page 字节对照
         run: |
           bash tests/page-oracle.sh test/localrun/ci-deps/trino-server-484/lib \
@@ -65,6 +73,13 @@ jobs:
             --worker build/release/xduckdb-local-worker \
             --output-dir test/localrun/ci-iceberg-jdbc \
             --position-delete --schema-evolution --identity-partitions
+      - name: 获取 Trino 484 的公开 TPC-H SQL
+        uses: actions/checkout@v4
+        with:
+          repository: trinodb/trino
+          ref: e2d50bb733e193607c44be84ad80ce2430ba1d01
+          path: test/localrun/ci-deps/trino-source
+          persist-credentials: false
       - name: REST/S3、HTTPS 交换与 Worker 恢复
         shell: bash
         run: |
@@ -80,6 +95,34 @@ jobs:
             --httpfs test/localrun/ci-deps/httpfs.duckdb_extension \
             --output-dir test/localrun/ci-iceberg-s3 \
             --tls --worker-loss --position-delete --schema-evolution --identity-partitions
+      - name: TPC-H Q1–Q22 全数据 Stage 对照
+        run: |
+          python3 deploy/java-reference/run_tpch_iceberg.py \
+            --trino-server test/localrun/ci-deps/trino-server-484 \
+            --trino-source test/localrun/ci-deps/trino-source \
+            --worker build/release/xduckdb-local-worker \
+            --output-dir test/localrun/ci-tpch-tiny \
+            --source-schema tiny
+      - name: REST/S3 上的 TPC-H SF1
+        env:
+          XDUCKDB_MAX_ACTIVE_TASKS: '48'
+          XDUCKDB_EXCHANGE_REQUEST_BYTES: '1048576'
+          XDUCKDB_SCAN_AGGREGATION: 'true'
+          XDUCKDB_FINAL_AGGREGATION: 'true'
+          XDUCKDB_JOIN_PIPELINE: 'true'
+        run: |
+          python3 deploy/java-reference/run_tpch_iceberg.py \
+            --trino-server test/localrun/ci-deps/trino-server-484 \
+            --trino-source test/localrun/ci-deps/trino-source \
+            --worker build/release/xduckdb-local-worker \
+            --output-dir test/localrun/ci-tpch-sf1-rest \
+            --source-schema sf1 --require-scan-aggregation q01 --require-final-aggregation q01 \
+            --require-join-input-aggregation q03:2 --require-join-input-aggregation q20:3 \
+            --require-join-pipeline q09:3 --require-join-pipeline q13:4 \
+            --require-join-aggregation q19:1 --require-join-aggregation q21:2 --require-join-aggregation q21:4 \
+            --concurrency 4 --concurrent-rounds 8 \
+            --seaweedfs test/localrun/ci-deps/weed \
+            --httpfs test/localrun/ci-deps/httpfs.duckdb_extension
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -91,6 +134,16 @@ jobs:
             test/localrun/ci-iceberg-s3/identity.json
             test/localrun/ci-iceberg-s3/java-fixture.json
             test/localrun/ci-iceberg-s3/native-differential.json
+            test/localrun/ci-tpch-tiny/identity.json
+            test/localrun/ci-tpch-tiny/fixture.json
+            test/localrun/ci-tpch-tiny/probes.json
+            test/localrun/ci-tpch-tiny/cases.jsonl
+            test/localrun/ci-tpch-sf1-rest/identity.json
+            test/localrun/ci-tpch-sf1-rest/fixture.json
+            test/localrun/ci-tpch-sf1-rest/probes.json
+            test/localrun/ci-tpch-sf1-rest/cases.jsonl
+            test/localrun/ci-tpch-sf1-rest/concurrent.jsonl
+            test/localrun/ci-tpch-sf1-rest/post-load.json
 
   java-reference:
     runs-on: ubuntu-24.04

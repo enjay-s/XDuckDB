@@ -1,0 +1,67 @@
+#include "plan/types.hpp"
+
+#include <charconv>
+#include <stdexcept>
+
+namespace xduckdb::plan::detail {
+
+using namespace protocol;
+
+iceberg::ColumnProjection scan_type(std::string_view type)
+{
+    using iceberg::ColumnType;
+    if (type == "bigint") return {0, ColumnType::bigint};
+    if (type == "varchar") return {0, ColumnType::varchar};
+    if (type == "integer") return {0, ColumnType::integer};
+    if (type == "date") return {0, ColumnType::date};
+    constexpr std::string_view prefix = "decimal(";
+    if (type.size() > prefix.size() && type.substr(0, prefix.size()) == prefix && type.back() == ')') {
+        const auto comma = type.find(',', prefix.size());
+        if (comma != std::string_view::npos) {
+            unsigned precision = 0, scale = 0;
+            const auto width = std::from_chars(type.data() + prefix.size(), type.data() + comma, precision);
+            const auto fraction = std::from_chars(type.data() + comma + 1, type.data() + type.size() - 1, scale);
+            if (width.ec == std::errc{} && width.ptr == type.data() + comma &&
+                fraction.ec == std::errc{} && fraction.ptr == type.data() + type.size() - 1 &&
+                precision >= 1 && precision <= 38 && scale <= precision) {
+                return {0, ColumnType::decimal, false, static_cast<std::uint8_t>(precision),
+                        static_cast<std::uint8_t>(scale)};
+            }
+        }
+    }
+    throw std::invalid_argument("Unsupported Trino scan type: " + std::string(type));
+}
+
+BlockType block_type(std::string_view type)
+{
+    if (type == "varbinary") return BlockType::variable_width;
+    if (type == "boolean") return BlockType::bit_array;
+    const auto column = scan_type(type);
+    using iceberg::ColumnType;
+    switch (column.type) {
+        case ColumnType::bigint: return BlockType::long_array;
+        case ColumnType::varchar: return BlockType::variable_width;
+        case ColumnType::integer:
+        case ColumnType::date: return BlockType::int_array;
+        case ColumnType::decimal: return column.precision <= 18 ? BlockType::long_array : BlockType::int128_array;
+    }
+    throw std::invalid_argument("Unsupported Trino Block type");
+}
+
+ProjectionColumn numeric_block(std::string_view type, std::string_view data, std::size_t count)
+{
+    const auto projection = scan_type(type);
+    auto block = decode_numeric_block(data, count);
+    using iceberg::ColumnType;
+    const bool valid = (projection.type == ColumnType::date || projection.type == ColumnType::integer)
+        ? std::holds_alternative<Int32Column>(block)
+        : (projection.type == ColumnType::bigint || (projection.type == ColumnType::decimal && projection.precision <= 18))
+            ? std::holds_alternative<BigintColumn>(block)
+            : projection.type == ColumnType::decimal && std::holds_alternative<Int128Column>(block);
+    if (!valid) {
+        throw std::invalid_argument("Trino numeric Block differs from its declared type");
+    }
+    return block;
+}
+
+}

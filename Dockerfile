@@ -21,7 +21,7 @@ RUN curl -fsSL --retry 3 \
 FROM ubuntu:24.04@sha256:261d8cb462e9e7dba34577fd5e443220b1d9cc650157958bbab4523a5c5124e2
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates libssl3t64 libstdc++6 && \
     rm -rf /var/lib/apt/lists/* && \
-    mkdir -p /var/lib/xduckdb
+    install -d -o 65532 -g 65532 -m 0700 /var/lib/xduckdb/spill
 COPY --from=build /src/build/xduckdb-local-worker /usr/local/bin/xduckdb-local-worker
 COPY --from=build /src/build/third_party/duckdb/src/libduckdb.so /usr/local/lib/libduckdb.so
 COPY --from=build /tmp/httpfs.duckdb_extension /usr/local/lib/httpfs.duckdb_extension

@@ -1,0 +1,771 @@
+"""用 Trino 484 的公开 TPC-H 查询验证同一份 Iceberg 数据上的 Java 和 XDuckDB。"""
+
+import argparse
+import base64
+from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack, nullcontext
+import filecmp
+import hashlib
+import hmac
+import json
+import os
+from pathlib import Path
+import re
+import secrets
+import socket
+import statistics
+import subprocess
+from threading import Barrier
+from tempfile import TemporaryDirectory
+import time
+from types import SimpleNamespace
+from urllib.request import Request, urlopen
+
+from run_local_iceberg import (
+    ENVIRONMENT, choose_ports, initialize_catalog, sha256, start_object_store, start_trino, wait_for_coordinator,
+)
+from run_iceberg_benchmark import launch_on, process_cpu, process_memory
+from verify import execute, fetch
+from verify_native_scan import start_worker
+from verify_projection_suite import wait_for_worker_nodes
+
+
+TRINO_484 = "e2d50bb733e193607c44be84ad80ce2430ba1d01"
+SQL_ROOT = "testing/trino-benchmark-queries/src/main/resources/sql/trino/tpch"
+TABLES = ("nation", "region", "customer", "supplier", "part", "partsupp", "orders", "lineitem")
+NATIVE_NODES = {"native-a", "native-b"}
+QUERY_RUN_LIMIT_SECONDS = 180
+DURATION_TO_MS = {"ns": 1e-6, "us": 1e-3, "ms": 1, "s": 1000, "m": 60000, "h": 3600000, "d": 86400000}
+
+
+def elapsed_ms(duration):
+    match = re.fullmatch(r"(\d+(?:\.\d+)?)([a-z]+)", duration)
+    if not match or match[2] not in DURATION_TO_MS:
+        raise ValueError(f"Unexpected Trino query duration: {duration}")
+    return float(match[1]) * DURATION_TO_MS[match[2]]
+
+
+def fetch_result_page(uri, query_id, deadline):
+    # Trino 缓存最后一个 token 的响应。只有对同一结果页的 GET 可以安全重试。
+    for attempt in range(3):
+        try:
+            return fetch(uri)
+        except socket.timeout as error:
+            if attempt == 2 or time.monotonic() >= deadline:
+                raise TimeoutError(f"{query_id}: Coordinator 结果取页超时") from error
+
+
+def run_sql(endpoint, sql, fragments=None, *, pids=(), row_output=None,
+            time_limit=QUERY_RUN_LIMIT_SECONDS):
+    # 由 Coordinator 结束超时查询，使 Runner 能保存终态与 Task 并继续其余用例。
+    cpu_start = process_cpu(pids) if pids else None
+    started = time.monotonic()
+    page = fetch(endpoint + "/v1/statement", sql, f"query_max_run_time={time_limit}s")
+    query_id = page["id"]
+    rows = []
+    row_count = 0
+    encode_row = json.JSONEncoder(separators=(",", ":")).encode
+    columns = []
+    deadline = time.monotonic() + time_limit + 15
+    while True:
+        batch = page.get("data", [])
+        row_count += len(batch)
+        if row_output is None:
+            rows.extend(batch)
+        else:
+            row_output.write("".join(encode_row(row) + "\n" for row in batch))
+        columns = page.get("columns", columns)
+        if not page.get("nextUri") or "error" in page:
+            break
+        if time.monotonic() >= deadline:
+            raise TimeoutError(f"{query_id}: Coordinator 未在查询时限后返回终态")
+        page = fetch_result_page(page["nextUri"], query_id, deadline)
+
+    client_wall_ms = (time.monotonic() - started) * 1000
+    worker_cpu = process_cpu(pids) - cpu_start if pids else None
+    query_url = endpoint + "/v1/query/" + query_id
+    query = fetch(query_url)
+    final_deadline = time.monotonic() + 5
+    while not query["finalQueryInfo"] and time.monotonic() < final_deadline:
+        time.sleep(0.05)
+        query = fetch(query_url)
+    failure = query.get("failureInfo") or page.get("error", {}).get("failureInfo") or {}
+    causes = []
+    while failure and len(causes) < 8:
+        causes.append({key: failure[key] for key in ("type", "message") if key in failure})
+        failure = failure.get("cause")
+
+    tasks = []
+    stages = []
+    for stage in (query.get("stages") or {}).get("stages", []):
+        plan = stage.get("plan")
+        if fragments is not None and plan:
+            fragments[plan["id"]] = plan
+        stages.append({
+            "id": stage["stageId"], "state": stage["state"],
+            "coordinator_only": stage["coordinatorOnly"],
+            "plan": summarize_fragment(plan) if plan else None,
+        })
+        for task in stage["tasks"]:
+            status = task["taskStatus"]
+            stats = task["stats"]
+            failure = next(iter(status.get("failures") or []), {})
+            tasks.append({
+                "stage": stage["stageId"], "id": status["taskId"],
+                "node": status["nodeId"], "state": status["state"],
+                "exchange_read": stats["internalNetworkInputDataSize"],
+                "timing": {key: stats[key] for key in ("createTime", "firstStartTime", "endTime", "elapsedTime",
+                                                      "queuedTime", "totalScheduledTime", "totalCpuTime") if key in stats},
+                "failure": failure.get("message"),
+            })
+    return {
+        "query_id": query_id, "state": query["state"], "rows": rows, "row_count": row_count,
+        "columns": [[c["name"], c["type"]] for c in columns],
+        "error": page.get("error", {}).get("errorName"),
+        "causes": causes, "stages": sorted(stages, key=lambda stage: stage["id"]),
+        "tasks": sorted(tasks, key=lambda task: task["id"]),
+        "final_query_info": query["finalQueryInfo"],
+        "coordinator_elapsed_ms": elapsed_ms(query["queryStats"]["elapsedTime"]),
+        "query_times": {key: query["queryStats"].get(key)
+                        for key in ("createTime", "executionStartTime", "endTime")},
+        "client_wall_ms": client_wall_ms,
+        "worker_cpu_seconds": worker_cpu,
+    }
+
+
+def summarize_fragment(plan):
+    nodes = []
+
+    def visit(node):
+        if isinstance(node, dict):
+            if "@type" in node and "id" in node:
+                entry = {"id": node["id"], "type": node["@type"]}
+                for key in ("type", "distributionType", "exchangeType", "step", "sourceFragmentIds"):
+                    if key in node:
+                        entry[key if key != "type" else "operator_type"] = node[key]
+                nodes.append(entry)
+            for child in node.values():
+                visit(child)
+        elif isinstance(node, list):
+            for child in node:
+                visit(child)
+
+    visit(plan["root"])
+    scheme = plan["outputPartitioningScheme"]
+    return {
+        "fragment": plan["id"], "partitioning": plan["partitioning"]["connectorHandle"],
+        "output_partitioning": scheme["partitioning"]["handle"]["connectorHandle"],
+        "output_types": [symbol["type"] for symbol in scheme["outputLayout"]],
+        "nodes": nodes,
+    }
+
+
+def source_queries(ref, checkout, scale):
+    for index in range(1, 23):
+        name = f"q{index:02}"
+        template = subprocess.check_output(["git", "-C", str(checkout), "show",
+                                            f"{ref}:{SQL_ROOT}/{name}.sql"])
+        sql = template.decode().replace("${database}", "lake").replace("${schema}", "tpch")
+        sql = sql.replace("${prefix}", "").replace("${scale}", scale).strip()
+        if sql.endswith(";"):
+            sql = sql[:-1].rstrip()
+        if "${" in sql:
+            raise ValueError(f"{name}: 存在未绑定的 TPC-H 参数")
+        yield name, hashlib.sha256(template).hexdigest(), sql
+
+
+def make_fixture(endpoint, source_schema, *, write_timeout=QUERY_RUN_LIMIT_SECONDS):
+    execute(endpoint, "CREATE SCHEMA lake.tpch")
+    result = {}
+    session = f"query_max_run_time={write_timeout}s"
+    for table in TABLES:
+        source = f"tpch.{source_schema}.{table}"
+        # 两次写入生成独立文件，让 Coordinator 可以把扫描分给两个 Worker。
+        even = " WHERE orderkey % 2 = 0" if table == "lineitem" else ""
+        execute(endpoint, f"CREATE TABLE lake.tpch.{table} WITH (format='PARQUET', format_version=2) "
+                          f"AS SELECT * FROM {source}{even}", session, timeout_seconds=write_timeout + 15)
+        if table == "lineitem":
+            execute(endpoint, f"INSERT INTO lake.tpch.{table} SELECT * FROM {source} WHERE orderkey % 2 <> 0",
+                    session, timeout_seconds=write_timeout + 15)
+        _, snapshots = execute(endpoint, f'SELECT snapshot_id FROM lake.tpch."{table}$snapshots" '
+                                         "ORDER BY committed_at DESC LIMIT 1")
+        _, files = execute(endpoint, f'SELECT count(*), sum(record_count), sum(file_size_in_bytes) '
+                                     f'FROM lake.tpch."{table}$files" WHERE content = 0')
+        if len(snapshots) != 1 or not files[0][1]:
+            raise RuntimeError(f"{table}: 需要包含数据的 Iceberg 快照")
+        if table == "lineitem" and files[0][0] < 2:
+            raise RuntimeError("lineitem 至少需要两个独立输入文件")
+        result[table] = dict(zip(("files", "rows", "parquet_bytes"), files[0]), snapshot=snapshots[0][0])
+        print(f"{table}: {result[table]['rows']} 行", flush=True)
+    return result
+
+
+def verify_fixture(endpoint, fixture):
+    for table, dataset in fixture.items():
+        _, after = execute(endpoint, f'SELECT snapshot_id FROM lake.tpch."{table}$snapshots" '
+                                     "ORDER BY committed_at DESC LIMIT 1")
+        if after != [[dataset["snapshot"]]]:
+            raise RuntimeError(f"{table}: 对照期间 Iceberg 快照变化")
+
+
+def compare_execution(java, native):
+    if java["state"] != "FINISHED":
+        return "FAIL_JAVA_BASELINE"
+    if native["state"] != "FINISHED":
+        return "FAIL_NATIVE"
+    if not java["final_query_info"] or not native["final_query_info"]:
+        return "FAIL_EVIDENCE"
+    stages = [stage for stage in native["stages"] if not stage["coordinator_only"]]
+    data_stages = {stage["id"] for stage in stages}
+    native_tasks = [t for t in native["tasks"] if t["stage"] in data_stages]
+    if (not data_stages or any(stage["state"] != "FINISHED" for stage in stages)
+            or {t["stage"] for t in native_tasks} != data_stages
+            or any(t["node"] not in NATIVE_NODES or t["state"] != "FINISHED" for t in native_tasks)):
+        return "FAIL_ROUTE"
+    return "PASS"
+
+
+def compare(java, native):
+    status = compare_execution(java, native)
+    if status != "PASS":
+        return status
+    java_rows = list(map(json.dumps, java["rows"]))
+    native_rows = list(map(json.dumps, native["rows"]))
+    return "PASS" if java["columns"] == native["columns"] and java_rows == native_rows else "FAIL_RESULT"
+
+
+def compare_probe(java, native, java_path, native_path, *, ordered, expected_rows):
+    status = compare_execution(java, native)
+    if status != "PASS":
+        return status
+    if java["columns"] != native["columns"] or java["row_count"] != expected_rows or native["row_count"] != expected_rows:
+        return "FAIL_RESULT"
+    if not ordered:
+        for path in (java_path, native_path):
+            subprocess.run(["sort", "--parallel=1", "--buffer-size=64M", "--temporary-directory", str(path.parent),
+                            "--output", str(path), str(path)], env=dict(os.environ, LC_ALL="C"), check=True)
+    return "PASS" if filecmp.cmp(java_path, native_path, shallow=False) else "FAIL_RESULT"
+
+
+def run_probes(java_endpoint, native_endpoint, fixture, root, capture_fragments, time_limit):
+    probes = [
+        ("date_decimal", "SELECT shipdate, extendedprice, discount FROM lake.tpch.lineitem", "lineitem", False),
+        ("integer_decimal", "SELECT size, retailprice FROM lake.tpch.part", "part", False),
+        ("distributed_order", "SELECT shipmode, shipdate, extendedprice FROM lake.tpch.lineitem "
+                              "ORDER BY shipmode ASC NULLS LAST, shipdate DESC NULLS FIRST, extendedprice", "lineitem", True),
+    ]
+    results = []
+    for name, sql, table, ordered in probes:
+        java_fragments = {} if capture_fragments and ordered else None
+        native_fragments = {} if capture_fragments and ordered else None
+        with TemporaryDirectory(prefix=f"{name}-", dir=root) as directory:
+            java_path, native_path = (Path(directory) / f"{engine}.jsonl" for engine in ("java", "native"))
+            with java_path.open("w", encoding="ascii") as output:
+                java = run_sql(java_endpoint, sql, java_fragments, row_output=output, time_limit=time_limit)
+            with native_path.open("w", encoding="ascii") as output:
+                native = run_sql(native_endpoint, sql, native_fragments, row_output=output, time_limit=time_limit)
+            status = compare_probe(java, native, java_path, native_path, ordered=ordered,
+                                   expected_rows=fixture[table]["rows"])
+        if native_fragments is not None:
+            write_json(root / f"{name}-fragments.json", {"java": java_fragments, "native": native_fragments})
+        results.append({
+            "case": name, "sql": sql, "status": status, "columns": java["columns"],
+            "java_query_id": java["query_id"], "native_query_id": native["query_id"],
+            "row_count": java["row_count"], "native_row_count": native["row_count"],
+            "java_error": java["error"], "native_error": native["error"], "java_causes": java["causes"],
+            "native_stages": native["stages"], "native_tasks": native["tasks"], "native_causes": native["causes"],
+        })
+        print(f"{name}: {status} ({native['row_count']} XDuckDB 行)", flush=True)
+    return results
+
+
+def write_json(path, data):
+    with path.open("x") as output:
+        json.dump(data, output, ensure_ascii=False, indent=2)
+        output.write("\n")
+
+
+def pipeline_readback(native, ports, modes, join_fragments, join_aggregation_fragments=(), join_input_fragments=()):
+    # 独立读取 Worker 终态，原版 Coordinator 无需理解扩展响应头。
+    secret = os.environ["XDUCKDB_TRINO_SHARED_SECRET"].encode()
+    key = hmac.digest(hmac.digest(bytes(32), secret, "sha256"), b"internal-communication\x01", "sha256")
+
+    def encode(value):
+        return base64.urlsafe_b64encode(value).rstrip(b"=")
+
+    payload = json.dumps({"sub": "xduckdb-fixture", "exp": int(time.time()) + 60}).encode()
+    message = encode(b'{"alg":"HS256"}') + b"." + encode(payload)
+    token = (message + b"." + encode(hmac.digest(key, message, "sha256"))).decode()
+    stages = {}
+    for stage in native["stages"]:
+        nodes = (stage["plan"] or {}).get("nodes", [])
+        types = {node["type"] for node in nodes}
+        steps = {node.get("step") for node in nodes if node["type"] == "aggregation"}
+        fragment = stage["id"].rsplit(".", 1)[-1]
+        if fragment in join_fragments or fragment in join_aggregation_fragments or fragment in join_input_fragments:
+            join_count = sum(node["type"] in {"join", "semiJoin"} for node in nodes)
+            if join_count == 0:
+                raise ValueError("指定 Fragment 未包含 Join")
+            checks = []
+            if fragment in join_fragments:
+                checks.append(("join", join_count))
+            if fragment in join_input_fragments:
+                checks.append(("join_input_aggregation", join_count))
+            if fragment in join_aggregation_fragments:
+                checks.append(("join_aggregation", join_count))
+            aggregate_count = sum(node["type"] == "aggregation" for node in nodes)
+            if any(mode != "join" for mode, _ in checks) and not aggregate_count:
+                raise ValueError("指定 Join Fragment 未包含聚合")
+            stages[stage["id"]] = (checks, aggregate_count)
+        elif "scan" in modes and "tableScan" in types and "PARTIAL" in steps:
+            stages[stage["id"]] = ([("scan", None)], 0)
+        elif "final" in modes and "remoteSource" in types and "FINAL" in steps:
+            stages[stage["id"]] = ([("final", None)], 0)
+    evidence = {mode: {} for mode in modes}
+    for mode, fragments in (("join", join_fragments), ("join_aggregation", join_aggregation_fragments),
+                            ("join_input_aggregation", join_input_fragments)):
+        if fragments:
+            evidence[mode] = {}
+            observed = {stage.rsplit(".", 1)[-1] for stage, (checks, _) in stages.items()
+                        if any(binding == mode for binding, _ in checks)}
+            if observed != set(fragments):
+                raise ValueError("指定 Join Fragment 未出现在实际计划中")
+    for task in native["tasks"]:
+        if task["stage"] not in stages:
+            continue
+        port = ports[task["node"]]
+        task_id = task["id"]
+        if not re.fullmatch(r"[a-z0-9_.-]+", task_id):
+            raise ValueError("Invalid Task ID in QueryInfo")
+        request = Request(f"http://127.0.0.1:{port}/v1/task/{task_id}",
+                          headers={"X-Trino-Internal-Bearer": token})
+        with urlopen(request, timeout=5) as response:
+            checks, aggregate_count = stages[task["stage"]]
+            for mode, join_count in checks:
+                if mode == "scan":
+                    evidence[mode][task_id] = int(response.headers["X-XDuckDB-Scan-Aggregation-Splits"])
+                    continue
+                if mode == "final":
+                    evidence[mode][task_id] = response.headers["X-XDuckDB-Final-Aggregation"] == "true"
+                    continue
+                count = int(response.headers["X-XDuckDB-Pipeline-Joins"])
+                fused_aggregations = int(response.headers.get("X-XDuckDB-Pipeline-Aggregations", "0"))
+                complete = count == join_count
+                if mode == "join_aggregation":
+                    complete &= (response.headers.get("X-XDuckDB-Join-Aggregation") == "true" and
+                                 fused_aggregations == aggregate_count)
+                elif mode == "join_input_aggregation":
+                    complete &= (response.headers.get("X-XDuckDB-Join-Input-Aggregation") == "true" and
+                                 0 < fused_aggregations <= aggregate_count)
+                evidence[mode][task_id] = count if complete else 0
+    return evidence
+
+
+def run_cases(java_endpoint, native_endpoint, queries, root, *, capture_fragments=False,
+              required_scan_aggregation=(), required_final_aggregation=(), required_join_pipeline=(),
+              required_join_aggregation=(), required_join_input_aggregation=(), native_ports=None):
+    outcomes = Counter()
+    with (root / "cases.jsonl").open("x", buffering=1) as evidence:
+        for name, template_hash, sql in queries:
+            java_fragments = {} if capture_fragments else None
+            native_fragments = {} if capture_fragments else None
+            java = run_sql(java_endpoint, sql, java_fragments)
+            native = run_sql(native_endpoint, sql, native_fragments)
+            status = compare(java, native)
+            modes = [mode for mode, selected in (("scan", required_scan_aggregation),
+                                                  ("final", required_final_aggregation)) if name in selected]
+            join_fragments = {fragment for case, fragment in required_join_pipeline if case == name}
+            join_aggregation = {fragment for case, fragment in required_join_aggregation if case == name}
+            join_inputs = {fragment for case, fragment in required_join_input_aggregation if case == name}
+            if (modes or join_fragments or join_aggregation or join_inputs) and status == "PASS":
+                try:
+                    readback = pipeline_readback(native, native_ports, modes, join_fragments - join_aggregation,
+                                                 join_aggregation, join_inputs)
+                    for mode, key in (("scan", "scan_aggregation_splits"), ("final", "final_aggregation_tasks"),
+                                      ("join", "pipeline_join_tasks"), ("join_aggregation", "pipeline_join_aggregation_tasks"),
+                                      ("join_input_aggregation", "pipeline_join_input_aggregation_tasks")):
+                        if mode in readback:
+                            native[key] = readback[mode]
+                    if any(not tasks or not all(tasks.values()) for tasks in readback.values()):
+                        status = "FAIL_ENGINE_PATH"
+                except (OSError, KeyError, ValueError) as error:
+                    status = "FAIL_EVIDENCE"
+                    native["pipeline_readback_error"] = type(error).__name__
+            outcomes[status] += 1
+            result = {
+                "case": name, "template_sha256": template_hash, "sql_sha256": hashlib.sha256(sql.encode()).hexdigest(),
+                "status": status, "java": java, "native": native,
+            }
+            evidence.write(json.dumps(result, ensure_ascii=False) + "\n")
+            if capture_fragments:
+                write_json(root / f"{name}-fragments.json", {"java": java_fragments, "native": native_fragments})
+            print(f"{name}: {status} (Java {java['state']}, XDuckDB {native['state']})", flush=True)
+    return outcomes
+
+
+def compact_result(result):
+    return {
+        **{key: value for key, value in result.items() if key != "rows"},
+        "row_count": len(result["rows"]),
+        "rows_sha256": hashlib.sha256(json.dumps(result["rows"]).encode()).hexdigest(),
+    }
+
+
+def concurrent_queries(endpoint, pids, queries, root, levels, rounds):
+    reference = {case["case"]: case["java"] for case in
+                 map(json.loads, (root / "cases.jsonl").read_text().splitlines())}
+    outcomes = Counter()
+    batches = []
+    with (root / "concurrent.jsonl").open("x", buffering=1) as evidence:
+        for level in levels:
+            with ThreadPoolExecutor(max_workers=level) as pool:
+                for index in range(rounds):
+                    cases = [queries[(index * level + slot) % len(queries)] for slot in range(level)]
+                    gate = Barrier(level)
+
+                    def execute_case(case):
+                        name, _, sql = case
+                        gate.wait()
+                        started = time.monotonic_ns()
+                        try:
+                            result = run_sql(endpoint, sql)
+                        except OSError as error:
+                            return {"case": name, "status": "FAIL_CLIENT", "error": str(error),
+                                    "client_start_ns": started, "client_end_ns": time.monotonic_ns()}
+                        return {"case": name, "status": compare(reference[name], result),
+                                "client_start_ns": started, "client_end_ns": time.monotonic_ns(),
+                                "native": compact_result(result)}
+
+                    cpu_start = process_cpu(pids)
+                    started = time.monotonic()
+                    results = list(pool.map(execute_case, cases))
+                    batch_counts = Counter(result["status"] for result in results)
+                    for slot, result in enumerate(results):
+                        evidence.write(json.dumps({"concurrency": level, "batch": index + 1, "slot": slot, **result},
+                                                  ensure_ascii=False) + "\n")
+                    outcomes.update(batch_counts)
+                    batches.append({"concurrency": level, "batch": index + 1, "counts": dict(batch_counts),
+                                    "wall_seconds": time.monotonic() - started,
+                                    "worker_cpu_seconds": process_cpu(pids) - cpu_start,
+                                    "worker_peak_rss_kib": process_memory(pids)})
+                    print(f"并发 {level}，第 {index + 1}/{rounds} 批：{dict(batch_counts)}", flush=True)
+    name, _, sql = next((case for case in queries if case[0] == "q06"), queries[0])
+    recovery = run_sql(endpoint, sql)
+    recovery_status = compare(reference[name], recovery)
+    write_json(root / "post-load.json", {"case": name, "status": recovery_status, "native": compact_result(recovery)})
+    print(f"并发结束后的 {name}：{recovery_status}", flush=True)
+    return {
+        "counts": dict(outcomes), "batches": batches, "post_load": recovery_status,
+        "sha256": {name: sha256(root / name) for name in ("concurrent.jsonl", "post-load.json")},
+    }
+
+
+def paired_queries(topologies, name, sql, warmups, samples, evidence):
+    trials = []
+    failures = Counter()
+    engines = tuple(topologies)
+    for index in range(warmups + samples):
+        offset = index % len(engines)
+        order = engines[offset:] + engines[:offset]
+        results = {}
+        for engine in order:
+            endpoint, pids = topologies[engine]
+            results[engine] = run_sql(endpoint, sql, pids=pids)
+        statuses = {engine: compare(results["java"], results[engine]) for engine in ("baseline", "native")}
+        trial = {
+            "case": name, "warmup": index < warmups, "order": order,
+            "status": statuses,
+            "results": {engine: compact_result(result) for engine, result in results.items()},
+        }
+        evidence.write(json.dumps(trial, ensure_ascii=False) + "\n")
+        if set(statuses.values()) != {"PASS"}:
+            failures.update(f"{engine}:{status}" for engine, status in statuses.items() if status != "PASS")
+            print(f"{name}: same-snapshot Worker comparison failed: {statuses}", flush=True)
+            continue
+        if index >= warmups:
+            trials.append(trial)
+    summary = {
+        engine: {
+            key: statistics.median(trial["results"][engine][key] for trial in trials)
+            for key in ("coordinator_elapsed_ms", "client_wall_ms", "worker_cpu_seconds")
+        }
+        for engine in engines
+    } if len(trials) == samples and not failures else {}
+    return {"valid_measured_samples": len(trials), "failures": dict(failures), "summary": summary}
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--trino-server", type=Path, required=True)
+    parser.add_argument("--trino-source", type=Path, required=True, help="含官方 484 提交及公开 TPC-H SQL 的 Git 仓库")
+    parser.add_argument("--worker", type=Path, required=True)
+    parser.add_argument("--output-dir", type=Path, required=True, help="本次测试尚未创建的输出目录")
+    parser.add_argument("--source-schema", default="tiny", help="Trino TPC-H 生成器的 tiny、sf1 等 schema")
+    parser.add_argument("--fixture-timeout-seconds", type=int, default=QUERY_RUN_LIMIT_SECONDS,
+                        help="生成 Iceberg fixture 时每次写入的查询时限")
+    parser.add_argument("--probe-timeout-seconds", type=int, default=QUERY_RUN_LIMIT_SECONDS,
+                        help="全量扫描和排序探针每侧的查询时限")
+    parser.add_argument("--java-worker-heap-mib", type=int, default=1024,
+                        help="两台 Java 对照 Worker 各自的最大堆大小（MiB）")
+    parser.add_argument("--java-spill", action="store_true", help="允许 Java 对照把受支持的算子状态溢写到本地")
+    parser.add_argument("--query", action="append", choices=[f"q{i:02}" for i in range(1, 23)],
+                        help="聚焦指定查询，可重复。默认运行 Q1–Q22")
+    parser.add_argument("--capture-fragments", action="store_true", help="在私有运行目录保存实际 PlanFragment")
+    parser.add_argument("--require-scan-aggregation", action="append", default=[],
+                        choices=[f"q{i:02}" for i in range(1, 23)],
+                        help="验证指定查询的扫描聚合 Task 确实完成 DuckDB pipeline split")
+    parser.add_argument("--require-final-aggregation", action="append", default=[],
+                        choices=[f"q{i:02}" for i in range(1, 23)],
+                        help="验证指定查询的 RemoteSource FINAL Task 确实完成 DuckDB pipeline")
+    parser.add_argument("--require-join-pipeline", action="append", default=[], metavar="QUERY:FRAGMENT",
+                        help="验证指定查询和 Fragment 的所有 Task 都由同一个 DuckDB pipeline 完成 Join")
+    parser.add_argument("--require-join-aggregation", action="append", default=[], metavar="QUERY:FRAGMENT",
+                        help="验证指定查询和 Fragment 的所有 Task 在一个 DuckDB pipeline 中完成 Join 和 PARTIAL 聚合")
+    parser.add_argument("--require-join-input-aggregation", action="append", default=[], metavar="QUERY:FRAGMENT",
+                        help="验收指定 Fragment 的所有 Join Task 在 DuckDB pipeline 内完成输入聚合")
+    parser.add_argument("--seaweedfs", type=Path, help="公开 SeaweedFS 4.25 weed，启用 REST Catalog 和 S3")
+    parser.add_argument("--httpfs", type=Path, help="与 DuckDB v2.0.0 匹配的公开 httpfs 扩展")
+    parser.add_argument("--baseline-worker", type=Path, help="对比用 XDuckDB 二进制，读取本轮同一快照")
+    parser.add_argument("--baseline-disable-join-pipeline", action="store_true",
+                        help="仅在对照 XDuckDB 上关闭 Join pipeline")
+    parser.add_argument("--compare-query", action="append", choices=[f"q{i:02}" for i in range(1, 23)],
+                        help="重复比较的 SQL，可多次指定。默认比较所选的全部查询")
+    parser.add_argument("--warmups", type=int, default=1, help="配对比较中每条查询每个拓扑的预热轮数")
+    parser.add_argument("--samples", type=int, default=3, help="配对比较中每条查询每个拓扑的测量轮数")
+    parser.add_argument("--cpus", type=int, nargs=4, metavar="CPU",
+                        help="配对比较时依次给 Coordinator、客户端、两台 Worker 绑定 CPU")
+    parser.add_argument("--concurrency", type=int, action="append", choices=range(2, 17),
+                        help="串行对账后再执行指定并发档，可重复指定不同档位")
+    parser.add_argument("--concurrent-rounds", type=int, default=1, help="每个并发档执行的批数")
+    args = parser.parse_args()
+    if min(args.fixture_timeout_seconds, args.probe_timeout_seconds) < 1:
+        parser.error("fixture 与探针的查询时限必须为正整数")
+    if args.java_worker_heap_mib < 512:
+        parser.error("--java-worker-heap-mib 必须至少为 512")
+    if args.warmups < 0 or args.samples < 1:
+        parser.error("--warmups 必须非负，--samples 必须为正")
+    if args.cpus and (len(set(args.cpus)) != 4 or not set(args.cpus) <= os.sched_getaffinity(0)):
+        parser.error("--cpus 需要四个不同且当前进程允许使用的 CPU")
+    if args.compare_query and not args.baseline_worker:
+        parser.error("--compare-query 需要 --baseline-worker")
+    if args.baseline_disable_join_pipeline and (not args.baseline_worker or os.environ.get("XDUCKDB_JOIN_PIPELINE") != "true"):
+        parser.error("--baseline-disable-join-pipeline 需要指定对照 Worker 并对候选开启 Join pipeline")
+    if args.concurrent_rounds < 1 or (args.concurrent_rounds != 1 and not args.concurrency):
+        parser.error("--concurrent-rounds 必须为正，多批需要指定 --concurrency")
+    if args.concurrency and len(set(args.concurrency)) != len(args.concurrency):
+        parser.error("--concurrency 档位不能重复")
+    if not re.fullmatch(r"(?:tiny|sf[1-9][0-9]*)", args.source_schema):
+        parser.error("TPC-H 生成器 schema 必须为 tiny 或 sf<正整数>")
+    server, worker, root = args.trino_server.resolve(), args.worker.resolve(), args.output_dir.resolve()
+    launcher = server / "bin" / "launcher"
+    iceberg = server / "plugin" / "iceberg"
+    if not os.access(launcher, os.X_OK) or not os.access(worker, os.X_OK):
+        parser.error("需要可执行的 Trino launcher 与 XDuckDB Worker")
+    baseline_worker = args.baseline_worker.resolve() if args.baseline_worker else None
+    if baseline_worker and not os.access(baseline_worker, os.X_OK):
+        parser.error("--baseline-worker 必须可执行")
+    if not (iceberg / "trino-iceberg-484.jar").is_file():
+        parser.error("需要 Trino 484 Iceberg plugin")
+    if bool(args.seaweedfs) != bool(args.httpfs):
+        parser.error("REST/S3 需要同时提供 --seaweedfs 和 --httpfs")
+    if args.seaweedfs:
+        if not os.access(args.seaweedfs, os.X_OK) or not args.httpfs.is_file():
+            parser.error("需要可执行的 weed 和有效 httpfs 扩展")
+    elif not list(iceberg.glob("sqlite-jdbc-*.jar")):
+        parser.error("JDBC/SQLite Catalog 需要公开的 sqlite-jdbc JAR")
+    scale = "0.01" if args.source_schema == "tiny" else args.source_schema[2:]
+    queries = list(source_queries(TRINO_484, args.trino_source.resolve(), scale))
+    if args.query:
+        queries = [entry for entry in queries if entry[0] in args.query]
+    if not set(args.require_scan_aggregation) <= {name for name, _, _ in queries}:
+        parser.error("--require-scan-aggregation 需要指定本轮执行的查询")
+    if not set(args.require_final_aggregation) <= {name for name, _, _ in queries}:
+        parser.error("--require-final-aggregation 需要指定本轮执行的查询")
+    def join_requirements(values, option):
+        result = []
+        for value in values:
+            name, separator, fragment = value.partition(":")
+            if not separator or name not in {case[0] for case in queries} or not fragment.isdecimal():
+                parser.error(f"{option} 需要本轮的 QUERY:FRAGMENT")
+            result.append((name, fragment))
+        return result
+
+    required_join_pipeline = join_requirements(args.require_join_pipeline, "--require-join-pipeline")
+    required_join_aggregation = join_requirements(args.require_join_aggregation, "--require-join-aggregation")
+    required_join_input_aggregation = join_requirements(args.require_join_input_aggregation,
+                                                       "--require-join-input-aggregation")
+    if not set(args.compare_query or ()) <= {name for name, _, _ in queries}:
+        parser.error("--compare-query 必须包含在本轮查询集合中")
+    root.mkdir(parents=True, mode=0o700)
+    warehouse = root / "warehouse"
+    warehouse.mkdir()
+    tpch = {"tpch": "connector.name=tpch\ntpch.double-type-mapping=DECIMAL\ntpch.splits-per-node=2\n"}
+    os.environ["XDUCKDB_TRINO_SHARED_SECRET"] = secrets.token_urlsafe(32)
+    for env_key in ("XDUCKDB_S3_PREFIX", "XDUCKDB_S3_ENDPOINT", "XDUCKDB_S3_USE_SSL",
+                    "XDUCKDB_HTTPFS_EXTENSION", "XDUCKDB_FIXTURE_CA"):
+        os.environ.pop(env_key, None)
+    java_port, java_a, java_b, native_port, *baseline_ports = choose_ports(["127.0.0.1"] * (5 if baseline_worker else 4))
+    java_endpoint, native_endpoint = (f"http://127.0.0.1:{port}" for port in (java_port, native_port))
+    repo = Path(__file__).resolve().parents[2]
+    started = time.monotonic()
+    identity = {
+        "trino_commit": TRINO_484, "worker_sha256": sha256(worker),
+        "worker_source_commit": subprocess.check_output(["git", "-C", str(repo), "rev-parse", "HEAD"], text=True).strip(),
+        "worker_source_dirty": bool(subprocess.check_output(
+            ["git", "-C", str(repo), "status", "--porcelain", "--untracked-files=all", "--",
+             "src", "CMakeLists.txt", "third_party", "tests"])),
+        "checkout_status": subprocess.check_output(
+            ["git", "-C", str(repo), "status", "--porcelain", "--untracked-files=all"], text=True).splitlines(),
+        "runner_sha256": sha256(Path(__file__)),
+        "source_schema": args.source_schema, "scale": scale, "decimal_mapping": "DECIMAL(12,2)",
+        "scan_aggregation": os.environ.get("XDUCKDB_SCAN_AGGREGATION", "false"),
+        "required_scan_aggregation": args.require_scan_aggregation,
+        "final_aggregation": os.environ.get("XDUCKDB_FINAL_AGGREGATION", "false"),
+        "required_final_aggregation": args.require_final_aggregation,
+        "join_pipeline": os.environ.get("XDUCKDB_JOIN_PIPELINE", "false"),
+        "required_join_pipeline": args.require_join_pipeline,
+        "required_join_aggregation": args.require_join_aggregation,
+        "required_join_input_aggregation": args.require_join_input_aggregation,
+        "exchange_request_bytes": int(os.environ.get("XDUCKDB_EXCHANGE_REQUEST_BYTES") or "65536"),
+        "duckdb_resources": {
+            key: os.environ.get(name) or default for key, name, default in (
+                ("memory_bytes", "XDUCKDB_DUCKDB_MEMORY_BYTES", "268435456"),
+                ("spill_bytes", "XDUCKDB_DUCKDB_SPILL_BYTES", "2147483648"),
+                ("active_tasks", "XDUCKDB_MAX_ACTIVE_TASKS", "16"),
+            )
+        },
+        "query_max_run_time_seconds": QUERY_RUN_LIMIT_SECONDS,
+        "fixture_timeout_seconds": args.fixture_timeout_seconds,
+        "probe_timeout_seconds": args.probe_timeout_seconds,
+        "java_worker_heap_mib": args.java_worker_heap_mib,
+        "java_spill": args.java_spill,
+        "java_version": subprocess.check_output(["java", "-version"], stderr=subprocess.STDOUT, text=True).splitlines()[0],
+        "topology": "单宿主机，两个 Coordinator，各有两个专用 Worker",
+        "storage": "REST Catalog 与 S3 Parquet" if args.seaweedfs else "JDBC/SQLite Catalog 与本地 Parquet",
+    }
+    paired_passed = not baseline_worker
+    concurrent_passed = not args.concurrency
+    affinities = args.cpus or (None,) * 4
+    coordinator_cpu, client_cpu, worker_a_cpu, worker_b_cpu = affinities
+
+    def on_cpu(cpu):
+        return launch_on({cpu}) if cpu is not None else nullcontext()
+
+    with ExitStack() as stack:
+        stack.enter_context(on_cpu(client_cpu))
+        if args.seaweedfs:
+            catalog = start_object_store(stack, root, args.seaweedfs.resolve(), "127.0.0.1", os.environ,
+                                         args.httpfs.resolve())
+            identity["seaweedfs_sha256"] = sha256(args.seaweedfs)
+            identity["httpfs_sha256"] = sha256(args.httpfs)
+        else:
+            initialize_catalog(root / "catalog.sqlite")
+            catalog = (
+                "connector.name=iceberg\niceberg.catalog.type=jdbc\niceberg.jdbc-catalog.catalog-name=fixture\n"
+                "iceberg.jdbc-catalog.driver-class=org.sqlite.JDBC\n"
+                f"iceberg.jdbc-catalog.connection-url=jdbc:sqlite:{root / 'catalog.sqlite'}\n"
+                "iceberg.jdbc-catalog.default-warehouse-dir=local:///lake\niceberg.jdbc-catalog.schema-version=V0\n"
+                f"fs.local.enabled=true\nlocal.location={warehouse}\n"
+            )
+        java_pids = []
+        for name, port, cpu in (("java-coordinator", java_port, coordinator_cpu), ("java-a", java_a, worker_a_cpu),
+                                ("java-b", java_b, worker_b_cpu)):
+            with on_cpu(cpu):
+                start_trino(stack, launcher, root / name, port, name == "java-coordinator",
+                            f"discovery.uri={java_endpoint}\n", catalog, os.environ, extra_catalogs=tpch,
+                            heap_mib=1024 if name == "java-coordinator" else args.java_worker_heap_mib,
+                            spill_directory=root / "java-spill" / name if args.java_spill else None)
+            if name != "java-coordinator":
+                java_pids.append(int((root / name / "data/var/run/launcher.pid").read_text()))
+
+        def start_native(topology, binary, port, expected_sha256):
+            directory = root / f"{topology}-coordinator"
+            with on_cpu(coordinator_cpu):
+                start_trino(stack, launcher, directory, port, True,
+                            "discovery.type=ANNOUNCE\n", catalog, os.environ, read_only=True)
+            endpoint = wait_for_coordinator(f"http://127.0.0.1:{port}", directory)
+            worker_args = SimpleNamespace(worker=str(binary), catalog_id="lake:normal:default", warehouse=warehouse,
+                                          coordinator_port=port, environment=ENVIRONMENT,
+                                          spill_root=root / "spill" / topology,
+                                          worker_environment={"XDUCKDB_JOIN_PIPELINE": "false"}
+                                          if topology == "baseline" and args.baseline_disable_join_pipeline else {})
+            pids = []
+            ports = {}
+            digests = {}
+            for node, cpu in zip(sorted(NATIVE_NODES), (worker_a_cpu, worker_b_cpu)):
+                with on_cpu(cpu):
+                    process, worker_port = start_worker(stack, worker_args, node)
+                digest = sha256(Path(f"/proc/{process.pid}/exe"))
+                if digest != expected_sha256:
+                    raise RuntimeError(f"{topology}/{node}: running Worker differs from the input artifact")
+                digests[node] = digest
+                pids.append(process.pid)
+                ports[node] = worker_port
+            wait_for_worker_nodes(endpoint, NATIVE_NODES, settle=6)
+            identity.setdefault("running_worker_sha256", {})[topology] = digests
+            return endpoint, pids, ports
+
+        wait_for_coordinator(java_endpoint, root / "java-coordinator")
+        wait_for_worker_nodes(java_endpoint, {"java-a", "java-b"}, settle=2)
+        fixture = make_fixture(java_endpoint, args.source_schema, write_timeout=args.fixture_timeout_seconds)
+        write_json(root / "fixture.json", fixture)
+        _, native_pids, native_ports = start_native("native", worker, native_port, identity["worker_sha256"])
+
+        outcomes = run_cases(java_endpoint, native_endpoint, queries, root,
+                             capture_fragments=args.capture_fragments,
+                             required_scan_aggregation=args.require_scan_aggregation,
+                             required_final_aggregation=args.require_final_aggregation,
+                             required_join_pipeline=required_join_pipeline, required_join_aggregation=required_join_aggregation,
+                             required_join_input_aggregation=required_join_input_aggregation,
+                             native_ports=native_ports)
+        if args.concurrency and outcomes["PASS"] == len(queries):
+            identity["concurrent"] = concurrent_queries(native_endpoint, native_pids, queries, root,
+                                                        args.concurrency, args.concurrent_rounds)
+            concurrent_passed = (
+                identity["concurrent"]["counts"] == {"PASS": sum(args.concurrency) * args.concurrent_rounds}
+                and identity["concurrent"]["post_load"] == "PASS"
+            )
+        elif args.concurrency:
+            identity["concurrent"] = {"status": "SKIPPED_BY_GATE"}
+        if baseline_worker and outcomes["PASS"] == len(queries):
+            baseline_sha256 = sha256(baseline_worker)
+            baseline_endpoint, baseline_pids, _ = start_native("baseline", baseline_worker, baseline_ports[0], baseline_sha256)
+            topologies = {"java": (java_endpoint, java_pids), "baseline": (baseline_endpoint, baseline_pids),
+                          "native": (native_endpoint, native_pids)}
+            if args.cpus:
+                for _, pids in topologies.values():
+                    if [os.sched_getaffinity(pid) for pid in pids] != [{worker_a_cpu}, {worker_b_cpu}]:
+                        raise RuntimeError("Worker CPU affinity differs between topologies")
+            summaries = {}
+            with (root / "paired.jsonl").open("x", buffering=1) as evidence:
+                for name, _, sql in queries:
+                    if args.compare_query and name not in args.compare_query:
+                        continue
+                    summary = paired_queries(topologies, name, sql, args.warmups, args.samples, evidence)
+                    summaries[name] = summary
+                    print(f"{name}: paired median {json.dumps(summary)}", flush=True)
+            identity["paired"] = {
+                "baseline_worker_sha256": baseline_sha256, "warmups": args.warmups, "samples": args.samples,
+                "baseline_join_pipeline": "false" if args.baseline_disable_join_pipeline else identity["join_pipeline"],
+                "cpus": args.cpus, "java_heap_bytes": args.java_worker_heap_mib * 1024 ** 2,
+                "peak_worker_rss_kib": {engine: process_memory(pids) for engine, (_, pids) in topologies.items()},
+                "sha256": sha256(root / "paired.jsonl"), "summary": summaries,
+            }
+            paired_passed = all(result["summary"] for result in summaries.values())
+        probe_results = run_probes(java_endpoint, native_endpoint, fixture, root, args.capture_fragments,
+                                   args.probe_timeout_seconds)
+        write_json(root / "probes.json", probe_results)
+        verify_fixture(java_endpoint, fixture)
+
+    write_json(root / "identity.json", {
+        **identity, "counts": dict(outcomes), "cases": [name for name, _, _ in queries],
+        "duration_seconds": round(time.monotonic() - started, 3),
+        "sha256": {name: sha256(root / name) for name in ("fixture.json", "probes.json", "cases.jsonl")},
+    })
+    return int(outcomes["PASS"] != len(queries) or any(probe["status"] != "PASS" for probe in probe_results)
+               or not paired_passed or not concurrent_passed)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

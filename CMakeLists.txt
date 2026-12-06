@@ -10,13 +10,33 @@ set(DUCKDB_EXPLICIT_VERSION v2.0.0 CACHE STRING "")
 add_subdirectory(third_party/duckdb EXCLUDE_FROM_ALL)
 
 add_library(xduckdb_worker
+    src/engine/decimal.cpp
+    src/engine/expression_evaluator.cpp
+    src/engine/query_pipeline.cpp
+    src/engine/remote_page_stream.cpp
+    src/engine/temporary_table.cpp
+    src/exchange/broadcast_buffer.cpp
     src/exchange/bigint_partition.cpp
     src/exchange/result_buffer.cpp
     src/iceberg/split.cpp
     src/iceberg/parquet_scan.cpp
+    src/plan/aggregation.cpp
+    src/plan/expressions.cpp
+    src/plan/fragment.cpp
+    src/plan/functions.cpp
+    src/plan/join.cpp
+    src/plan/ordering.cpp
+    src/plan/scan.cpp
+    src/plan/symbols.cpp
+    src/plan/types.cpp
     src/protocol/bigint_page.cpp
     src/protocol/task_update.cpp
     src/task/bigint_join.cpp
+    src/task/decimal_sum.cpp
+    src/task/final_aggregation_pipeline.cpp
+    src/task/grouped_aggregation.cpp
+    src/task/ordered_projection.cpp
+    src/task/scan_aggregation_pipeline.cpp
     src/task/scan_task.cpp
     src/task/split_queue.cpp)
 target_include_directories(xduckdb_worker PUBLIC src PRIVATE

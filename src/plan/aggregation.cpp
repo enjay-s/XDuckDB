@@ -1,0 +1,538 @@
+#include "plan/parser_internal.hpp"
+
+namespace xduckdb::plan::detail {
+
+namespace {
+
+void require_distinct(yyjson_val* node, std::string_view column)
+{
+    const auto grouping = property(node, "groupingSets");
+    if (bigint_symbol(only_element(grouping, "groupingKeys")) != column ||
+        uint_field(grouping, "groupingSetCount") != 1 ||
+        yyjson_arr_size(array_field(grouping, "globalGroupingSets")) != 0 ||
+        yyjson_arr_size(array_field(node, "preGroupedSymbols")) != 0 ||
+        present(node, "groupIdSymbol")) {
+        throw std::invalid_argument("Expected a single BIGINT DISTINCT key");
+    }
+}
+
+std::string_view sum_input(yyjson_val* node, std::string_view output, bool grouped)
+{
+    const auto aggregations = property(node, "aggregations");
+    const auto key = "6|bigint|" + std::string(output);
+    const auto function = property(aggregations, key.c_str());
+    const auto resolved = property(function, "resolvedFunction");
+    const auto argument = only_element(function, "arguments");
+    const auto grouping = property(node, "groupingSets");
+    if (yyjson_obj_size(aggregations) != 1 || string_field(resolved, "functionId") != "sum(bigint):bigint" ||
+        string_field(resolved, "catalogHandle") != "system:normal:system" ||
+        string_field(argument, "@type") != "reference" || !yyjson_is_false(property(function, "distinct")) ||
+        present(function, "filter") || present(function, "orderingScheme") || present(function, "mask") ||
+        yyjson_arr_size(array_field(grouping, "groupingKeys")) != (grouped ? 1 : 0) ||
+        uint_field(grouping, "groupingSetCount") != 1 || present(node, "groupIdSymbol") ||
+        yyjson_arr_size(array_field(node, "preGroupedSymbols")) != 0) {
+        throw std::invalid_argument("Expected one unfiltered BIGINT sum");
+    }
+    const auto globals = array_field(grouping, "globalGroupingSets");
+    const auto global = yyjson_arr_get_first(globals);
+    if (grouped ? yyjson_arr_size(globals) != 0 :
+        (yyjson_arr_size(globals) != 1 || !yyjson_is_uint(global) || yyjson_get_uint(global) != 0)) {
+        throw std::invalid_argument("Unsupported BIGINT sum grouping sets");
+    }
+    return bigint_symbol(argument);
+}
+
+ScanSymbol aggregate_symbol(yyjson_val* key, std::string_view type)
+{
+    const auto wire_key = value_string(key, "aggregate symbol");
+    const auto prefix = std::to_string(type.size()) + "|" + std::string(type) + "|";
+    if (wire_key.substr(0, prefix.size()) != prefix || wire_key.size() == prefix.size()) {
+        throw std::invalid_argument("Trino aggregate output differs from its declared type");
+    }
+    return {wire_key.substr(prefix.size()), type};
+}
+
+}
+
+std::vector<ScanSymbol> aggregate_outputs(yyjson_val* node, bool partial)
+{
+    auto outputs = scan_symbols(property(node, "groupingSets"), "groupingKeys", true);
+    const auto entries = property(node, "aggregations");
+    yyjson_obj_iter iterator = yyjson_obj_iter_with(entries);
+    while (const auto key = yyjson_obj_iter_next(&iterator)) {
+        const auto call = aggregate_call(yyjson_obj_iter_get_val(key), partial);
+        outputs.push_back(aggregate_symbol(key, aggregate_output_type(call, partial)));
+    }
+    return outputs;
+}
+
+std::optional<BigintScanPlan> decode_grouped_aggregation(yyjson_val* root, yyjson_val* node,
+                                                        const std::vector<ScanSymbol>& outputs, std::string_view catalog_id,
+                                                        bool allow_nested, bool scan_only, bool force_grouped)
+{
+    using Kind = GroupedAggregationPlan::Aggregate::Kind;
+    yyjson_val* project = nullptr;
+    yyjson_val* output_exchange = nullptr;
+    yyjson_val* output_filter = nullptr;
+    const auto wrapper = node;
+    if (string_field(wrapper, "@type") == "project" || string_field(wrapper, "@type") == "filter") {
+        auto source = wrapper;
+        if (string_field(source, "@type") == "project") {
+            project = property(property(source, "assignments"), "assignments");
+            source = property(source, "source");
+        }
+        if (string_field(source, "@type") == "filter") {
+            output_filter = property(source, "predicate");
+            source = property(source, "source");
+        }
+        if (string_field(source, "@type") == "exchange") {
+            const auto children = array_field(source, "sources");
+            if (yyjson_arr_size(children) == 1 &&
+                string_field(yyjson_arr_get_first(children), "@type") == "aggregation") {
+                output_exchange = source;
+                source = yyjson_arr_get_first(children);
+            }
+        }
+        if (string_field(source, "@type") != "aggregation") {
+            return std::nullopt;
+        }
+        node = source;
+    }
+    if (string_field(node, "@type") != "aggregation") return std::nullopt;
+    const auto entries = property(node, "aggregations");
+    const auto grouping = property(node, "groupingSets");
+    const auto group_count = yyjson_arr_size(array_field(grouping, "groupingKeys"));
+    if (!yyjson_is_obj(entries) || (yyjson_obj_size(entries) == 0 && group_count == 0)) {
+        return std::nullopt;
+    }
+    const auto step = string_field(node, "step");
+    const bool partial = step == "PARTIAL";
+    const bool single = step == "SINGLE";
+    const bool intermediate_only = step == "INTERMEDIATE";
+    const bool raw_input = partial || single || (intermediate_only && yyjson_obj_size(entries) == 0);
+    auto source = property(node, "source");
+    if (!force_grouped && yyjson_obj_size(entries) == 0 && group_count == 1 && outputs.size() == 1 && outputs.front().type == "bigint" &&
+        !project && !output_filter && !output_exchange) {
+        const auto wire = property(root, "outputPartitioningScheme");
+        const auto output = property(property(property(wire, "partitioning"), "handle"), "connectorHandle");
+        auto input = source;
+        if (string_field(input, "@type") == "project") input = property(input, "source");
+        if (string_field(input, "@type") == "filter") input = property(input, "source");
+        // 保留原来的单键扫描和汇聚路径。
+        if ((partial && string_field(input, "@type") == "tableScan") ||
+            (step == "FINAL" && string_field(output, "function") == "SINGLE")) {
+            return std::nullopt;
+        }
+    }
+    const bool legacy_bigint_layout = outputs.size() == group_count + 1 &&
+        std::all_of(outputs.begin(), outputs.end(), [](const auto& output) { return output.type == "bigint"; }) &&
+        (group_count == 0 || (group_count == 1 &&
+            string_field(yyjson_arr_get_first(array_field(grouping, "groupingKeys")), "type") == "bigint"));
+    if (!force_grouped && !single && legacy_bigint_layout && yyjson_obj_size(entries) == 1 &&
+        !project && !output_filter && !output_exchange) {
+        yyjson_obj_iter iterator = yyjson_obj_iter_with(entries);
+        const auto entry = yyjson_obj_iter_get_val(yyjson_obj_iter_next(&iterator));
+        if (string_field(property(entry, "resolvedFunction"), "functionId") == "sum(bigint):bigint") return std::nullopt;
+    }
+    const auto keys = scan_symbols(grouping, "groupingKeys", true);
+    const auto globals = array_field(grouping, "globalGroupingSets");
+    const bool valid_globals = keys.empty() ? yyjson_arr_size(globals) == 1 &&
+        yyjson_is_uint(yyjson_arr_get_first(globals)) && yyjson_get_uint(yyjson_arr_get_first(globals)) == 0
+        : yyjson_arr_size(globals) == 0;
+    if ((!raw_input && step != "FINAL") || uint_field(grouping, "groupingSetCount") != 1 ||
+        !valid_globals ||
+        yyjson_arr_size(array_field(node, "preGroupedSymbols")) != 0 || present(node, "groupIdSymbol") ||
+        (partial && (project || output_filter || output_exchange)) ||
+        keys.size() + yyjson_obj_size(entries) > max_bigint_channels) {
+        throw std::invalid_argument("Unsupported Trino grouped aggregation layout or step");
+    }
+
+    BigintScanPlan plan;
+    GroupedAggregationPlan grouped{};
+    grouped.partial = partial || intermediate_only;
+    grouped.raw_input = single;
+    std::array<ProjectionScope, 4> projection_scopes{};
+    std::size_t projection_count = 0;
+    std::vector<ScanSymbol> inputs;
+    if (single) {
+        if (string_field(source, "@type") != "values" ||
+            yyjson_arr_size(array_field(root, "partitionedSources")) != 0) {
+            throw std::invalid_argument("Expected a constant Trino Values input for SINGLE aggregation");
+        }
+        inputs = scan_symbols(source, "outputSymbols");
+        const auto values = array_field(source, "rows");
+        const auto count = uint_field(source, "rowCount");
+        if (count != yyjson_arr_size(values) || count > 1024) {
+            throw std::invalid_argument("Unsupported Trino Values row count");
+        }
+        for (std::size_t index = 0; index < count; ++index) {
+            const auto entry = yyjson_arr_get(values, index);
+            const auto items = array_field(entry, "items");
+            if (string_field(entry, "@type") != "row" || yyjson_arr_size(items) != inputs.size()) {
+                throw std::invalid_argument("Unsupported Trino Values row layout");
+            }
+            std::vector<ExpressionConstant> row;
+            for (std::size_t channel = 0; channel < inputs.size(); ++channel) {
+                const auto item = yyjson_arr_get(items, channel);
+                if (string_field(item, "@type") != "constant") {
+                    throw std::invalid_argument("Expected a constant Trino Values item");
+                }
+                row.push_back(decode_expression(item, inputs[channel].type, {}).constant);
+            }
+            plan.constant_rows.push_back(std::move(row));
+        }
+    } else if (raw_input) {
+        const auto read_projections = [&] {
+            while (string_field(source, "@type") == "project") {
+                if (projection_count == projection_scopes.size()) {
+                    throw std::invalid_argument("Trino aggregate input projection exceeds the depth limit");
+                }
+                auto& scope = projection_scopes[projection_count];
+                scope.assignments = property(property(source, "assignments"), "assignments");
+                if (projection_count != 0) {
+                    projection_scopes[projection_count - 1].source = &scope;
+                }
+                ++projection_count;
+                source = property(source, "source");
+            }
+        };
+        read_projections();
+        const auto before_filter = projection_count;
+        yyjson_val* predicate = nullptr;
+        if (string_field(source, "@type") == "filter") {
+            predicate = property(source, "predicate");
+            source = property(source, "source");
+            read_projections();
+        }
+        const auto input_type = string_field(source, "@type");
+        if (input_type == "join" && !scan_only) {
+            inputs = join_outputs(source);
+            bind_join(plan, root, source, inputs, catalog_id);
+        } else if (input_type == "semiJoin" && !scan_only) {
+            inputs = bind_null_aware_anti_join(plan, root, source, predicate, catalog_id);
+            predicate = nullptr;
+        } else if (input_type == "aggregation" && allow_nested && string_field(source, "step") == "FINAL") {
+            inputs = aggregate_outputs(source, false);
+            auto inner = decode_grouped_aggregation(root, source, inputs, catalog_id, false);
+            if (!inner || (!inner->grouped_aggregation) || (inner->remote_fragment.empty() && inner->joins.empty())) {
+                throw std::invalid_argument("Expected a grouped FINAL below PARTIAL aggregation");
+            }
+            plan = std::move(*inner);
+            if (plan.joins.empty()) {
+                plan.upstream_aggregation = std::move(plan.grouped_aggregation);
+            } else {
+                if (!plan.intermediate_aggregation) {
+                    throw std::invalid_argument("Missing local partial aggregation below Trino FINAL");
+                }
+                plan.finalize_local_aggregation = std::move(plan.grouped_aggregation);
+            }
+            plan.grouped_aggregation.reset();
+        } else {
+            inputs = bind_aggregate_scan(plan, root, source, catalog_id);
+            const auto handle = read_only_iceberg_handle(source, catalog_id);
+            const auto constraints = array_field(property(handle, "unenforcedPredicate"), "columnDomains");
+            for (std::size_t index = 0; index < yyjson_arr_size(constraints); ++index) {
+                grouped.constraints.push_back(decode_scan_domain(yyjson_arr_get(constraints, index), plan.columns, inputs));
+            }
+        }
+        if (predicate) {
+            const auto* scope = before_filter < projection_count ? &projection_scopes[before_filter] : nullptr;
+            grouped.filter = decode_expression(predicate, "boolean", inputs, 0, scope);
+        }
+    } else {
+        auto exchange = source;
+        if (string_field(source, "@type") == "exchange") source = only_element(source, "sources");
+        const auto distribution = keys.empty() ? "GATHER" : "REPARTITION";
+        const bool local_partial = string_field(source, "@type") == "aggregation" &&
+            string_field(source, "step") == "PARTIAL" && exchange != source;
+        if (string_field(source, "@type") == "join" && !scan_only) {
+            inputs = exchange == source ? join_outputs(source) :
+                join_exchange_layout(exchange, keys);
+            bind_join(plan, root, source, inputs, catalog_id);
+        } else if (local_partial) {
+            inputs = scan_symbols(property(exchange, "partitioningScheme"), "outputLayout");
+            auto input = decode_grouped_aggregation(root, source, inputs, catalog_id, false, false, true);
+            if (!input || input->joins.empty() || input->intermediate_aggregation || !input->grouped_aggregation) {
+                throw std::invalid_argument("Unsupported local PARTIAL under grouped FINAL");
+            }
+            plan = std::move(*input);
+            plan.intermediate_aggregation = std::move(plan.grouped_aggregation);
+        } else {
+            if (string_field(source, "@type") != "remoteSource" || string_field(source, "exchangeType") != distribution ||
+                string_field(source, "retryPolicy") != "NONE" || present(source, "orderingScheme") ||
+                yyjson_arr_size(array_field(root, "partitionedSources")) != 0) {
+                throw std::invalid_argument("Expected a partitioned RemoteSource for grouped FINAL");
+            }
+            inputs = scan_symbols(source, "outputs");
+            plan.source = string_field(source, "id");
+            plan.remote_fragment = value_string(only_element(source, "sourceFragmentIds"), "sourceFragmentIds");
+        }
+        if (exchange != source) {
+            const auto layout = property(exchange, "partitioningScheme");
+            const auto channels = only_element(exchange, "inputs");
+            if (string_field(exchange, "scope") != "LOCAL" || string_field(exchange, "type") != distribution ||
+                present(exchange, "orderingScheme") || scan_symbols(layout, "outputLayout") != inputs ||
+                yyjson_arr_size(channels) != inputs.size()) {
+                throw std::invalid_argument("Expected an identity grouped local exchange");
+            }
+            for (std::size_t index = 0; index < inputs.size(); ++index) {
+                if (!(read_symbol(yyjson_arr_get(channels, index)) == inputs[index])) {
+                    throw std::invalid_argument("Grouped local exchange changes output channels");
+                }
+            }
+        }
+    }
+    for (const auto input : inputs) grouped.input_layout.push_back(block_type(input.type));
+    for (const auto key : keys) {
+        std::optional<ScalarExpression> computed;
+        if (projection_count != 0) {
+            const auto& scope = projection_scopes.front();
+            const auto expression = property(scope.assignments, symbol_key(key).c_str());
+            auto bound = decode_expression(expression, key.type, inputs, 0, scope.source);
+            if (bound.operation == ScalarExpression::Op::input &&
+                block_type(inputs[bound.channel].type) == block_type(key.type)) {
+                grouped.key_channels.push_back(bound.channel);
+            } else {
+                computed = std::move(bound);
+                grouped.key_channels.push_back(0);
+            }
+        } else {
+            grouped.key_channels.push_back(numeric_channel(inputs, key));
+        }
+        grouped.keys.push_back(block_type(key.type));
+        grouped.key_expressions.push_back(std::move(computed));
+    }
+    std::vector<ScanSymbol> intermediate = keys;
+    yyjson_obj_iter iterator = yyjson_obj_iter_with(entries);
+    while (const auto key = yyjson_obj_iter_next(&iterator)) {
+        const auto entry = yyjson_obj_iter_get_val(key);
+        const auto call = aggregate_call(entry, raw_input);
+        const auto state = aggregate_output_type(call, true);
+        intermediate.push_back(aggregate_symbol(key, aggregate_output_type(call, partial)));
+        GroupedAggregationPlan::Aggregate aggregate{call.kind, {}, 0, block_type(call.result_type)};
+        if (call.kind == Kind::sum_decimal || call.kind == Kind::avg_decimal) {
+            aggregate.precision = scan_type(call.result_type).precision;
+            aggregate.short_decimal_input = raw_input && block_type(call.input_type) == BlockType::long_array;
+        }
+        if (call.argument) {
+            const auto argument = read_symbol(call.argument);
+            if (argument.type != (raw_input ? call.input_type : state)) {
+                throw std::invalid_argument("Trino aggregate input differs from its declared type");
+            }
+            if (partial && projection_count != 0) {
+                aggregate.input = decode_expression(call.argument, argument.type, inputs, 0, &projection_scopes.front());
+            } else {
+                aggregate.input = ScalarExpression{ScalarExpression::Op::input, numeric_channel(inputs, argument)};
+            }
+        }
+        grouped.aggregates.push_back(std::move(aggregate));
+    }
+    if (output_exchange) {
+        const auto scheme = property(output_exchange, "partitioningScheme");
+        const auto partitioning = property(scheme, "partitioning");
+        const auto system = property(property(partitioning, "handle"), "connectorHandle");
+        const auto layout = scan_symbols(scheme, "outputLayout");
+        const auto channels = only_element(output_exchange, "inputs");
+        if (string_field(output_exchange, "scope") != "LOCAL" ||
+            string_field(output_exchange, "type") != "REPARTITION" ||
+            string_field(system, "function") != "ROUND_ROBIN" ||
+            present(output_exchange, "orderingScheme") || !output_buckets(scheme).empty() ||
+            !yyjson_is_arr(channels) || yyjson_arr_size(channels) != layout.size() ||
+            layout.size() != intermediate.size() || !std::is_permutation(layout.begin(), layout.end(), intermediate.begin())) {
+            throw std::invalid_argument("Expected an unordered local ROUND_ROBIN after aggregation");
+        }
+        for (std::size_t index = 0; index < layout.size(); ++index) {
+            if (!(layout[index] == read_symbol(yyjson_arr_get(channels, index)))) {
+                throw std::invalid_argument("Trino local aggregate output exchange changes channels");
+            }
+        }
+    }
+    if (output_filter) {
+        grouped.output_filter = decode_expression(output_filter, "boolean", intermediate);
+    }
+    for (const auto output : outputs) {
+        GroupedAggregationPlan::Output binding{block_type(output.type), 0, {}};
+        const auto expression = project ? property(project, symbol_key(output).c_str()) : nullptr;
+        if (expression && string_field(expression, "@type") != "reference") {
+            binding.expression = decode_expression(expression, output.type, intermediate);
+        } else {
+            const auto symbol = expression ? read_symbol(expression) : output;
+            if (symbol.type != output.type) throw std::invalid_argument("Trino aggregate output changes type");
+            binding.channel = numeric_channel(intermediate, symbol);
+        }
+        grouped.outputs.push_back(std::move(binding));
+    }
+    plan.grouped_aggregation = std::move(grouped);
+    return plan;
+}
+
+std::optional<BigintScanPlan> decode_decimal_sum(yyjson_val* root, yyjson_val* node, ScanSymbol output,
+                                                std::string_view catalog_id)
+{
+    if (string_field(node, "@type") != "aggregation") return std::nullopt;
+    const auto aggregations = property(node, "aggregations");
+    const auto entry = yyjson_obj_get(aggregations, symbol_key(output).c_str());
+    if (yyjson_obj_size(aggregations) != 1 || !entry) return std::nullopt;
+    const auto function = property(entry, "resolvedFunction");
+    if (string_field(function, "functionId") != decimal_sum_id) return std::nullopt;
+    const auto signature = property(function, "signature");
+    const auto input_type = value_string(only_element(signature, "argumentTypes"), "argumentTypes");
+    const auto input = scan_type(input_type);
+    const auto expected = "decimal(38," + std::to_string(input.scale) + ")";
+    const auto argument = only_element(entry, "arguments");
+    const auto input_symbol = read_symbol(argument);
+    const auto grouping = property(node, "groupingSets");
+    const auto globals = array_field(grouping, "globalGroupingSets");
+    const auto global = yyjson_arr_get_first(globals);
+    if (input.type != iceberg::ColumnType::decimal || string_field(function, "catalogHandle") != "system:normal:system" ||
+        string_field(function, "functionKind") != "AGGREGATE" || string_field(signature, "returnType") != expected ||
+        !yyjson_is_false(property(entry, "distinct")) || present(entry, "filter") || present(entry, "mask") ||
+        present(entry, "orderingScheme") || string_field(argument, "@type") != "reference" ||
+        yyjson_arr_size(globals) != 1 || !yyjson_is_uint(global) || yyjson_get_uint(global) != 0 ||
+        uint_field(grouping, "groupingSetCount") != 1 || yyjson_arr_size(array_field(grouping, "groupingKeys")) != 0 ||
+        yyjson_arr_size(array_field(node, "preGroupedSymbols")) != 0 || present(node, "groupIdSymbol")) {
+        throw std::invalid_argument("Expected a global unfiltered Trino DECIMAL SUM");
+    }
+    auto source = property(node, "source");
+    const auto step = string_field(node, "step");
+    BigintScanPlan plan;
+    if (step == "FINAL") {
+        if (string_field(source, "@type") == "exchange") {
+            const auto scheme = property(source, "partitioningScheme");
+            const auto inputs = only_element(source, "inputs");
+            const auto handle = property(property(property(scheme, "partitioning"), "handle"), "connectorHandle");
+            if (string_field(source, "scope") != "LOCAL" || string_field(source, "type") != "GATHER" ||
+                present(source, "orderingScheme") || scan_symbols(scheme, "outputLayout") != std::vector<ScanSymbol>{input_symbol} ||
+                yyjson_arr_size(inputs) != 1 || !(read_symbol(yyjson_arr_get_first(inputs)) == input_symbol) ||
+                string_field(handle, "function") != "SINGLE" ||
+                !output_buckets(scheme).empty()) {
+                throw std::invalid_argument("Expected an identity local GATHER for DECIMAL SUM");
+            }
+            source = only_element(source, "sources");
+        }
+        if (output.type != expected || input_symbol.type != "varbinary" || string_field(source, "@type") != "remoteSource" ||
+            string_field(source, "exchangeType") != "GATHER" || string_field(source, "retryPolicy") != "NONE" ||
+            present(source, "orderingScheme") || scan_symbols(source, "outputs") != std::vector<ScanSymbol>{input_symbol} ||
+            yyjson_arr_size(array_field(root, "partitionedSources")) != 0) {
+            throw std::invalid_argument("Expected one GATHER RemoteSource carrying DECIMAL SUM state");
+        }
+        plan.operation = BigintScanPlan::Operation::final_decimal_sum;
+        plan.remote_fragment = value_string(only_element(source, "sourceFragmentIds"), "sourceFragmentIds");
+    } else if (step == "PARTIAL") {
+        if (output.type != "varbinary" || input_symbol.type != input_type) {
+            throw std::invalid_argument("Invalid DECIMAL SUM partial input or output type");
+        }
+        yyjson_val* expression = argument;
+        if (string_field(source, "@type") == "project") {
+            const auto assignments = property(property(source, "assignments"), "assignments");
+            expression = property(assignments, symbol_key(input_symbol).c_str());
+            source = property(source, "source");
+        }
+        yyjson_val* predicate = nullptr;
+        if (string_field(source, "@type") == "filter") {
+            predicate = property(source, "predicate");
+            source = property(source, "source");
+        }
+        const auto inputs = bind_aggregate_scan(plan, root, source, catalog_id);
+        const auto handle = read_only_iceberg_handle(source, catalog_id);
+        DecimalPartialPlan partial{decode_expression(expression, input_type, inputs), {}, {}};
+        if (predicate) partial.filter = decode_expression(predicate, "boolean", inputs);
+        const auto constraints = array_field(property(handle, "unenforcedPredicate"), "columnDomains");
+        for (std::size_t index = 0; index < yyjson_arr_size(constraints); ++index) {
+            partial.constraints.push_back(decode_scan_domain(yyjson_arr_get(constraints, index), plan.columns, inputs));
+        }
+        plan.operation = BigintScanPlan::Operation::partial_decimal_sum;
+        plan.decimal_partial = std::move(partial);
+    } else {
+        throw std::invalid_argument("Expected a PARTIAL or FINAL Trino DECIMAL SUM");
+    }
+    plan.source = string_field(source, "id");
+    return plan;
+}
+
+std::optional<BigintScanPlan> bind_bigint_aggregation(yyjson_val* root, yyjson_val*& scan,
+                                                     std::vector<std::string_view>& output,
+                                                     BigintScanPlan::Operation& operation,
+                                                     const std::vector<std::uint32_t>& buckets,
+                                                     std::size_t hash_channel, bool typed_projection)
+{
+    auto column = output.front();
+    if (string_field(scan, "@type") != "aggregation") {
+        return std::nullopt;
+    }
+    if (typed_projection) {
+        throw std::invalid_argument("Unsupported typed Trino aggregation");
+    }
+    if (hash_channel != 0) {
+        throw std::invalid_argument("Expected the aggregation hash key in the first channel");
+    }
+    const auto aggregations = property(scan, "aggregations");
+    const bool distinct = yyjson_is_obj(aggregations) && yyjson_obj_size(aggregations) == 0;
+    const bool grouped_sum = !distinct && output.size() == 2;
+    if (output.size() != 1 && !grouped_sum) {
+        throw std::invalid_argument("Expected one BIGINT output or one BIGINT grouping key and result");
+    }
+    if (distinct) {
+        require_distinct(scan, column);
+    } else if (grouped_sum) {
+        const auto grouping = property(scan, "groupingSets");
+        if (bigint_symbol(only_element(grouping, "groupingKeys")) != column) {
+            throw std::invalid_argument("Expected the BIGINT grouping key in the first output channel");
+        }
+        output = {column, sum_input(scan, output[1], true)};
+    } else {
+        column = sum_input(scan, column, false);
+        output = {column};
+    }
+    const auto step = string_field(scan, "step");
+    scan = property(scan, "source");
+    if (step == "PARTIAL") {
+        operation = distinct ? BigintScanPlan::Operation::partial_distinct :
+                    grouped_sum ? BigintScanPlan::Operation::partial_group_sum : BigintScanPlan::Operation::partial_sum;
+    } else if (step == "FINAL") {
+        const auto exchange = distinct || grouped_sum ? "REPARTITION" : "GATHER";
+        if (string_field(scan, "@type") == "exchange") {
+            const auto inputs = only_element(scan, "inputs");
+            const auto partition = property(scan, "partitioningScheme");
+            if (string_field(scan, "scope") != "LOCAL" || string_field(scan, "type") != exchange ||
+                bigint_symbols(partition, "outputLayout") != output ||
+                yyjson_arr_size(inputs) != output.size() ||
+                present(scan, "orderingScheme")) {
+                throw std::invalid_argument("Expected identity single-source local exchange");
+            }
+            for (std::size_t channel = 0; channel < output.size(); ++channel) {
+                if (bigint_symbol(yyjson_arr_get(inputs, channel)) != output[channel]) {
+                    throw std::invalid_argument("Expected identity local exchange channel mapping");
+                }
+            }
+            output_buckets(partition);
+            const auto local_partitioning = property(partition, "partitioning");
+            const auto local_handle = property(property(local_partitioning, "handle"), "connectorHandle");
+            if (distinct || grouped_sum) {
+                if (string_field(local_handle, "function") != "HASH" ||
+                    hash_channels(local_partitioning, scan_symbols(partition, "outputLayout")) !=
+                        std::vector<std::size_t>{0}) {
+                    throw std::invalid_argument("Expected local exchange to hash the grouping key");
+                }
+            } else if (string_field(local_handle, "function") != "SINGLE") {
+                throw std::invalid_argument("Expected local exchange to gather a global sum");
+            }
+            scan = only_element(scan, "sources");
+        }
+        if (!buckets.empty() || string_field(scan, "@type") != "remoteSource" || string_field(scan, "exchangeType") != exchange ||
+            string_field(scan, "retryPolicy") != "NONE" || present(scan, "orderingScheme") ||
+            bigint_symbols(scan, "outputs") != output ||
+            yyjson_arr_size(array_field(root, "partitionedSources")) != 0) {
+            throw std::invalid_argument("Expected a single unsorted RemoteSource for final aggregation");
+        }
+        return BigintScanPlan{std::string(string_field(scan, "id")), {},
+                distinct ? BigintScanPlan::Operation::final_distinct :
+                grouped_sum ? BigintScanPlan::Operation::final_group_sum : BigintScanPlan::Operation::final_sum,
+                std::string(value_string(only_element(scan, "sourceFragmentIds"), "sourceFragmentIds")), {}, {}};
+    } else {
+        throw std::invalid_argument("Expected PARTIAL or FINAL BIGINT sum");
+    }
+    return std::nullopt;
+}
+
+}

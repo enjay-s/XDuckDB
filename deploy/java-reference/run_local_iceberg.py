@@ -57,17 +57,19 @@ def make_tls_fixture(root, hosts):
 
 
 def start_trino(stack, launcher, root, port, coordinator, discovery, catalog, env, host="127.0.0.1", tls=None,
-                read_only=False, worker_loss=False):
+                read_only=False, worker_loss=False, extra_catalogs=None, *, heap_mib=1024, spill_directory=None):
     etc = root / "etc"
     (etc / "catalog").mkdir(parents=True)
     (etc / "catalog" / "lake.properties").write_text(catalog)
+    for name, properties in (extra_catalogs or {}).items():
+        (etc / "catalog" / f"{name}.properties").write_text(properties)
     if read_only:
         (etc / "access-control.properties").write_text("access-control.name=read-only\n")
     (etc / "node.properties").write_text(
         f"node.id={root.name}\nnode.environment={ENVIRONMENT}\nnode.data-dir={root / 'data'}\n"
         f"node.bind-ip={host}\nnode.internal-address={host}\n"
     )
-    (etc / "jvm.config").write_text("-Xmx1G\n-XX:ActiveProcessorCount=2\n--add-modules=jdk.incubator.vector\n")
+    (etc / "jvm.config").write_text(f"-Xmx{heap_mib}m\n-XX:ActiveProcessorCount=2\n--add-modules=jdk.incubator.vector\n")
     http = f"http-server.http.port={port}\n"
     if tls:
         http = (
@@ -75,13 +77,17 @@ def start_trino(stack, launcher, root, port, coordinator, discovery, catalog, en
             f"http-server.https.keystore.path={tls / 'server.pem'}\n"
             f"internal-communication.https.required=true\ninternal-communication.https.truststore.path={tls / 'ca.pem'}\n"
         )
+    spill = ""
+    if spill_directory is not None:
+        spill_directory.mkdir(parents=True, mode=0o700)
+        spill = f"spill-enabled=true\nspiller-spill-path={spill_directory}\n"
     (etc / "config.properties").write_text(
         f"coordinator={str(coordinator).lower()}\n" + http +
         "node-scheduler.include-coordinator=false\nretry-policy=NONE\nenable-dynamic-filtering=false\n"
         "exchange.compression-codec=NONE\nprotocol.spooling.enabled=false\n"
         "internal-communication.http2.enabled=false\n"
         "internal-communication.shared-secret=${ENV:XDUCKDB_TRINO_SHARED_SECRET}\n"
-        + discovery + ("query.remote-task.max-error-duration=10s\n" if worker_loss else "")
+        + discovery + spill + ("query.remote-task.max-error-duration=10s\n" if worker_loss else "")
     )
     command = [str(launcher), "--etc-dir", str(etc)]
     subprocess.run(command + ["start"], env=env, check=True)

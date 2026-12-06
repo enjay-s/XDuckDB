@@ -6,10 +6,10 @@ XDuckDB 的目标是在原版 Trino Coordinator 下运行独立的 C++ Worker。
 
 - Trino 协议源码基线为公开 release [484](https://github.com/trinodb/trino/releases/tag/484)。
 - 官方 [DuckDB v2.0.0](https://github.com/duckdb/duckdb/releases/tag/v2.0.0) 作为 `third_party/duckdb` 子模块固定到 `d54cbbe3df17e8e5ce68312f483b4155836112aa`。
-- C++ 组件解析 484 的 Iceberg v2 Parquet split，按字段 ID 和 split 半开区间读取最多 16 列。直接扫描可混合投影可空 BIGINT 与无长度约束的 VARCHAR，并应用 Coordinator 随 split 下发的 Parquet 位置删除。支持 BIGINT/VARCHAR identity 分区。
-- 未压缩、未加密的 `LONG_ARRAY` 与 `VARIABLE_WIDTH` Page 已提供 Trino 484 Java 序列化器字节对照。
+- C++ 组件解析 484 的 Iceberg v2 Parquet split，按字段 ID 和 split 半开区间读取最多 16 列。已验证的投影类型包括 BOOLEAN、INTEGER、BIGINT、VARCHAR、DATE 和 DECIMAL。BIGINT/VARCHAR 已覆盖 identity 分区、可空字段演进和适用的 Parquet 位置删除。
+- 未压缩、未加密的 Trino Page 提供 Java 序列化器字节对照，覆盖多类型列、NULL、复合 HASH 和 DECIMAL 聚合中间状态。
 - 单 Fragment 的 Iceberg 扫描支持增量 split、按页拉取、应答和背压。两份原版 Coordinator 生成的扫描任务已经过本机 HTTP 回放，与 Java Worker 对账。
-- 原版 Coordinator 已直接调度两个 C++ 进程。支持 BIGINT 多列扫描、列间比较、全局 `SUM`、单列 `DISTINCT`、单键分组 `SUM` 和单键 `PARTITIONED INNER JOIN`。Worker 通过 HTTP 或 HTTPS 交换页，支持从本地文件和配置前缀内的 S3 兼容对象读取 Parquet。跨物理主机、更多类型和 HDFS 待验收。
+- 原版 Coordinator 已直接调度两个 C++ 进程。TPC-H 覆盖扫描过滤、部分及最终聚合、分区及广播 Join、去重、TopN 和有序归并。DuckDB 执行本地扫描、Join 和外部排序，也为高基数分组提供临时表和排序。Worker 通过 HTTP 或 HTTPS 直接交换 Trino Page。跨物理主机、更多类型和 HDFS 待验收。
 
 ## 从源码构建和验证
 
@@ -52,6 +52,18 @@ python3 deploy/native-iceberg/run_demo.py \
 
 脚本启动原版 Trino 484 Coordinator、两个 XDuckDB、SeaweedFS 4.25 和一个用于生成数据及对照 SQL 的独立 Java Trino。Worker 使用测试桶的只读凭据，Native Coordinator 使用 Trino 的只读访问控制。两个 SQL 入口只发布到回环地址，内部节点通信使用隔离容器网络内的 HTTP。实验网络使用 `172.29.84.0/24`，需要确保该网段可用。`result.json` 保存镜像身份、固定快照、源对象、三个 Stage 的 Task 地址、交换量和行集。脚本退出时回收本次 Compose 项目的容器和样本卷。
 
+在同一套 Compose 拓扑运行完整的 Iceberg TPC-H Q1–Q22：
+
+```sh
+python3 deploy/native-iceberg/run_demo.py \
+  --output-dir test/localrun/native-iceberg-tpch-sf1 --build-jobs 2 \
+  --trino-source /path/to/trino --source-schema sf1
+```
+
+`--trino-source` 指向含官方 484 提交的公开 Trino 源码仓库。脚本使用 Java Trino 生成八张 Iceberg v2 表，两套拓扑读取同一组快照，通过与本地进程测试相同的列类型、行值、顺序及 Native Task 路由断言。`fixture.json`、`cases.jsonl` 和 `result.json` 保存输入、逐条结果、镜像与校验和。使用 `--source-schema tiny` 可运行 SF 0.01，使用 `--skip-build` 可复用镜像。`XDUCKDB_WORKER_IMAGE` 可选择镜像 tag 或 digest。
+
+Worker 收到 `SIGTERM` 或 `SIGINT` 后，在 `/v1/info` 报告 `SHUTTING_DOWN`。新 Task 返回 HTTP 503，已有 Task 继续更新、取页和确认。`XDUCKDB_SHUTDOWN_TIMEOUT_SECONDS` 默认给在途 Task 30 秒排空，完成后再保留 `XDUCKDB_SHUTDOWN_GRACE_SECONDS` 指定的 12 秒，供 Coordinator 观察节点和最后的 Task 状态。HTTP 与算子清理另有 10 秒上限，排空或清理超时返回退出码 1。Compose 的 `XDUCKDB_STOP_GRACE_PERIOD` 默认 60 秒。调整前两项时，给 Compose 留出排空、状态观察与清理的总时间。
+
 ### 本地进程对照
 
 本机完整对照使用 Java 25、公开的 [Trino 484 发行包](https://repo.maven.apache.org/maven2/io/trino/trino-server/484/trino-server-484.tar.gz) 和 [SQLite JDBC 3.51.1.0](https://repo.maven.apache.org/maven2/org/xerial/sqlite-jdbc/3.51.1.0/sqlite-jdbc-3.51.1.0.jar)。将 JDBC JAR 放入解压目录的 `plugin/iceberg/`，令 `JAVA_HOME` 指向 Java 25，然后运行。
@@ -70,6 +82,35 @@ python3 deploy/java-reference/run_local_iceberg.py \
 加上 `--schema-evolution` 会改名 `region`，新增可空 BIGINT 和 VARCHAR 列，再追加一份新数据文件。脚本使用原版 Trino 对照旧快照和新快照，并检查过滤及 SUM。旧文件按 Iceberg 字段 ID 读取改名前的列。对于只有新文件包含的字段，Worker 根据 Coordinator 固定的 Iceberg schema 给旧文件补类型正确的 NULL。缺列补值限于无初始默认值的可空顶层字段，要求 Parquet 顶层字段 ID 完整。
 
 加上 `--identity-partitions` 会生成包含三个分区文件的独立样本表，并对照分区列投影、等值筛选、`IS NULL` 和 SUM。Worker 按 `specId` 将 split 中的单值 Block 绑定到源字段 ID，再检查 Coordinator 下发的等值或 `IS NULL` 分区约束。当前支持顶层 BIGINT 和 VARCHAR identity 字段，其他 transform 与范围约束会拒绝。
+
+### 运行 TPC-H Iceberg 对照
+
+使用上面的 Trino 484 发行包、SQLite JDBC 及 Java 25。`--trino-source` 指向包含官方 484 提交的公开 Trino 源码仓库，脚本从该 Git 对象读取 Q1–Q22。
+
+```sh
+python3 deploy/java-reference/run_tpch_iceberg.py \
+  --trino-server /path/to/trino-server-484 \
+  --trino-source /path/to/trino \
+  --worker build/release/xduckdb-local-worker \
+  --output-dir test/localrun/tpch-484-tiny \
+  --source-schema tiny
+```
+
+默认使用 `tpch.tiny`（SF 0.01）生成八张 Iceberg v2 Parquet 表。两个独立的原版 Coordinator 分别调度两个 Java Worker 和两个 XDuckDB。两套拓扑读取同一组快照。脚本检查列类型、行值、顺序和全部数据 Stage 的 Task 落点及终态，保存 `fixture.json`、`probes.json`、`cases.jsonl` 和 `identity.json`。`--source-schema sf1` 执行容量验证。传入 `--seaweedfs /path/to/weed --httpfs /path/to/httpfs.duckdb_extension` 可在 REST Catalog 和 S3 Parquet 上使用同一套对照。对照失败时退出码为 `1`。可用 `--query q01 --query q06` 聚焦查询，或加上 `--capture-fragments` 在私有运行目录保存实际计划。
+
+在运行 Runner 或启动 Compose 前设置 `XDUCKDB_SCAN_AGGREGATION=true`，可启用 DuckDB 的扫描聚合 pipeline。Worker 根据 Fragment 绑定 Iceberg 扫描、过滤、整数或 DECIMAL 投影、分组 PARTIAL `SUM`、`AVG` 和 `COUNT`。其他 Fragment 继续使用已有的 XDuckDB 算子。设置 `XDUCKDB_SCAN_AGGREGATION=false` 可使用原有路径。进程对照可追加 `--require-scan-aggregation q01`，直接向负责扫描的 Worker 核对每个 Task 已完成的 split 数，并记录在 `cases.jsonl`。
+
+设置 `XDUCKDB_FINAL_AGGREGATION=true` 可启用单个无序 `RemoteSource` 上的分组 FINAL pipeline，覆盖 DECIMAL `SUM`、`AVG` 和 `COUNT`。它将 Trino Page 按批交给 DuckDB，在没有输入时让出执行槽。使用 `--require-final-aggregation q01` 可核对相应 Task 的完成标记。扫描和 FINAL 都可独立开启，默认关闭。
+
+设置 `XDUCKDB_JOIN_PIPELINE=true` 可把绑定成功的等值 Join 链放到同一条 DuckDB 查询。单路广播、分区 Exchange 和本地 Iceberg 扫描按需提供输入。一个 Fragment 有多路广播时，Worker 轮转取页，将广播数据追加到受 DuckDB 共享内存和本地溢写额度约束的临时表，读完后提交原 Join 树。这样不同消费者可以独立确认各路广播。可以用 `--require-join-pipeline q09:3 --require-join-pipeline q13:4` 对照实际 Fragment 中的 Join 数与各 Task 的完成标记。该开关默认关闭。
+
+同时开启扫描聚合后，受支持的 Join 前后聚合也可以在同一条 DuckDB 查询中执行。开启 FINAL 聚合后，Join 的远端输入也可使用 DuckDB 按键合并 Trino 部分状态。标量广播 CROSS JOIN 在执行前等待右输入封口，并校验最多一行。`--require-join-input-aggregation q03:2 --require-join-input-aggregation q20:3` 核对指定 Fragment 的输入聚合和全部 Join。`--require-join-aggregation q19:1 --require-join-aggregation q21:2 --require-join-aggregation q21:4` 核对 Fragment 的全部聚合和 Join。Q21 Fragment 2 保留右输入去重、Task 唯一行 ID、RIGHT JOIN 匹配条件、分阶段 `BOOL_OR` 及 `COUNT`。
+
+加上 `--baseline-worker /path/to/previous/xduckdb-local-worker`，同一轮可对比 Java、旧 XDuckDB 和当前候选。三套拓扑共享 Iceberg 快照，按轮次轮换执行顺序。`--cpus` 依次绑定 Coordinator、客户端、两台 Worker 的逻辑 CPU。`--compare-query` 选出要重复测量的查询，默认每条预热一次、测量三次。`paired.jsonl` 记录每次的 Coordinator 耗时、客户端耗时、Worker 进程 CPU、结果校验和及 Task 落点。有任何一轮未通过结果或路由检查，该查询保留原始样本并跳过性能汇总。
+
+使用 `--query q09 --query q13 --query q18 --query q21 --concurrency 2 --concurrency 4 --concurrent-rounds 2` 验证并发执行。串行结果和路由通过后，Runner 从同一快照按批同时提交查询，逐条使用已保存的 Java 结果对账，并检查全部数据 Stage 的 Native Task 终态。`concurrent.jsonl` 记录逐查询结果摘要、落点及错误，`post-load.json` 检查并发后提交的新查询，`identity.json` 记录各批运行墙钟、Worker CPU 和进程生命周期 RSS 峰值。任何一条失败都会使 Runner 退出 `1`。
+
+扩大数据规模时可用 `--source-schema sf10`，并通过 `--java-worker-heap-mib`、`--fixture-timeout-seconds` 和 `--probe-timeout-seconds` 分别设置 Java Worker 堆、造数和探针时限。`--java-spill` 为 Java 对照开启本地溢写。Q1–Q22 的查询时限为 180 秒。两个全量投影探针逐页写入运行目录的临时文件，用 GNU `sort` 保留重复行并精确对账。全排序探针按结果顺序逐字节对比。两类探针都校验列类型、快照记录数和 Native 路由，比较结束后清理临时文件。
 
 ### 验证独立网络中的 Direct Exchange
 
@@ -155,7 +196,7 @@ python3 deploy/java-reference/verify_native_scan.py \
 
 脚本启动两个仅监听 `127.0.0.1` 的 C++ Worker，通过 `/v1/announce` 注册。验收要求两个 Worker 都执行 Task 且进入 `FINISHED`，SQL 的无序行多重集与 Java 基线一致。以 `SELECT sum(id) FROM lake.fixture.orders`、`--expected '[[15]]' --stages 2 --parallel-queries 2` 验证并发两阶段执行，最终 Task 必须报告读取到交换数据，且两台 Worker 都应产出部分聚合结果。
 
-使用含跨文件重复值的表运行 `SELECT DISTINCT id`，传入 Java 基线行集及 `--stages 2 --exchange-consumers 2`，验收两个分区都读取交换页。当前 `DISTINCT` 每个 Task 最多接受 262144 个不同键。
+使用含跨文件重复值的表运行 `SELECT DISTINCT id`，传入 Java 基线行集及 `--stages 2 --exchange-consumers 2`，验收两个分区都读取交换页。BIGINT 局部去重每 262144 个不同键重置窗口，最终去重保留每 Task 262144 键的上限。
 
 `deploy/java-reference/verify_projection_suite.py` 在同一快照上对照 Java 与 Native 的扫描、过滤、聚合及分区自 Join。先用 `verify.py` 创建包含两份 Parquet 文件和可空 BIGINT `id`、`amount` 的表，再运行以下命令。两个 Coordinator 使用同一 Catalog 和 warehouse。
 
@@ -167,11 +208,28 @@ python3 deploy/java-reference/verify_projection_suite.py \
   --output native-projection-and-join.json
 ```
 
-Join 用例设置 `join_distribution_type=PARTITIONED`，要求三个 Stage、六个 Native Task、两路生产 Stage 均传输真实结果，且无序行多重集与 Java 一致。每个 Join Task 将两路分区页批量导入连接内的临时表，待两路输入结束后执行 DuckDB 本地等值 Join，再逐块输出。每个 Join Task 两路合计最多接受 262144 行，分组 `SUM` 每 Task 最多接受 262144 个键。
+Join 用例设置 `join_distribution_type=PARTITIONED`，要求三个 Stage、六个 Native Task、两路生产 Stage 均传输真实结果，且无序行多重集与 Java 一致。Join 使用最多 1 MiB 逻辑载荷的 Appender 批次，将两路输入提交到 DuckDB 临时表。两路输入结束后执行本地 Join 并逐块输出。DuckDB 实例的共享内存和溢写额度约束临时表与 Join。旧的固定行数门槛已移除，分组 `SUM` 每 Task 仍最多接受 262144 个键。
 
-可选的 `--varchar-column label` 验证 `SELECT label, id`。该路径接受直接 TableScan 的字符串输出并按字节预算切页，保留 NULL、空串和 UTF-8。单行超出输出页预算时 Task 失败。当前跨 Stage 交换、过滤、聚合和 Join 的类型边界仍为 BIGINT。
+可选的 `--varchar-column label` 验证 `SELECT label, id`。该路径接受直接 TableScan 的字符串输出并按字节预算切页，保留 NULL、空串和 UTF-8。单行超出输出页预算时 Task 失败。TPC-H Runner 另行覆盖 VARCHAR、DATE、INTEGER、DECIMAL 和 BOOLEAN 在实际计划中的使用。对直接扫描中的同类型 BIGINT 或 DATE 列比较，Worker 按 Iceberg 字段 ID 绑定左右列，由 DuckDB 在扫描查询中执行比较和 NULL 过滤。
 
-每进程使用两个执行线程，每个 Task 独占一个 DuckDB 连接及 1 MiB 未确认输出页预算。HASH Task 将预算平分给已声明的输出分区，各分区独立读取、确认和关闭。当前最多准入 16 个活跃 Task，每个新 Task 同时预留一个登记表位置，登记表总上限为 4096 条。Task 结束时释放 DuckDB 连接及执行缓冲，保留状态与各分区 token。过期五分钟的终态在新任务准入时回收。先到的结果请求最多预留 128 个尚未创建的 Task 实例。任务和内存统计目前覆盖本地协议及交换验收所需字段。
+每进程使用两个计算线程和四个远端取页线程。每个 Task 最多有一个待推进作业和一份远端结果待处理，任一时刻由一个执行者推进。HASH Task 将 1 MiB 未确认输出页预算平分给已声明的分区，各分区独立读取、确认和关闭。Task 锁等待与长轮询共享八个 HTTP 线程中的四个等待名额。执行锁繁忙时，已登记 Task 的状态和详情查询可返回上次发布的同版本快照。结果 GET 等不到锁时返回同 token 的未完成空页。Task 更新、确认和取消在用完等待额度时返回 503。结果缓冲关闭在处理完成后返回 204。每进程默认最多准入 16 个活跃 Task，登记表总上限为 4096 条。超过容量的新 TaskUpdate 返回 503。Task 结束时释放 DuckDB 连接及执行缓冲，保留状态与各分区 token。过期五分钟的终态在新任务准入时回收。先到的结果请求最多预留 128 个尚未创建的 Task 实例。
+
+远端结果连续 30 秒未成功应答时，Task 返回 `PAGE_TRANSPORT_TIMEOUT`，附上生产者 Task ID、缓冲区编号、token 和最后一次失败类别。正常的未完成空页会重置传输失败时间，后续仍按同一 token 读页。
+
+注册模式下，`GET /v1/xduckdb/metrics` 使用 Trino 内部认证，返回进程内按固定原因累计的 `task_http_503`。Worker 生成的 Task 503 同时带 `X-XDuckDB-Unavailable-Reason`，可区分活跃 Task 上限、终态记录上限、未登记、锁等待上限、预留实例上限和停机。计数随进程重启清零。
+
+### DuckDB 内存、溢写和 I/O 配置
+
+| 启动环境变量 | 默认值与语义 |
+|---|---|
+| `XDUCKDB_DUCKDB_MEMORY_BYTES` | `268435456`。整个进程的 DuckDB Buffer Manager 容量，`/v1/memory` 使用该配置值。 |
+| `XDUCKDB_MAX_ACTIVE_TASKS` | `16`。单进程的活跃 Task 个数，允许 `1` 至 `4096`。Compose 可覆盖，算上等待输入和排空输出的 Task。 |
+| `XDUCKDB_EXCHANGE_REQUEST_BYTES` | `65536`。一次 Direct Exchange 取页请求的目标字节数，允许 `1` 至 `1048576`。一个完整 Page 可超过该目标，响应仍受 1 MiB 页数据上限及固定协议头约束。 |
+| `XDUCKDB_DUCKDB_SPILL_BYTES` | `2147483648`。单 Worker 实例的 DuckDB 溢写文件上限。 |
+| `XDUCKDB_DUCKDB_SPILL_DIRECTORY` | 本机默认使用 DuckDB 的 `.tmp`。显式设置时填写已存在且可写的绝对目录。TPC-H Runner 为每台 Worker 创建独立目录。 |
+| `XDUCKDB_DUCKDB_ASYNC_THREADS` | `4`。DuckDB 实例的异步 I/O 线程，允许 `1` 至 `64`。 |
+
+Compose YAML 为两台 Worker 各挂载一个磁盘卷并传入资源配置。资源参数在进程启动时生效。内存值只涵盖 DuckDB Buffer Manager，进程 RSS 还包括 Appender 暂存、Page、网络和线程。当前 `/v1/memory` 的已用内存与 Task 归属字段仍为占位值，部署环境需给上述开销留出空间。
 
 ### 通过 REST Catalog 规划并读取 S3 Parquet
 

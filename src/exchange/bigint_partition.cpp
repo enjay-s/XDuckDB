@@ -1,22 +1,84 @@
 #include "exchange/bigint_partition.hpp"
 
+#include "zstd/common/xxhash.hpp"
+
+#include <array>
 #include <limits>
 #include <stdexcept>
+#include <type_traits>
 
 namespace xduckdb::exchange {
+namespace {
 
-std::uint32_t bigint_partition(std::optional<std::int64_t> key,
-                               const std::vector<std::uint32_t>& bucket_to_partition)
+std::uint64_t hash_long(std::int64_t value)
+{
+    // 对应 Trino AbstractLongType.hash，保留 Java long 的溢出语义。
+    const auto mixed = static_cast<std::uint64_t>(value) * UINT64_C(0xc2b2ae3d27d4eb4f);
+    return ((mixed << 31) | (mixed >> 33)) * UINT64_C(0x9e3779b185ebca87);
+}
+
+std::uint64_t hash_word(std::uint64_t value)
+{
+    std::array<unsigned char, 8> bytes;
+    for (std::size_t index = 0; index < bytes.size(); ++index) {
+        bytes[index] = static_cast<unsigned char>(value >> (index * 8));
+    }
+    return duckdb_zstd::XXH64(bytes.data(), bytes.size(), 0);
+}
+
+std::uint64_t hash_value(const protocol::ProjectionColumn& column, std::size_t row)
+{
+    return std::visit([row](const auto& values) -> std::uint64_t {
+        const auto& value = values.at(row);
+        if (!value) {
+            return 0;
+        }
+        using Value = typename std::decay_t<decltype(value)>::value_type;
+        if constexpr (std::is_same_v<Value, std::string_view>) {
+            return duckdb_zstd::XXH64(value->empty() ? "" : value->data(), value->size(), 0);
+        } else if constexpr (std::is_same_v<Value, protocol::Int128>) {
+            return hash_word(static_cast<std::uint64_t>(value->high)) ^ hash_word(value->low);
+        } else if constexpr (std::is_same_v<Value, bool>) {
+            return hash_word(*value);
+        } else if constexpr (std::is_same_v<Value, std::int8_t>) {
+            throw std::invalid_argument("Unsupported Trino byte array partition key");
+        } else {
+            return hash_long(*value);
+        }
+    }, column);
+}
+
+std::uint32_t partition(std::uint64_t raw, const std::vector<std::uint32_t>& bucket_to_partition)
 {
     if (bucket_to_partition.empty() || bucket_to_partition.size() > std::numeric_limits<std::int32_t>::max()) {
         throw std::invalid_argument("Invalid Trino hash bucket count");
     }
-    // 对应 AbstractLongType.hash 和 HashGenerator.processRawHash。使用无符号算术保留 Java long 溢出语义。
-    const auto mixed = static_cast<std::uint64_t>(key.value_or(0)) * UINT64_C(0xc2b2ae3d27d4eb4f);
-    const auto raw = ((mixed << 31) | (mixed >> 33)) * UINT64_C(0x9e3779b185ebca87);
+    // 对应 Trino HashGenerator.processRawHash。
     const auto hash = static_cast<std::uint32_t>(raw ^ (raw >> 32));
     const auto bucket = (static_cast<std::uint64_t>(hash) * bucket_to_partition.size()) >> 32;
     return bucket_to_partition.at(bucket);
+}
+
+}
+
+std::uint32_t bigint_partition(std::optional<std::int64_t> key,
+                               const std::vector<std::uint32_t>& bucket_to_partition)
+{
+    return partition(hash_long(key.value_or(0)), bucket_to_partition);
+}
+
+std::uint32_t hash_partition(const std::vector<protocol::ProjectionColumn>& columns, std::size_t row,
+                             const std::vector<std::size_t>& keys, const std::vector<std::uint32_t>& bucket_to_partition)
+{
+    if (keys.empty()) {
+        throw std::invalid_argument("Trino HASH partitioning needs at least one key");
+    }
+    // Trino InterpretedHashGenerator 从零开始，按分区键声明顺序合并。
+    std::uint64_t hash = 0;
+    for (const auto key : keys) {
+        hash = 31 * hash + hash_value(columns.at(key), row);
+    }
+    return partition(hash, bucket_to_partition);
 }
 
 }

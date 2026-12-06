@@ -16,10 +16,10 @@ public:
     explicit Executor(std::size_t threads);
     ~Executor();
     void submit(std::function<void()> job, std::chrono::milliseconds delay);
+    void stop();
 
 private:
     void run();
-    void stop();
 
     std::mutex mutex_;
     std::condition_variable ready_;

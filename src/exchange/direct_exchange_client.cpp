@@ -15,10 +15,17 @@ bool transient_page_status(int status)
     return status == 408 || status == 429 || status == 502 || status == 503 || status == 504;
 }
 
+task::RemoteFetch retry_request(const char* operation, const Result& response)
+{
+    // 只保留固定的操作名和传输类别，避免把请求地址或响应正文带入 QueryInfo。
+    auto reason = response ? "HTTP " + std::to_string(response->status) : to_string(response.error());
+    return {std::nullopt, std::string(operation) + ": " + reason};
 }
 
-std::optional<task::RemotePage> fetch_remote(const server::TrinoNode& node, const protocol::RemoteSplit& split,
-                                           std::uint64_t token, std::string_view previous_instance)
+}
+
+task::RemoteFetch fetch_remote(const server::TrinoNode& node, const protocol::RemoteSplit& split,
+                               std::uint64_t token, std::string_view previous_instance, std::size_t request_bytes)
 {
     if (!node.allows_exchange(split.host, split.port)) {
         throw std::invalid_argument("RemoteSource endpoint is outside the configured exchange peers");
@@ -35,7 +42,8 @@ std::optional<task::RemotePage> fetch_remote(const server::TrinoNode& node, cons
     producer.set_read_timeout(1);
     producer.set_write_timeout(1);
     const auto path = "/v1/task/" + split.producer + "/results/" + std::to_string(split.buffer);
-    const Headers headers{{"X-Trino-Internal-Bearer", node.token()}, {"X-Trino-Max-Size", "64kB"}};
+    const Headers headers{{"X-Trino-Internal-Bearer", node.token()},
+                          {"X-Trino-Max-Size", std::to_string(request_bytes) + 'B'}};
     std::string body;
     bool oversized = false;
     const auto response = producer.Get(path + "/" + std::to_string(token), headers, [&](const char* data, std::size_t size) {
@@ -55,7 +63,7 @@ std::optional<task::RemotePage> fetch_remote(const server::TrinoNode& node, cons
         throw std::runtime_error("Trino RemoteSource TLS identity could not be verified");
     }
     if (!response || transient_page_status(response->status)) {
-        return std::nullopt;
+        return retry_request("page GET", response);
     }
     if (response->status != 200 && response->status != 204) {
         throw std::runtime_error("Trino RemoteSource returned an unexpected HTTP status");
@@ -73,7 +81,7 @@ std::optional<task::RemotePage> fetch_remote(const server::TrinoNode& node, cons
     if (failed == "true") {
         const auto status = producer.Get("/v1/task/" + split.producer + "/status", headers);
         if (!status || status->status == 503) {
-            return std::nullopt;
+            return retry_request("task status GET", status);
         }
         using namespace duckdb_yyjson;
         std::unique_ptr<yyjson_doc, decltype(&yyjson_doc_free)> info(
@@ -82,35 +90,38 @@ std::optional<task::RemotePage> fetch_remote(const server::TrinoNode& node, cons
             const auto root = yyjson_doc_get_root(info.get());
             const auto task_instance = yyjson_obj_get(root, "taskInstanceId");
             const auto error = yyjson_obj_get(yyjson_arr_get_first(yyjson_obj_get(root, "failures")), "errorCode");
-            if (yyjson_is_uint(task_instance) && std::to_string(yyjson_get_uint(task_instance)) == instance &&
-                yyjson_equals_str(yyjson_obj_get(error, "name"), "NUMERIC_VALUE_OUT_OF_RANGE")) {
-                throw std::overflow_error("Trino upstream BIGINT sum overflow");
+            if (yyjson_is_uint(task_instance) && std::to_string(yyjson_get_uint(task_instance)) == instance) {
+                const auto name = yyjson_obj_get(error, "name");
+                if (yyjson_equals_str(name, "NUMERIC_VALUE_OUT_OF_RANGE")) {
+                    throw std::overflow_error("Trino upstream numeric overflow");
+                }
+                if (yyjson_equals_str(name, "DIVISION_BY_ZERO")) {
+                    throw std::domain_error("Trino upstream division by zero");
+                }
             }
         }
         throw std::runtime_error("Trino RemoteSource producer failed");
     }
-    std::vector<protocol::BigintPage> rows;
     if (response->status == 200) {
         if (response->get_header_value("Content-Type") != "application/x-trino-pages") {
             throw std::runtime_error("Invalid Trino RemoteSource page response");
         }
-        rows = protocol::decode_bigint_column_pages(body);
     }
-    if (next - current != rows.size() || (response->status == 200 && rows.empty()) ||
-        (complete == "true" && !rows.empty())) {
-        throw std::runtime_error("Trino RemoteSource token differs from the page count");
+    if ((response->status == 200 && (body.empty() || next == current || complete == "true")) ||
+        (response->status == 204 && (!body.empty() || next != current))) {
+        throw std::runtime_error("Trino RemoteSource status differs from the page response");
     }
     // 下一次 GET 隐式确认已消费的前缀。读到 EOS 后释放上游缓冲。
     if (complete == "true") {
         const auto closed = producer.Delete(path, headers);
         if (!closed || closed->status == 503) {
-            return std::nullopt;
+            return retry_request("buffer DELETE", closed);
         }
         if (closed->status != 204) {
             throw std::runtime_error("Could not close completed Trino RemoteSource");
         }
     }
-    return task::RemotePage{instance, next, complete == "true", std::move(rows), body.size()};
+    return {task::RemotePage{instance, next, complete == "true", std::move(body)}, {}};
 }
 
 }

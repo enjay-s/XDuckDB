@@ -12,6 +12,8 @@ import sys
 import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "java-reference"))
+from run_local_iceberg import sha256
+from run_tpch_iceberg import TRINO_484, make_fixture, run_cases, source_queries, verify_fixture, write_json
 from verify import execute, fetch
 from verify_native_scan import run_expected_failure, run_query
 from verify_projection_suite import wait_for_worker_nodes
@@ -80,13 +82,47 @@ def verify(java, native):
             "java_query_id": java_id, "write_denied": denied, "native": result}
 
 
+def verify_shutdown(compose, env, endpoint):
+    workers = ("native-a", "native-b")
+    observed = set()
+    # 保留第二台 Worker，避免验证查询因活跃节点数为零而在 Coordinator 排队。
+    with subprocess.Popen([*compose, "stop", workers[0]], env=env) as stopping:
+        try:
+            deadline = time.monotonic() + 20
+            while stopping.poll() is None and time.monotonic() < deadline and workers[0] not in observed:
+                _, rows = execute(endpoint, "SELECT node_id FROM system.runtime.nodes WHERE state = 'shutting_down'",
+                                  "query_max_run_time=5s")
+                observed.update(row[0] for row in rows)
+                if workers[0] not in observed:
+                    time.sleep(0.25)
+            if stopping.wait(timeout=65) != 0:
+                raise RuntimeError("Compose could not stop the Native Workers")
+        finally:
+            if stopping.poll() is None:
+                stopping.kill()
+    subprocess.run([*compose, "stop", workers[1]], env=env, check=True, timeout=65)
+    containers = subprocess.check_output(
+        [*compose, "ps", "--all", "--format", "{{.Service}} {{.ExitCode}}", *workers], env=env, text=True)
+    return {
+        "coordinator_observed": sorted(observed),
+        "exit_codes": {name: int(code) for name, code in map(str.split, containers.splitlines())},
+    }
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output-dir", type=Path, required=True)
     parser.add_argument("--compose", nargs="+", default=["docker", "compose"], help="Compose CLI 命令")
     parser.add_argument("--build-jobs", type=int, choices=range(1, 21), default=2)
-    parser.add_argument("--skip-build", action="store_true", help="复用已构建的 xduckdb:trino-484 镜像")
+    parser.add_argument("--skip-build", action="store_true", help="复用已构建的 XDuckDB 镜像")
+    parser.add_argument("--trino-source", type=Path, help="用含 484 提交的公开 Trino 仓库运行全部 TPC-H 查询")
+    parser.add_argument("--source-schema", choices=("tiny", "sf1"), help="TPC-H 数据规模，默认 sf1")
     args = parser.parse_args()
+    if args.source_schema and not args.trino_source:
+        parser.error("--source-schema 需要同时指定 --trino-source")
+    source_schema = args.source_schema or "sf1"
+    scale = "0.01" if source_schema == "tiny" else "1"
+    queries = list(source_queries(TRINO_484, args.trino_source.resolve(), scale)) if args.trino_source else []
     root = args.output_dir.resolve()
     root.mkdir(parents=True, mode=0o700)
     project = f"xduckdb-demo-{secrets.token_hex(4)}"
@@ -114,11 +150,28 @@ def main():
         if not args.skip_build:
             subprocess.run([*compose, "build", "native-a"], env=env, check=True)
         subprocess.run([*compose, "up", "-d", "--no-build"], env=env, check=True)
-        result = verify(f"http://127.0.0.1:{java_port}", f"http://127.0.0.1:{native_port}")
+        java_endpoint = f"http://127.0.0.1:{java_port}"
+        native_endpoint = f"http://127.0.0.1:{native_port}"
+        result = verify(java_endpoint, native_endpoint)
         images = subprocess.check_output([*compose, "images", "--format", "json"], env=env, text=True)
         result["images"] = json.loads(images)
-        (root / "result.json").write_text(json.dumps(result, indent=2) + "\n")
+        if queries:
+            fixture = make_fixture(java_endpoint, source_schema)
+            write_json(root / "fixture.json", fixture)
+            outcomes = run_cases(java_endpoint, native_endpoint, queries, root)
+            verify_fixture(java_endpoint, fixture)
+            result["tpch"] = {
+                "trino_commit": TRINO_484, "scale": scale, "counts": dict(outcomes),
+                "sha256": {name: sha256(root / name) for name in ("fixture.json", "cases.jsonl")},
+            }
+        result["shutdown"] = verify_shutdown(compose, env, native_endpoint)
+        write_json(root / "result.json", result)
+        if result["shutdown"] != {"coordinator_observed": ["native-a"],
+                                  "exit_codes": {"native-a": 0, "native-b": 0}}:
+            raise RuntimeError(f"Native Worker shutdown failed: {result['shutdown']}")
         print(f"{result['native']['query_id']}: three stages, six Native Tasks and six Java-matched rows")
+        if queries and outcomes["PASS"] != len(queries):
+            raise RuntimeError(f"TPC-H comparison failed: {dict(outcomes)}")
     finally:
         try:
             subprocess.run([*compose, "down", "--volumes"], env=env, check=True, timeout=90)

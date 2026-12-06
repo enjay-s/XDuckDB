@@ -20,11 +20,11 @@ def fetch(url, sql=None, session=None):
         return json.load(response)
 
 
-def execute(endpoint, sql, session=None):
+def execute(endpoint, sql, session=None, *, timeout_seconds=180):
     page = fetch(endpoint + "/v1/statement", sql, session)
     query_id = page["id"]
     rows = []
-    deadline = time.monotonic() + 180
+    deadline = time.monotonic() + timeout_seconds
     while True:
         if "error" in page:
             raise RuntimeError(f"{query_id}: {page['error']['message']}")

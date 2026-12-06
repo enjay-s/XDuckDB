@@ -1,0 +1,49 @@
+#pragma once
+
+#include "engine/bigint_chunk.hpp"
+#include "iceberg/parquet_scan.hpp"
+
+namespace xduckdb::engine {
+
+// 表名和查询由执行器生成，列名固定为 c0、c1 等。
+std::string column_name(std::size_t channel);
+iceberg::ProjectedRows read_projection_chunk(duckdb_data_chunk chunk, const std::vector<protocol::BlockType>& layout);
+void write_projection_chunk(duckdb_data_chunk chunk, const protocol::ProjectionPage& columns,
+                            std::size_t start, std::size_t count);
+
+class TemporaryTable {
+public:
+    TemporaryTable(duckdb_connection connection, const std::string& name,
+                   const std::vector<protocol::BlockType>& layout);
+    ~TemporaryTable();
+    void append(const protocol::ProjectionPage& rows);
+    void finish();
+
+private:
+    void flush();
+    [[noreturn]] void fail(const char* operation);
+
+    std::vector<protocol::BlockType> layout_;
+    DataChunk chunk_;
+    duckdb_appender appender_ = nullptr;
+    std::size_t pending_bytes_ = 0;
+};
+
+class ProjectionStream {
+public:
+    ProjectionStream(duckdb_connection connection, const std::string& sql,
+                     std::vector<protocol::BlockType> layout);
+    ~ProjectionStream();
+    ProjectionStream(const ProjectionStream&) = delete;
+    ProjectionStream& operator=(const ProjectionStream&) = delete;
+
+    // 变长列引用当前 chunk，调用方须在下次读取前消费。
+    std::optional<iceberg::ProjectedRows> next();
+
+private:
+    std::vector<protocol::BlockType> layout_;
+    duckdb_result result_{};
+    DataChunk chunk_;
+};
+
+}

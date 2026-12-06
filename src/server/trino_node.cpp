@@ -206,9 +206,10 @@ bool TrinoNode::allows_exchange(const std::string& host, int port) const
     return exchange_peers_.count(host + ":" + std::to_string(port)) != 0;
 }
 
-std::string TrinoNode::info() const
+std::string TrinoNode::info(bool shutting_down) const
 {
-    return "{\"nodeId\":\"" + node_id_ + "\",\"state\":\"ACTIVE\",\"nodeVersion\":{\"version\":\"484\"},"
+    return "{\"nodeId\":\"" + node_id_ + "\",\"state\":\"" + (shutting_down ? "SHUTTING_DOWN" : "ACTIVE") +
+           "\",\"nodeVersion\":{\"version\":\"484\"},"
            "\"environment\":\"" + environment_ + "\",\"coordinator\":false,\"starting\":false,\"uptime\":\"0s\"}";
 }
 

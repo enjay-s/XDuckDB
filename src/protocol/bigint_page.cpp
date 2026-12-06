@@ -5,6 +5,7 @@
 
 #include <cstring>
 #include <stdexcept>
+#include <type_traits>
 
 namespace xduckdb::protocol {
 namespace {
@@ -25,7 +26,7 @@ void append(std::string& output, std::uint64_t value, unsigned width)
 std::string_view take(std::string_view& input, std::size_t size)
 {
     if (size > input.size()) {
-        throw std::invalid_argument("Truncated Trino BIGINT page");
+        throw std::invalid_argument("Truncated Trino Block or Page");
     }
     const auto result = input.substr(0, size);
     input.remove_prefix(size);
@@ -72,18 +73,60 @@ bool append_validity(std::string& body, const Column& values, std::size_t& valid
     return has_null;
 }
 
-void append_column(std::string& body, const BigintColumn& values)
+template <typename Column>
+void append_fixed_column(std::string& body, std::string_view name, const Column& values)
 {
-    append(body, encoding_name.size(), 4);
-    body += encoding_name;
+    append(body, name.size(), 4);
+    body += name;
     std::size_t valid_count = 0;
     if (append_validity(body, values, valid_count)) {
         append(body, valid_count, 4);
     }
     for (const auto& value : values) {
         if (value) {
-            append(body, static_cast<std::uint64_t>(*value), 8);
+            if constexpr (std::is_same_v<Column, Int128Column>) {
+                append(body, static_cast<std::uint64_t>(value->high), 8);
+                append(body, value->low, 8);
+            } else {
+                append(body, static_cast<std::uint64_t>(*value), sizeof(*value));
+            }
         }
+    }
+}
+
+void append_column(std::string& body, const BigintColumn& values)
+{
+    append_fixed_column(body, encoding_name, values);
+}
+
+void append_column(std::string& body, const Int32Column& values)
+{
+    append_fixed_column(body, "INT_ARRAY", values);
+}
+
+void append_column(std::string& body, const Int128Column& values)
+{
+    append_fixed_column(body, "INT128_ARRAY", values);
+}
+
+void append_column(std::string& body, const ByteColumn& values)
+{
+    append_fixed_column(body, "BYTE_ARRAY", values);
+}
+
+void append_column(std::string& body, const BooleanColumn& values)
+{
+    constexpr std::string_view name = "BIT_ARRAY";
+    append(body, name.size(), 4);
+    body += name;
+    std::size_t valid_count = 0;
+    append_validity(body, values, valid_count);
+    for (std::size_t start = 0; start < values.size(); start += 64) {
+        std::uint64_t word = 0;
+        for (std::size_t row = start; row < values.size() && row - start < 64; ++row) {
+            word |= std::uint64_t{values[row].value_or(false)} << (row - start);
+        }
+        append(body, word, 8);
     }
 }
 
@@ -125,15 +168,18 @@ std::string wrap_page(std::string body, std::size_t positions)
     return output;
 }
 
-BigintColumn read_column(std::string_view& bytes, std::uint64_t positions)
+struct Validity {
+    std::vector<std::uint64_t> words;
+    bool nullable;
+
+    bool valid(std::size_t row) const { return (words[row / 64] >> (row % 64)) & 1; }
+};
+
+Validity read_validity(std::string_view& bytes, std::size_t positions)
 {
-    if (read(bytes, 4) != encoding_name.size() ||
-        take(bytes, encoding_name.size()) != encoding_name || read(bytes, 4) != positions) {
-        throw std::invalid_argument("Unsupported Trino BIGINT page encoding");
-    }
     const auto nullable = read(bytes, 1);
     if (nullable > 1) {
-        throw std::invalid_argument("Invalid Trino BIGINT validity flag");
+        throw std::invalid_argument("Invalid Trino Block validity flag");
     }
     std::vector<std::uint64_t> validity((positions + 63) / 64, UINT64_MAX);
     if (nullable) {
@@ -141,28 +187,172 @@ BigintColumn read_column(std::string_view& bytes, std::uint64_t positions)
             word = read(bytes, 8);
         }
     }
-    const auto expected = nullable ? read(bytes, 4) : positions;
-    if (expected > positions || expected * 8 > bytes.size()) {
-        throw std::invalid_argument("Invalid Trino BIGINT column size");
+    return {std::move(validity), nullable != 0};
+}
+
+template <typename Signed>
+Signed signed_bits(std::uint64_t bits)
+{
+    using Unsigned = std::make_unsigned_t<Signed>;
+    const auto value = static_cast<Unsigned>(bits);
+    Signed result;
+    std::memcpy(&result, &value, sizeof(result));
+    return result;
+}
+
+template <typename Column>
+Column read_fixed(std::string_view& bytes, std::size_t positions)
+{
+    using Value = typename Column::value_type::value_type;
+    const auto validity = read_validity(bytes, positions);
+    const auto expected = validity.nullable ? read(bytes, 4) : positions;
+    constexpr unsigned byte_width = std::is_same_v<Value, Int128> ? 16 : sizeof(Value);
+    if (expected > positions || expected * byte_width > bytes.size()) {
+        throw std::invalid_argument("Invalid Trino fixed-width Block size");
     }
-    BigintColumn result(positions);
+    Column result(positions);
     std::size_t actual = 0;
     for (std::size_t i = 0; i < positions; ++i) {
-        if ((validity[i / 64] >> (i % 64)) & 1) {
+        if (validity.valid(i)) {
             if (actual == expected) {
-                throw std::invalid_argument("Invalid Trino BIGINT validity bitmap");
+                throw std::invalid_argument("Invalid Trino Block validity bitmap");
             }
-            const auto bits = read(bytes, 8);
-            std::int64_t value;
-            std::memcpy(&value, &bits, sizeof(value));
-            result[i] = value;
+            if constexpr (std::is_same_v<Value, Int128>) {
+                const auto high = signed_bits<std::int64_t>(read(bytes, 8));
+                result[i] = Int128{high, read(bytes, 8)};
+            } else {
+                result[i] = signed_bits<Value>(read(bytes, byte_width));
+            }
             ++actual;
         }
     }
     if (actual != expected) {
-        throw std::invalid_argument("Invalid Trino BIGINT validity bitmap");
+        throw std::invalid_argument("Invalid Trino Block validity bitmap");
     }
     return result;
+}
+
+BigintColumn read_column(std::string_view& bytes, std::size_t positions)
+{
+    if (take(bytes, read(bytes, 4)) != encoding_name || read(bytes, 4) != positions) {
+        throw std::invalid_argument("Unsupported Trino BIGINT page encoding");
+    }
+    return read_fixed<BigintColumn>(bytes, positions);
+}
+
+VarcharColumn read_variable(std::string_view& bytes, std::size_t positions)
+{
+    const auto validity = read_validity(bytes, positions);
+    const auto count = read(bytes, 4);
+    if (count > positions || count * 4 > bytes.size()) {
+        throw std::invalid_argument("Invalid Trino variable-width offset count");
+    }
+    std::vector<std::size_t> offsets;
+    offsets.reserve(count + 1);
+    offsets.push_back(0);
+    for (std::size_t index = 0; index < count; ++index) {
+        const auto offset = read(bytes, 4);
+        if (offset < offsets.back()) {
+            throw std::invalid_argument("Trino variable-width offsets are not ordered");
+        }
+        offsets.push_back(offset);
+    }
+    const auto payload = take(bytes, offsets.back());
+    VarcharColumn values(positions);
+    std::size_t index = 0;
+    for (std::size_t row = 0; row < positions; ++row) {
+        if (validity.valid(row)) {
+            if (index == count) {
+                throw std::invalid_argument("Invalid Trino variable-width validity bitmap");
+            }
+            values[row] = payload.substr(offsets[index], offsets[index + 1] - offsets[index]);
+            ++index;
+        }
+    }
+    if (index != count) {
+        throw std::invalid_argument("Invalid Trino variable-width validity bitmap");
+    }
+    return values;
+}
+
+BooleanColumn read_boolean(std::string_view& bytes, std::size_t positions)
+{
+    const auto validity = read_validity(bytes, positions);
+    BooleanColumn values(positions);
+    for (std::size_t start = 0; start < positions; start += 64) {
+        const auto word = read(bytes, 8);
+        for (std::size_t row = start; row < positions && row - start < 64; ++row) {
+            if (validity.valid(row)) {
+                values[row] = (word >> (row - start)) & 1;
+            }
+        }
+    }
+    return values;
+}
+
+ProjectionColumn read_projection_column(std::string_view& bytes, std::size_t positions, bool allow_wrapper = true)
+{
+    const auto name = take(bytes, read(bytes, 4));
+    if (read(bytes, 4) != positions) {
+        throw std::invalid_argument("Trino Block position count differs from its Page");
+    }
+    if (name == encoding_name) return read_fixed<BigintColumn>(bytes, positions);
+    if (name == "INT_ARRAY") return read_fixed<Int32Column>(bytes, positions);
+    if (name == "INT128_ARRAY") return read_fixed<Int128Column>(bytes, positions);
+    if (name == "BYTE_ARRAY") return read_fixed<ByteColumn>(bytes, positions);
+    if (name == "BIT_ARRAY") return read_boolean(bytes, positions);
+    if (name == "VARIABLE_WIDTH") return read_variable(bytes, positions);
+    if (allow_wrapper && name == "RLE") {
+        auto value = read_projection_column(bytes, 1, false);
+        std::visit([&](auto& column) {
+            const auto item = column.front();
+            column.assign(positions, item);
+        }, value);
+        return value;
+    }
+    if (allow_wrapper && name == "DICTIONARY") {
+        // 字典本身是平坦 ValueBlock。先探查其长度，再交给同一解码器校验。
+        auto header = bytes;
+        take(header, read(header, 4));
+        const auto size = read(header, 4);
+        if (size > positions || size > max_positions) {
+            throw std::invalid_argument("Trino dictionary exceeds its Block position count");
+        }
+        const auto dictionary = read_projection_column(bytes, size, false);
+        return std::visit([&](const auto& values) -> ProjectionColumn {
+            std::decay_t<decltype(values)> result;
+            result.reserve(positions);
+            for (std::size_t row = 0; row < positions; ++row) {
+                const auto id = read(bytes, 4);
+                if (id >= size) {
+                    throw std::invalid_argument("Trino dictionary ID is out of bounds");
+                }
+                result.push_back(values[id]);
+            }
+            return result;
+        }, dictionary);
+    }
+    throw std::invalid_argument("Unsupported Trino projection Block encoding");
+}
+
+struct PageHeader {
+    std::size_t positions;
+    std::size_t channels;
+};
+
+PageHeader read_page_header(std::string_view& bytes)
+{
+    const auto positions = read(bytes, 4);
+    const auto raw_size = read(bytes, 4);
+    const auto stored_size = read(bytes, 4);
+    if (positions > max_positions || raw_size != stored_size || stored_size != bytes.size()) {
+        throw std::invalid_argument("Unsupported Trino Page header");
+    }
+    const auto channels = read(bytes, 4);
+    if (channels == 0 || channels > max_bigint_channels) {
+        throw std::invalid_argument("Unsupported Trino Page channel count");
+    }
+    return {positions, channels};
 }
 
 std::string decode_block_base64(std::string_view encoded)
@@ -273,16 +463,7 @@ std::string encode_projection(const std::vector<ProjectionColumn>& columns, std:
 
 BigintPage decode_bigint_columns(std::string_view bytes)
 {
-    const auto positions = read(bytes, 4);
-    const auto raw_size = read(bytes, 4);
-    const auto stored_size = read(bytes, 4);
-    if (positions > max_positions || raw_size != stored_size || stored_size != bytes.size()) {
-        throw std::invalid_argument("Unsupported Trino BIGINT page header");
-    }
-    const auto channels = read(bytes, 4);
-    if (channels == 0 || channels > max_bigint_channels) {
-        throw std::invalid_argument("Unsupported Trino BIGINT channel count");
-    }
+    const auto [positions, channels] = read_page_header(bytes);
     BigintPage columns;
     columns.reserve(channels);
     for (std::size_t channel = 0; channel < channels; ++channel) {
@@ -292,6 +473,148 @@ BigintPage decode_bigint_columns(std::string_view bytes)
         throw std::invalid_argument("Unexpected bytes after Trino BIGINT columns");
     }
     return columns;
+}
+
+std::vector<ProjectionColumn> decode_projection(std::string_view bytes)
+{
+    const auto [positions, channels] = read_page_header(bytes);
+    std::vector<ProjectionColumn> result;
+    result.reserve(channels);
+    for (std::size_t channel = 0; channel < channels; ++channel) {
+        result.push_back(read_projection_column(bytes, positions));
+    }
+    if (!bytes.empty()) {
+        throw std::invalid_argument("Unexpected bytes after Trino projection Blocks");
+    }
+    return result;
+}
+
+void require_projection_layout(const ProjectionPage& columns, const std::vector<BlockType>& layout)
+{
+    if (columns.size() != layout.size()) {
+        throw std::invalid_argument("Trino Page width differs from the fragment");
+    }
+    for (std::size_t channel = 0; channel < columns.size(); ++channel) {
+        const auto& column = columns[channel];
+        bool matches = false;
+        switch (layout[channel]) {
+            case BlockType::long_array: matches = std::holds_alternative<BigintColumn>(column); break;
+            case BlockType::variable_width: matches = std::holds_alternative<VarcharColumn>(column); break;
+            case BlockType::int_array: matches = std::holds_alternative<Int32Column>(column); break;
+            case BlockType::int128_array: matches = std::holds_alternative<Int128Column>(column); break;
+            case BlockType::bit_array: matches = std::holds_alternative<BooleanColumn>(column); break;
+        }
+        if (!matches) {
+            throw std::invalid_argument("Trino Block encoding differs from the fragment");
+        }
+    }
+}
+
+ProjectionColumn empty_column(BlockType type)
+{
+    switch (type) {
+        case BlockType::long_array: return BigintColumn{};
+        case BlockType::variable_width: return VarcharColumn{};
+        case BlockType::int_array: return Int32Column{};
+        case BlockType::int128_array: return Int128Column{};
+        case BlockType::bit_array: return BooleanColumn{};
+    }
+    throw std::invalid_argument("Unsupported projection column type");
+}
+
+ProjectionPage empty_projection(const ProjectionPage& columns)
+{
+    ProjectionPage result;
+    result.reserve(columns.size());
+    for (const auto& column : columns) {
+        result.emplace_back(std::visit([](const auto& values) -> ProjectionColumn {
+            return std::decay_t<decltype(values)>{};
+        }, column));
+    }
+    return result;
+}
+
+void append_projection_row(ProjectionPage& destination, const ProjectionPage& source, std::size_t row)
+{
+    for (std::size_t channel = 0; channel < source.size(); ++channel) {
+        std::visit([&](const auto& values) {
+            std::get<std::decay_t<decltype(values)>>(destination[channel]).push_back(values[row]);
+        }, source[channel]);
+    }
+}
+
+std::size_t projection_row_bytes(const ProjectionPage& columns, std::size_t row)
+{
+    std::size_t bytes = 0;
+    for (const auto& column : columns) {
+        bytes += std::visit([row](const auto& values) -> std::size_t {
+            using Value = typename std::decay_t<decltype(values)>::value_type::value_type;
+            if constexpr (std::is_same_v<Value, std::string_view>) {
+                return 5 + (values[row] ? values[row]->size() : 0);
+            } else {
+                return 1 + sizeof(Value);
+            }
+        }, column);
+    }
+    return bytes;
+}
+
+ProjectionColumn decode_numeric_block(std::string_view base64, std::size_t positions)
+{
+    if (positions > max_positions) {
+        throw std::invalid_argument("Trino numeric Block position limit exceeded");
+    }
+    const auto decoded = decode_block_base64(base64);
+    std::string_view bytes(decoded);
+    auto column = read_projection_column(bytes, positions);
+    if (!bytes.empty() || std::holds_alternative<VarcharColumn>(column)) {
+        throw std::invalid_argument("Expected one Trino numeric Block");
+    }
+    return column;
+}
+
+std::optional<std::string> decode_variable_block(std::string_view base64)
+{
+    auto values = decode_variable_block(base64, 1);
+    return std::move(values.front());
+}
+
+std::vector<std::optional<std::string>> decode_variable_block(std::string_view base64, std::size_t positions)
+{
+    if (positions > max_positions) {
+        throw std::invalid_argument("Trino variable Block position limit exceeded");
+    }
+    const auto decoded = decode_block_base64(base64);
+    std::string_view bytes(decoded);
+    const auto column = read_projection_column(bytes, positions);
+    const auto* values = std::get_if<VarcharColumn>(&column);
+    if (!values || !bytes.empty()) {
+        throw std::invalid_argument("Expected one Trino variable-width Block");
+    }
+    std::vector<std::optional<std::string>> result;
+    result.reserve(positions);
+    for (const auto value : *values) {
+        result.emplace_back(value ? std::optional<std::string>(*value) : std::nullopt);
+    }
+    return result;
+}
+
+std::optional<Int128> numeric_value(const ProjectionColumn& column, std::size_t row)
+{
+    return std::visit([&](const auto& values) -> std::optional<Int128> {
+        using Value = typename std::decay_t<decltype(values)>::value_type::value_type;
+        const auto& value = values.at(row);
+        if (!value) {
+            return std::nullopt;
+        }
+        if constexpr (std::is_same_v<Value, Int128>) {
+            return *value;
+        } else if constexpr (std::is_integral_v<Value>) {
+            return Int128{*value < 0 ? -1 : 0, static_cast<std::uint64_t>(*value)};
+        } else {
+            throw std::invalid_argument("Expected a fixed-width numeric value");
+        }
+    }, column);
 }
 
 std::string encode_bigint_page(const BigintColumn& values)
@@ -342,7 +665,7 @@ std::string frame_serialized_pages(const std::vector<std::string>& pages, bool c
     return body;
 }
 
-std::vector<BigintPage> decode_bigint_column_pages(std::string_view body, bool checksum)
+std::vector<std::string_view> split_serialized_pages(std::string_view body, bool checksum)
 {
     if (body.size() > max_response_bytes || read(body, 4) != pages_magic) {
         throw std::invalid_argument("Unsupported Trino pages response");
@@ -353,7 +676,8 @@ std::vector<BigintPage> decode_bigint_column_pages(std::string_view body, bool c
     if (count > body.size() / header_size || expected_checksum != pages_checksum(body, checksum)) {
         throw std::invalid_argument("Invalid Trino pages count or checksum");
     }
-    std::vector<BigintPage> pages;
+    std::vector<std::string_view> pages;
+    pages.reserve(count);
     for (std::size_t i = 0; i < count; ++i) {
         auto probe = body;
         read(probe, 8);
@@ -361,10 +685,21 @@ std::vector<BigintPage> decode_bigint_column_pages(std::string_view body, bool c
         if (payload_size > probe.size()) {
             throw std::invalid_argument("Truncated Trino page payload");
         }
-        pages.push_back(decode_bigint_columns(take(body, header_size + payload_size)));
+        pages.push_back(take(body, header_size + payload_size));
     }
     if (!body.empty()) {
         throw std::invalid_argument("Unexpected bytes after Trino pages");
+    }
+    return pages;
+}
+
+std::vector<BigintPage> decode_bigint_column_pages(std::string_view body, bool checksum)
+{
+    const auto serialized = split_serialized_pages(body, checksum);
+    std::vector<BigintPage> pages;
+    pages.reserve(serialized.size());
+    for (const auto page : serialized) {
+        pages.push_back(decode_bigint_columns(page));
     }
     return pages;
 }

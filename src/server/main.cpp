@@ -1,14 +1,18 @@
 #include "server/local_worker.hpp"
 #include "server/trino_node.hpp"
+#include "protocol/result_http.hpp"
 
 #include "duckdb.h"
 
+#include <charconv>
 #include <cstdlib>
 #include <filesystem>
 #include <iostream>
 #include <optional>
+#include <pthread.h>
 #include <stdexcept>
 #include <string_view>
+#include <system_error>
 
 namespace {
 
@@ -26,6 +30,30 @@ std::string environment(const char* name)
 {
     const auto value = std::getenv(name);
     return value ? value : "";
+}
+
+bool boolean_setting(const char* name)
+{
+    const auto input = environment(name);
+    if (input.empty() || input == "false") return false;
+    if (input == "true") return true;
+    throw std::invalid_argument(std::string(name) + " must be true or false");
+}
+
+std::uint64_t positive_setting(const char* name, std::uint64_t fallback, std::uint64_t maximum,
+                               const char* constraint)
+{
+    const auto input = environment(name);
+    if (input.empty()) {
+        return fallback;
+    }
+    std::uint64_t value = 0;
+    const auto end = input.data() + input.size();
+    const auto parsed = std::from_chars(input.data(), end, value);
+    if (parsed.ec != std::errc{} || parsed.ptr != end || value == 0 || value > maximum) {
+        throw std::invalid_argument(std::string(name) + constraint);
+    }
+    return value;
 }
 
 std::string sql_string(std::string_view input)
@@ -95,6 +123,18 @@ int main(int argc, char** argv)
     duckdb_config config = nullptr;
     int status = 1;
     try {
+        xduckdb::server::ShutdownConfig shutdown{
+            {}, std::chrono::seconds(positive_setting("XDUCKDB_SHUTDOWN_GRACE_SECONDS", 12, 3600,
+                                                      " must be an integer from 1 to 3600")),
+            std::chrono::seconds(positive_setting("XDUCKDB_SHUTDOWN_TIMEOUT_SECONDS", 30, 3600,
+                                                  " must be an integer from 1 to 3600"))};
+        sigemptyset(&shutdown.signals);
+        sigaddset(&shutdown.signals, SIGTERM);
+        sigaddset(&shutdown.signals, SIGINT);
+        // DuckDB 与 HTTP 线程继承信号屏蔽，由生命周期线程同步处理停机。
+        if (const auto error = pthread_sigmask(SIG_BLOCK, &shutdown.signals, nullptr)) {
+            throw std::system_error(error, std::generic_category(), "Could not block shutdown signals");
+        }
         const int port = parse_port(argv[1]);
         std::optional<xduckdb::server::TrinoNode> node;
         if (argc == 7) {
@@ -116,11 +156,35 @@ int main(int argc, char** argv)
                          coordinator.empty() ? "127.0.0.1" : coordinator,
                          worker.empty() ? "127.0.0.1" : worker, peers, std::move(tls));
         }
+        const auto memory_bytes = positive_setting("XDUCKDB_DUCKDB_MEMORY_BYTES", 256 * 1024 * 1024,
+                                                  INT64_MAX, " must be a positive byte count");
+        const auto active_task_limit = positive_setting("XDUCKDB_MAX_ACTIVE_TASKS",
+                                                        xduckdb::server::default_active_tasks,
+                                                        xduckdb::server::retained_task_limit,
+                                                        " must be an integer from 1 to 4096");
+        const auto exchange_request_bytes = positive_setting("XDUCKDB_EXCHANGE_REQUEST_BYTES",
+            xduckdb::protocol::default_exchange_request_bytes, xduckdb::protocol::result_buffer_bytes,
+            " must be an integer from 1 to 1048576");
+        const auto spill_bytes = positive_setting("XDUCKDB_DUCKDB_SPILL_BYTES", 2ULL * 1024 * 1024 * 1024,
+                                                 INT64_MAX, " must be a positive byte count");
+        const auto async_threads = positive_setting("XDUCKDB_DUCKDB_ASYNC_THREADS", 4, 64,
+                                                    " must be an integer from 1 to 64");
+        const auto spill_directory = environment("XDUCKDB_DUCKDB_SPILL_DIRECTORY");
+        if (!spill_directory.empty() && (!std::filesystem::path(spill_directory).is_absolute() ||
+            !std::filesystem::is_directory(spill_directory))) {
+            throw std::invalid_argument("XDUCKDB_DUCKDB_SPILL_DIRECTORY must be an existing absolute directory");
+        }
+        const auto memory = std::to_string(memory_bytes) + "B";
+        const auto spill = std::to_string(spill_bytes) + "B";
+        const auto async = std::to_string(async_threads);
         if (duckdb_create_config(&config) != DuckDBSuccess ||
             duckdb_set_config(config, "autoinstall_known_extensions", "false") != DuckDBSuccess ||
             duckdb_set_config(config, "autoload_known_extensions", "false") != DuckDBSuccess ||
-            (node && duckdb_set_config(config, "memory_limit", "256MiB") != DuckDBSuccess) ||
+            duckdb_set_config(config, "memory_limit", memory.c_str()) != DuckDBSuccess ||
+            duckdb_set_config(config, "max_temp_directory_size", spill.c_str()) != DuckDBSuccess ||
+            (!spill_directory.empty() && duckdb_set_config(config, "temp_directory", spill_directory.c_str()) != DuckDBSuccess) ||
             duckdb_set_config(config, "threads", "1") != DuckDBSuccess ||
+            duckdb_set_config(config, "async_threads", async.c_str()) != DuckDBSuccess ||
             duckdb_open_ext(nullptr, &database, config, nullptr) != DuckDBSuccess) {
             throw std::runtime_error("Could not start DuckDB");
         }
@@ -128,7 +192,11 @@ int main(int argc, char** argv)
         if (!s3_prefix.empty()) {
             configure_s3(database, s3_prefix);
         }
-        status = xduckdb::server::serve_local(database, argv[2], argv[3], port, node ? &*node : nullptr, s3_prefix);
+        status = xduckdb::server::serve_local(database, argv[2], argv[3], port, node ? &*node : nullptr,
+                                             s3_prefix, memory_bytes, active_task_limit, exchange_request_bytes, shutdown,
+                                             boolean_setting("XDUCKDB_SCAN_AGGREGATION"),
+                                             boolean_setting("XDUCKDB_FINAL_AGGREGATION"),
+                                             boolean_setting("XDUCKDB_JOIN_PIPELINE"));
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
     }

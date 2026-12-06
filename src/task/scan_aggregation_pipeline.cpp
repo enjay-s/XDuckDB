@@ -1,0 +1,444 @@
+#include "task/scan_aggregation_pipeline.hpp"
+#include "engine/expression_evaluator.hpp"
+
+#include "task/decimal_sum.hpp"
+
+#include <algorithm>
+#include <limits>
+#include <new>
+#include <stdexcept>
+#include <type_traits>
+
+namespace xduckdb::task {
+namespace {
+
+using namespace protocol;
+using namespace plan;
+using Op = ScalarExpression::Op;
+using Kind = GroupedAggregationPlan::Aggregate::Kind;
+using iceberg::ColumnType;
+
+bool is_valid(duckdb_vector vector, idx_t row)
+{
+    auto* validity = duckdb_vector_get_validity(vector);
+    return !validity || duckdb_validity_row_is_valid(validity, row);
+}
+
+void set_null(duckdb_vector vector, idx_t row)
+{
+    duckdb_vector_ensure_validity_writable(vector);
+    duckdb_validity_set_row_invalid(duckdb_vector_get_validity(vector), row);
+}
+
+template <typename T>
+void copy_unscaled(duckdb_data_chunk input, duckdb_vector source, duckdb_vector output)
+{
+    const auto* values = static_cast<const T*>(duckdb_vector_get_data(source));
+    auto* result = static_cast<duckdb_hugeint*>(duckdb_vector_get_data(output));
+    for (idx_t row = 0; row < duckdb_data_chunk_get_size(input); ++row) {
+        if (!is_valid(source, row)) {
+            set_null(output, row);
+        } else if constexpr (std::is_same_v<T, duckdb_hugeint>) {
+            result[row] = values[row];
+        } else {
+            result[row] = {static_cast<std::uint64_t>(values[row]), values[row] < 0 ? -1 : 0};
+        }
+    }
+}
+
+void unscaled(duckdb_function_info info, duckdb_data_chunk input, duckdb_vector output)
+{
+    const auto source = duckdb_data_chunk_get_vector(input, 0);
+    auto type = duckdb_vector_get_column_type(source);
+    const auto storage = duckdb_decimal_internal_type(type);
+    duckdb_destroy_logical_type(&type);
+    switch (storage) {
+        case DUCKDB_TYPE_SMALLINT: copy_unscaled<std::int16_t>(input, source, output); break;
+        case DUCKDB_TYPE_INTEGER: copy_unscaled<std::int32_t>(input, source, output); break;
+        case DUCKDB_TYPE_BIGINT: copy_unscaled<std::int64_t>(input, source, output); break;
+        case DUCKDB_TYPE_HUGEINT: copy_unscaled<duckdb_hugeint>(input, source, output); break;
+        default:
+            duckdb_scalar_function_set_error(info, "XDuckDB unscaled value requires DECIMAL");
+            return;
+    }
+}
+
+DecimalSum& aggregate_state(duckdb_aggregate_state state)
+{
+    return *reinterpret_cast<DecimalSum*>(state);
+}
+
+void update_sum(duckdb_function_info info, duckdb_data_chunk input, duckdb_aggregate_state* states)
+{
+    const auto source = duckdb_data_chunk_get_vector(input, 0);
+    const auto* values = static_cast<const duckdb_hugeint*>(duckdb_vector_get_data(source));
+    try {
+        for (idx_t row = 0; row < duckdb_data_chunk_get_size(input); ++row) {
+            if (is_valid(source, row)) {
+                aggregate_state(states[row]).add({values[row].upper, values[row].lower});
+            }
+        }
+    } catch (const std::exception& failure) {
+        duckdb_aggregate_function_set_error(info, failure.what());
+    }
+}
+
+void combine_sum(duckdb_function_info info, duckdb_aggregate_state* source, duckdb_aggregate_state* target,
+                 idx_t count)
+{
+    try {
+        for (idx_t row = 0; row < count; ++row) {
+            aggregate_state(target[row]).combine(aggregate_state(source[row]));
+        }
+    } catch (const std::exception& failure) {
+        duckdb_aggregate_function_set_error(info, failure.what());
+    }
+}
+
+template <bool Average>
+void finalize_sum(duckdb_function_info info, duckdb_aggregate_state* states, duckdb_vector output,
+                  idx_t count, idx_t offset)
+{
+    try {
+        for (idx_t row = 0; row < count; ++row) {
+            if (const auto bytes = aggregate_state(states[row]).serialize(Average)) {
+                duckdb_vector_assign_string_element_len(output, offset + row, bytes->data(), bytes->size());
+            } else {
+                set_null(output, offset + row);
+            }
+        }
+    } catch (const std::exception& failure) {
+        duckdb_aggregate_function_set_error(info, failure.what());
+    }
+}
+
+template <bool Average>
+void register_sum(duckdb_connection connection, const char* name)
+{
+    static_assert(std::is_trivially_destructible_v<DecimalSum>);
+    auto function = duckdb_create_aggregate_function();
+    auto input = duckdb_create_logical_type(DUCKDB_TYPE_HUGEINT);
+    auto output = duckdb_create_logical_type(DUCKDB_TYPE_BLOB);
+    duckdb_aggregate_function_set_name(function, name);
+    duckdb_aggregate_function_add_parameter(function, input);
+    duckdb_aggregate_function_set_return_type(function, output);
+    duckdb_aggregate_function_set_special_handling(function);
+    duckdb_aggregate_function_set_functions(function, [](duckdb_function_info) -> idx_t { return sizeof(DecimalSum); },
+        [](duckdb_function_info, duckdb_aggregate_state state) { new (state) DecimalSum; },
+        update_sum, combine_sum, finalize_sum<Average>);
+    const auto status = duckdb_register_aggregate_function(connection, function);
+    duckdb_destroy_logical_type(&input);
+    duckdb_destroy_logical_type(&output);
+    duckdb_destroy_aggregate_function(&function);
+    if (status != DuckDBSuccess) {
+        throw std::runtime_error("Could not register the XDuckDB decimal aggregation");
+    }
+}
+
+std::string integer_text(Int128 value)
+{
+    using Unsigned = unsigned __int128;
+    auto magnitude = (static_cast<Unsigned>(static_cast<std::uint64_t>(value.high)) << 64) | value.low;
+    if (value.high < 0) magnitude = Unsigned{0} - magnitude;
+    std::string text;
+    do {
+        text += static_cast<char>('0' + magnitude % 10);
+        magnitude /= 10;
+    } while (magnitude != 0);
+    if (value.high < 0) text += '-';
+    std::reverse(text.begin(), text.end());
+    return text;
+}
+
+std::string integer_literal(Int128 value)
+{
+    return "'" + integer_text(value) + "'::HUGEINT";
+}
+
+std::string scaled(const std::string& value, std::uint8_t shift)
+{
+    if (!shift) return value;
+    return '(' + value + " * '1" + std::string(shift, '0') + "'::HUGEINT)";
+}
+
+void append_item(std::string& list, const std::string& value)
+{
+    if (!list.empty()) list += ", ";
+    list += value;
+}
+
+class ExpressionBinder {
+public:
+    ExpressionBinder(const std::vector<iceberg::ColumnProjection>& columns, bool parquet)
+        : columns_(columns), parquet_(parquet) {}
+
+    std::optional<UnscaledSql> numeric(const ScalarExpression& expression) const
+    {
+        return bind_unscaled_sql(expression, [&](const ScalarExpression& input) -> std::optional<UnscaledSql> {
+            const auto name = engine::column_name(input.channel);
+            const auto& column = columns_.at(input.channel);
+            switch (column.type) {
+                case ColumnType::decimal: return UnscaledSql{
+                    parquet_ ? "xduckdb_unscaled(" + name + ")" : name + "::HUGEINT", column.precision};
+                case ColumnType::integer: return UnscaledSql{name + "::HUGEINT", 10};
+                case ColumnType::bigint: return UnscaledSql{name + "::HUGEINT", 19};
+                default: return std::nullopt;
+            }
+        });
+    }
+
+    std::optional<std::string> predicate(const ScalarExpression& expression) const
+    {
+        const auto& args = expression.arguments;
+        if (expression.operation == Op::conjunction || expression.operation == Op::disjunction) {
+            std::string terms;
+            const auto* separator = expression.operation == Op::conjunction ? " AND " : " OR ";
+            for (const auto& term : args) {
+                const auto bound = predicate(term);
+                if (!bound) return std::nullopt;
+                if (!terms.empty()) terms += separator;
+                terms += '(' + *bound + ')';
+            }
+            if (terms.empty()) return std::nullopt;
+            return '(' + terms + ')';
+        }
+        if (expression.operation == Op::is_null && args.at(0).operation == Op::input) {
+            return engine::column_name(args[0].channel) + " IS NULL";
+        }
+        const auto op = expression.operation;
+        if (op != Op::equal && op != Op::less && op != Op::less_equal) return std::nullopt;
+        const auto lhs = comparable(args.at(0), args.at(1));
+        const auto rhs = comparable(args.at(1), args.at(0));
+        if (!lhs || !rhs) return std::nullopt;
+        return *lhs + (op == Op::equal ? " = " : op == Op::less ? " < " : " <= ") + *rhs;
+    }
+
+    std::optional<std::string> domain(const ScanDomain& domain) const
+    {
+        const auto input = column(domain.channel);
+        if (!input) return std::nullopt;
+        std::string alternatives = domain.null_allowed ? *input + " IS NULL" : "FALSE";
+        for (const auto& range : domain.ranges) {
+            std::string condition = *input + " IS NOT NULL";
+            if (!std::holds_alternative<std::monostate>(range.lower)) {
+                const auto bound = constant(range.lower, columns_[domain.channel].type);
+                if (!bound) return std::nullopt;
+                condition += " AND " + *input + (range.include_lower ? " >= " : " > ") + *bound;
+            }
+            if (!std::holds_alternative<std::monostate>(range.upper)) {
+                const auto bound = constant(range.upper, columns_[domain.channel].type);
+                if (!bound) return std::nullopt;
+                condition += " AND " + *input + (range.include_upper ? " <= " : " < ") + *bound;
+            }
+            alternatives += " OR (" + condition + ')';
+        }
+        return '(' + alternatives + ')';
+    }
+
+private:
+    std::optional<std::string> column(std::size_t channel) const
+    {
+        const auto name = engine::column_name(channel);
+        const auto type = columns_.at(channel).type;
+        if (type == ColumnType::varchar) return std::nullopt;
+        if (type == ColumnType::date) return name;
+        return numeric(ScalarExpression{Op::input, channel})->sql;
+    }
+
+    std::optional<std::string> constant(const ExpressionConstant& value, ColumnType type) const
+    {
+        if (std::holds_alternative<std::monostate>(value)) return "NULL";
+        const auto* number = std::get_if<Int128>(&value);
+        if (!number) return std::nullopt;
+        if (type != ColumnType::date || !parquet_) return integer_literal(*number);
+        const auto days = engine::narrow_numeric(*number);
+        if (days <= INT32_MIN || days >= INT32_MAX) return std::nullopt;
+        return "(DATE '1970-01-01' + (" + std::to_string(days) + ")::INTEGER)";
+    }
+
+    std::optional<std::string> comparable(const ScalarExpression& value, const ScalarExpression& peer) const
+    {
+        if (value.operation == Op::input) return column(value.channel);
+        if (value.operation == Op::constant && peer.operation == Op::input) {
+            return constant(value.constant, columns_.at(peer.channel).type);
+        }
+        // 只下推直接列比较，避免改变可能报错的表达式求值顺序。
+        return std::nullopt;
+    }
+
+    const std::vector<iceberg::ColumnProjection>& columns_;
+    bool parquet_;
+};
+
+std::optional<std::string> group_key(const iceberg::ColumnProjection& column, std::size_t channel, bool parquet)
+{
+    const auto name = engine::column_name(channel);
+    switch (column.type) {
+        case ColumnType::varchar: return parquet ? "encode(" + name + ')' : name;
+        case ColumnType::bigint:
+        case ColumnType::integer: return name;
+        case ColumnType::date: return parquet ? std::nullopt : std::optional<std::string>(name);
+        case ColumnType::decimal: return std::nullopt;
+    }
+    return std::nullopt;
+}
+
+}
+
+std::optional<UnscaledSql> bind_unscaled_sql(const ScalarExpression& expr, const UnscaledInput& input)
+{
+    switch (expr.operation) {
+        case Op::input: return input(expr);
+        case Op::constant:
+            if (const auto* number = std::get_if<Int128>(&expr.constant)) {
+                const auto text = integer_text(*number);
+                return UnscaledSql{"'" + text + "'::HUGEINT", static_cast<unsigned>(text.size() - (text[0] == '-'))};
+            }
+            if (std::holds_alternative<std::monostate>(expr.constant)) return UnscaledSql{"NULL::HUGEINT", 0};
+            return std::nullopt;
+        case Op::cast: {
+            if (expr.reduce_scale) return std::nullopt;
+            const auto value = bind_unscaled_sql(expr.arguments.at(0), input);
+            if (!value || value->precision + expr.left_shift > expr.precision) return std::nullopt;
+            return UnscaledSql{scaled(value->sql, expr.left_shift), value->precision + expr.left_shift};
+        }
+        case Op::add:
+        case Op::subtract:
+        case Op::multiply: {
+            if (expr.reduce_scale) return std::nullopt;
+            const auto left = bind_unscaled_sql(expr.arguments.at(0), input);
+            const auto right = bind_unscaled_sql(expr.arguments.at(1), input);
+            if (!left || !right) return std::nullopt;
+            const auto a = left->precision + expr.left_shift;
+            const auto b = right->precision + expr.right_shift;
+            const bool multiply = expr.operation == Op::multiply;
+            const auto precision = multiply ? a + b : std::max(a, b) + 1;
+            // 只下推可用声明精度证明不会溢出的算术。
+            if (precision > expr.precision) return std::nullopt;
+            const char op = multiply ? '*' : expr.operation == Op::add ? '+' : '-';
+            return UnscaledSql{'(' + scaled(left->sql, expr.left_shift) + ' ' + op + ' ' +
+                scaled(right->sql, expr.right_shift) + ')', precision};
+        }
+        default: return std::nullopt;
+    }
+}
+
+void register_scan_aggregation_functions(duckdb_connection connection)
+{
+    auto function = duckdb_create_scalar_function();
+    auto input = duckdb_create_logical_type(DUCKDB_TYPE_ANY);
+    auto output = duckdb_create_logical_type(DUCKDB_TYPE_HUGEINT);
+    duckdb_scalar_function_set_name(function, "xduckdb_unscaled");
+    duckdb_scalar_function_add_parameter(function, input);
+    duckdb_scalar_function_set_return_type(function, output);
+    duckdb_scalar_function_set_special_handling(function);
+    duckdb_scalar_function_set_function(function, unscaled);
+    const auto status = duckdb_register_scalar_function(connection, function);
+    duckdb_destroy_logical_type(&input);
+    duckdb_destroy_logical_type(&output);
+    duckdb_destroy_scalar_function(&function);
+    if (status != DuckDBSuccess) throw std::runtime_error("Could not register the XDuckDB decimal scalar");
+    register_sum<false>(connection, "xduckdb_partial_sum");
+    register_sum<true>(connection, "xduckdb_partial_avg");
+}
+
+static std::optional<ScanAggregationPlan> bind_partial(const GroupedAggregationPlan& group,
+    const std::vector<iceberg::ColumnProjection>& columns, bool parquet)
+{
+    if (columns.empty() || !group.partial || group.raw_input || group.keys.empty() ||
+        group.aggregates.empty() || group.output_filter ||
+        std::any_of(group.key_expressions.begin(), group.key_expressions.end(), [](const auto& key) { return key.has_value(); })) {
+        return std::nullopt;
+    }
+    const ExpressionBinder expression(columns, parquet);
+    std::vector<std::string> bindings;
+    std::string keys;
+    for (const auto channel : group.key_channels) {
+        const auto key = group_key(columns.at(channel), channel, parquet);
+        if (!key) return std::nullopt;
+        bindings.push_back(*key);
+        append_item(keys, *key);
+    }
+    for (const auto& aggregate : group.aggregates) {
+        if (aggregate.kind == Kind::count) {
+            if (aggregate.input && aggregate.input->operation != Op::input) return std::nullopt;
+            bindings.push_back("count(" + (aggregate.input ? engine::column_name(aggregate.input->channel) : "*") + ')');
+            continue;
+        }
+        if ((aggregate.kind != Kind::sum_decimal && aggregate.kind != Kind::avg_decimal) || !aggregate.input) {
+            return std::nullopt;
+        }
+        const auto input = expression.numeric(*aggregate.input);
+        if (!input) return std::nullopt;
+        const auto* function = aggregate.kind == Kind::sum_decimal ? "xduckdb_partial_sum(" : "xduckdb_partial_avg(";
+        bindings.push_back(function + input->sql + ')');
+    }
+
+    ScanAggregationPlan result;
+    std::string output;
+    for (const auto& binding : group.outputs) {
+        if (binding.expression) return std::nullopt;
+        append_item(output, bindings.at(binding.channel) + " AS " + engine::column_name(result.output.size()));
+        result.output.push_back(binding.type);
+    }
+    if (output.empty()) return std::nullopt;
+    result.query.select = "SELECT " + output;
+    std::string filter = " WHERE TRUE";
+    for (const auto& domain : group.constraints) {
+        const auto predicate = expression.domain(domain);
+        if (!predicate) return std::nullopt;
+        filter += " AND " + *predicate;
+    }
+    if (group.filter) {
+        const auto predicate = expression.predicate(*group.filter);
+        if (!predicate) return std::nullopt;
+        filter += " AND (" + *predicate + ')';
+    }
+    result.query.suffix = filter + " GROUP BY " + keys;
+    return result;
+}
+
+std::optional<ScanAggregationPlan> ScanAggregationPlan::bind(const BigintScanPlan& plan)
+{
+    if (!plan.grouped_aggregation || !plan.joins.empty() || !plan.constant_rows.empty() ||
+        !plan.remote_fragment.empty() || plan.remote_projection || plan.top_n_after_aggregation) {
+        return std::nullopt;
+    }
+    return bind_partial(*plan.grouped_aggregation, plan.columns, true);
+}
+
+std::optional<std::string> bind_partial_scan_input(const GroupedAggregationPlan& group,
+    const std::vector<iceberg::ColumnProjection>& columns, const std::vector<BlockType>& output, std::string_view relation)
+{
+    if (const auto bound = bind_partial(group, columns, false); bound && bound->output == output) {
+        return '(' + bound->query.select + " FROM " + std::string(relation) + bound->query.suffix + ')';
+    }
+    return std::nullopt;
+}
+
+ScanAggregationPipeline::ScanAggregationPipeline(duckdb_connection connection, const iceberg::Split& split,
+                                                 const BigintScanPlan& input, const PartitionValues& partitions,
+                                                 const ScanAggregationPlan& plan)
+    : plan_(plan)
+{
+    struct Prepared {
+        duckdb_prepared_statement handle;
+        ~Prepared() { duckdb_destroy_prepare(&handle); }
+    } statement{iceberg::prepare_parquet_query(connection, split, input.columns, input.predicate,
+        partitions, input.like, &plan.query)};
+    if (statement.handle) {
+        pipeline_.emplace(statement.handle);
+    }
+}
+
+ScanAggregationPipeline::Status ScanAggregationPipeline::step()
+{
+    return pipeline_ ? pipeline_->step() : Status::finished;
+}
+
+iceberg::ProjectedRows ScanAggregationPipeline::output() const
+{
+    return pipeline_->output(plan_.output);
+}
+
+}
