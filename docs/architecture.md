@@ -148,7 +148,7 @@ Coordinator 选择快照和 split。Worker 按 split 中的文件路径、半开
 
 资源错误通过 `ResourceLimitExceeded::Kind` 区分 Worker Exchange、DuckDB 内存、DuckDB spill、上游 Exchange 和上游 spill。Task 进入失败状态后仍保留可诊断的状态和计时，HTTP 错误码与 Trino Task 失败头用于 Coordinator 传播。
 
-Direct Exchange 读到 `X-Trino-Task-Failed: true` 后会回读上游 `TaskStatus`。只有 task ID、task instance 和 `FAILED/FAILING` 状态均匹配时才采信 `failures[0]`。`REMOTE_TASK_ERROR` 被转换为 `exchange::UpstreamTaskFailure`，由调度器写入下游 Task 的 `XDuckDBUpstreamTaskFailure`，同样返回 `REMOTE_TASK_ERROR` / `65542`。资源类错误继续映射为对应资源错误码。实例不匹配、状态未终态、错误码未知或状态响应超限的普通失败，收敛为带具体本地原因的 `GENERIC_INTERNAL_ERROR` / `65536`，避免次生的 `Trino RemoteSource producer failed` 覆盖首个根因。
+Direct Exchange 读到 `X-Trino-Task-Failed: true` 后会先保留该终态分支并回读上游 `TaskStatus`，再执行普通成功响应的 `current == token` 校验。生产者因内存或 spill 限制释放 retained pages 时，失败响应的水位可能停在隐式 ACK 到达前，因此 `failed=true` 允许 `current` 落后于请求 token。只有 task ID、task instance 和 `FAILED/FAILING` 状态均匹配时才采信 `failures[0]`。`REMOTE_TASK_ERROR` 被转换为 `exchange::UpstreamTaskFailure`，由调度器写入下游 Task 的 `XDuckDBUpstreamTaskFailure`，同样返回 `REMOTE_TASK_ERROR` / `65542`。资源类错误继续映射为对应资源错误码，例如 `EXCEEDED_LOCAL_MEMORY_LIMIT/131079` 映射为 `upstream_memory`。实例不匹配、状态未终态、错误码未知或状态响应超限的普通失败，收敛为带具体本地原因的 `GENERIC_INTERNAL_ERROR` / `65536`，避免次生的 `Trino RemoteSource producer failed` 覆盖首个根因。
 
 传输层对 408、429、502、503、504 等可重试状态使用同一 token 重试。正常的未完成空页会刷新无进展计时；连续无进展超过阈值时返回 `PAGE_TRANSPORT_TIMEOUT`。404、协议不匹配和永久认证错误不做无界重试。
 

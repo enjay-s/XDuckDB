@@ -97,6 +97,8 @@ X-Trino-Task-Failed: true|false
 
 `X-Trino-Page-End-Sequence-Id` 是下一次应请求的 token。只有成功消费并确认页前缀后才推进。`X-Trino-Buffer-Complete=true` 表示缓冲已到 EOS；`X-Trino-Task-Failed=true` 表示生产者 Task 失败或中止。
 
+普通 `200/204` 页面响应要求 `X-Trino-Page-Sequence-Id` 等于请求 token。`X-Trino-Task-Failed=true` 是终态错误通道：生产者释放缓冲后，响应水位可能停在未确认的旧 token，因此客户端先回读 `/status` 并核验 Task 身份和终态错误，不再用 token 水位覆盖权威错误。
+
 请求可带 `X-Trino-Max-Size: <n>B|kB|MB` 限制单次响应大小。非法单位或非正数返回 `400`。
 
 ### `GET /v1/task/{taskId}/results/{buffer}/{token}/acknowledge`

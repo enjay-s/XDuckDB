@@ -117,7 +117,7 @@ HTTP 线程完成新 Task 的登记或已有 Task 的输入更新，然后把 Ta
 | 变更 | 最小核对 |
 |---|---|
 | Plan、split、表达式、分区与 Block | `iceberg_split`。触及 Trino Page 时加 Java oracle，触及 TaskUpdate 时加真实首包和增量回放。 |
-| HTTP、调度、缓存、取消或停机 | `local_worker_http`。触及跨节点交互时加双 Worker HTTPS，并核对节点掉线后新查询是否恢复。触及停机与升级流程时，用 [本机排空演练](docs/operations.md#在本机复现排空) 检查摘除前后的 Task 实例、剩余节点路由和进程回收。 |
+| HTTP、调度、缓存、取消或停机 | `local_worker_http`。触及 Direct Exchange 失败水位、token gap 或上游错误透传时运行 `remote_source_token_gap`。触及跨节点交互时加双 Worker HTTPS，并核对节点掉线后新查询是否恢复。触及停机与升级流程时，用 [本机排空演练](docs/operations.md#在本机复现排空) 检查摘除前后的 Task 实例、剩余节点路由和进程回收。 |
 | SQL 或执行语义 | 原版 Trino Java Worker 差分，先跑聚焦 SQL，再跑覆盖相关 Fragment 的 TPC-H。 |
 | Runner 与对账 | `tests/tpch_result_comparison.py`，再执行一轮 Runner 并核对实际输入、结果和路由。 |
 | 构建、依赖或镜像 | 受限并发 Release 构建、CTest、Java Page 字节对照、双 Worker Compose，保留二进制及镜像身份。 |
