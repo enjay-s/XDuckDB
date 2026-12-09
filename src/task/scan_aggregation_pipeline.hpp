@@ -9,6 +9,8 @@
 
 namespace xduckdb::task {
 
+// 在指定 DuckDB 连接上注册扫描聚合所需的 unscaled 和 DECIMAL PARTIAL 函数。
+// 函数只注册到该连接，连接关闭后由 DuckDB 释放；注册失败抛出异常，由 Task 统一终态化。
 void register_scan_aggregation_functions(duckdb_connection connection);
 
 struct UnscaledSql {

@@ -40,6 +40,7 @@ struct JoinPipelinePlan {
     bool materialize_broadcasts = false;
 
     bool materializes(std::size_t channel) const { return materialize_broadcasts && sources.at(channel).broadcast; }
+    // 返回同一 Task 连接内唯一的广播临时表名；channel 来自已绑定来源，不接受外部 SQL 标识符。
     static std::string broadcast_table_name(std::size_t channel);
     static std::optional<JoinPipelinePlan> bind(const plan::BigintScanPlan& plan, bool partial_aggregation = false,
                                                std::int64_t unique_id_base = 0, bool final_aggregation = false);

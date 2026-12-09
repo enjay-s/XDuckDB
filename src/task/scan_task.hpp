@@ -29,6 +29,7 @@ namespace xduckdb::task {
 enum class ScanState { waiting_for_input, running, ready_for_remote, waiting_for_scan,
                        blocked_on_output, draining, finished, canceled, aborted, failed };
 
+// 只有 finished/canceled/aborted/failed 是不可再调度的终态；running 和 blocked 等状态仍需后续推进。
 inline bool terminal(ScanState state)
 {
     return state == ScanState::finished || state == ScanState::canceled ||
@@ -149,14 +150,17 @@ public:
     bool final_aggregation_finished() const { return final_aggregation_plan_ && remote_pipeline_finished_; }
     // 返回已绑定到单条 DuckDB pipeline 的 Join 数量。
     std::size_t pipeline_joins() const { return pipeline_joins_; }
+    // Join pipeline 已绑定的聚合数量；没有可用 Join pipeline 时返回 0，避免把普通聚合误计入 pipeline 路径。
     std::size_t pipeline_aggregations() const
     {
         return pipeline_joins_ && join_pipeline_plan_ ? join_pipeline_plan_->aggregations : 0;
     }
+    // PARTIAL 聚合是否已随 Join pipeline 完成；该标记只表示执行路径完成，不代表整个 Task 已输出结束。
     bool join_aggregation_finished() const
     {
         return pipeline_joins_ && join_pipeline_plan_ && join_pipeline_plan_->partial_aggregation;
     }
+    // Join 输入侧聚合是否已完成，供 Runner 核对实际下推路径和 Task 收尾条件。
     bool join_input_aggregation_finished() const
     {
         return pipeline_joins_ && join_pipeline_plan_ && join_pipeline_plan_->aggregate_input;
@@ -218,6 +222,7 @@ private:
         std::exception_ptr failure;
         TaskTime fetched_at;
     };
+    // 按已绑定索引取得 Join 执行对象；调用方必须持有 Task 状态锁，索引生命周期由计划和 Task 保证。
     BigintJoin& join_at(std::size_t index);
     // 选择当前算子仍需要且已到重试时间的远端输入；没有可立即处理项时返回最早重试输入或 end。
     std::deque<RemoteInput>::iterator next_remote();
@@ -250,12 +255,17 @@ private:
                                                const std::optional<plan::ScalarExpression>& filter,
                                                const std::vector<plan::ScanDomain>& constraints = {},
                                                const std::vector<std::size_t>& channels = {});
+    // 应用当前 Task 计划中的本地过滤条件；返回值持有新的列和行集合，输入 chunk 视图不需要跨调用保留。
     iceberg::ProjectedRows filter_scan(const iceberg::ProjectedRows& rows) const;
     iceberg::ProjectedRows project_rows(const iceberg::ProjectedRows& rows,
                                         const std::vector<plan::ProjectionBinding>& bindings);
+    // 把 BIGINT Page 转为输出 Page 并写入缓冲；调用方持有 Task 状态锁，页内容在函数内复制。
     void publish_rows(const protocol::BigintPage& page);
+    // 将 DuckDB 投影批次编码为 Trino Page 并发布；字符串视图仅在本次编码期间有效。
     void publish_projection(const iceberg::ProjectedRows& rows);
+    // 输出有序归并的下一批结果；返回 false 表示当前没有可发布批次，调用方稍后继续推进输入。
     bool publish_ordered();
+    // 把已编码但尚未写入缓冲的 Page 刷入 ResultBuffer；缓冲背压时保留待发页并返回 false。
     bool flush_pages();
     // 进入输出收尾：广播缓冲标记结束并尝试结算，普通缓冲向消费者发布 EOS；可能停在 draining 等待广播消费者。
     ScanState finish_output();

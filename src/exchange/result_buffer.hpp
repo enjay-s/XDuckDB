@@ -27,6 +27,7 @@ struct ResultAcknowledgements {
 
 class ResultBuffer {
 public:
+    // max_buffered_bytes 是未确认页的硬预算，必须为正数；单页超过预算或总空间不足时按背压/协议错误处理。
     explicit ResultBuffer(std::size_t max_buffered_bytes);
 
     // 入队一页。false 表示已发布但未确认的页占满额度；调用方保留原页，待消费者确认后重试。
