@@ -129,6 +129,10 @@ def main():
     require(len(sys.argv) >= 3, "usage: remote_source_token_gap_test.py WORKER ICEBERG_TEST")
     executable = sys.argv[1]
     iceberg_test = sys.argv[2]
+    # fixture 子进程会把 cwd 切到临时目录；相对路径必须在切换前转成绝对路径，
+    # 否则 Python 能启动脚本，却会在执行二进制时得到 ENOENT。
+    executable = str(Path(executable).resolve())
+    iceberg_test = str(Path(iceberg_test).resolve())
 
     with tempfile.TemporaryDirectory(prefix="token-gap-", dir=os.getcwd()) as name:
         directory = Path(name)
