@@ -140,6 +140,21 @@ ExpressionValue evaluate_expression(const ScalarExpression& expression, const pr
     switch (expression.operation) {
         case Op::input: return read_value(columns.at(expression.channel), row);
         case Op::constant: return from_constant(expression.constant);
+        case Op::least:
+        case Op::greatest: {
+            auto result = evaluate(arguments.front());
+            bool saw_null = is_null(result);
+            for (auto argument = arguments.begin() + 1; argument != arguments.end(); ++argument) {
+                const auto candidate = evaluate(*argument);
+                saw_null |= is_null(candidate);
+                // Trino 在调用 least/greatest 前求值参数，即使某个参数为 NULL。
+                if (!saw_null) {
+                    const auto order = compare(candidate, result);
+                    if (expression.operation == Op::least ? order < 0 : order > 0) result = candidate;
+                }
+            }
+            return saw_null ? ExpressionValue{} : result;
+        }
         case Op::coalesce:
             for (const auto& argument : arguments) {
                 auto value = evaluate(argument);
@@ -231,6 +246,13 @@ ExpressionValue evaluate_expression(const ScalarExpression& expression, const pr
     const auto a = signed_value(left_number);
     const auto b = signed_value(std::get<Int128>(right));
     switch (expression.operation) {
+        case Op::subtract_bigint: {
+            std::int64_t result;
+            if (__builtin_sub_overflow(narrow_numeric(left_number), narrow_numeric(std::get<Int128>(right)), &result)) {
+                throw std::overflow_error("Trino BIGINT subtraction overflow");
+            }
+            return from_bits(static_cast<UnsignedWide>(result));
+        }
         case Op::add:
         case Op::subtract: {
             const auto aligned_left = rescale(a, expression.left_shift);

@@ -1,9 +1,14 @@
-#include "plan/parser_internal.hpp"
+#include "plan/expression/parser.hpp"
+
+#include "plan/function/scalar.hpp"
+#include "plan/type/mapping.hpp"
+
+#include <algorithm>
 
 namespace xduckdb::plan::detail {
 
-using protocol::BooleanColumn;
-using protocol::decode_numeric_block;
+using namespace duckdb_yyjson;
+using namespace protocol::json;
 using protocol::decode_variable_block;
 
 std::string_view expression_type(yyjson_val* node, unsigned depth)
@@ -62,7 +67,7 @@ ScalarExpression decode_expression(yyjson_val* node, std::string_view type,
         return result;
     }
     if (tag == "reference" || tag == "constant") {
-        if (type != "boolean" && type != "varbinary") {
+        if (type != "varbinary") {
             scan_type(type);
         }
         if (tag == "reference") {
@@ -82,15 +87,6 @@ ScalarExpression decode_expression(yyjson_val* node, std::string_view type,
         if (type == "varchar" || type == "varbinary") {
             if (auto value = decode_variable_block(block)) {
                 result.constant = std::move(*value);
-            }
-        } else if (type == "boolean") {
-            const auto column = decode_numeric_block(block, 1);
-            const auto* values = std::get_if<BooleanColumn>(&column);
-            if (!values) {
-                throw std::invalid_argument("Invalid Trino BOOLEAN constant");
-            }
-            if (values->front()) {
-                result.constant = Int128{0, static_cast<std::uint64_t>(*values->front())};
             }
         } else if (auto value = numeric_value(numeric_block(type, block, 1), 0)) {
             result.constant = *value;

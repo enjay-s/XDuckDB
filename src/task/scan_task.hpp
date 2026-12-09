@@ -10,6 +10,7 @@
 #include "task/final_aggregation_pipeline.hpp"
 #include "task/grouped_aggregation.hpp"
 #include "task/ordered_projection.hpp"
+#include "task/resource_limit.hpp"
 #include "task/scan_aggregation_pipeline.hpp"
 #include "task/split_queue.hpp"
 
@@ -25,8 +26,14 @@ struct _duckdb_database;
 
 namespace xduckdb::task {
 
-enum class ScanState { waiting_for_input, running, ready_for_remote, waiting_for_remote, waiting_for_scan,
-                       blocked_on_output, draining, finished, canceled, failed };
+enum class ScanState { waiting_for_input, running, ready_for_remote, waiting_for_scan,
+                       blocked_on_output, draining, finished, canceled, aborted, failed };
+
+inline bool terminal(ScanState state)
+{
+    return state == ScanState::finished || state == ScanState::canceled ||
+           state == ScanState::aborted || state == ScanState::failed;
+}
 
 struct RemotePage {
     std::string instance;
@@ -38,38 +45,87 @@ struct RemotePage {
 struct RemoteFetch {
     std::optional<RemotePage> page;
     std::string retry_reason;
+    std::string retry_instance{};
 };
 
 using FetchRemote = std::function<RemoteFetch(const protocol::RemoteSplit&, std::uint64_t, std::string_view)>;
 
-// 由一个执行线程持有。调用方负责独占 DuckDB 连接和每次 step 的调度。
+using TaskTime = std::optional<std::chrono::steady_clock::time_point>;
+inline constexpr std::size_t max_timed_exchange_inputs = 16;
+
+struct ExchangeInputTiming {
+    std::string producer;
+    std::uint32_t buffer;
+    TaskTime available;
+    TaskTime first_request;
+    TaskTime first_response;
+    TaskTime first_input;
+    TaskTime last_input;
+    TaskTime eos;
+    std::uint64_t accepted_bytes = 0;
+    std::uint64_t accepted_pages = 0;
+};
+
+struct ScanTiming {
+    std::chrono::nanoseconds parquet{0};
+    std::chrono::nanoseconds partition_encode{0};
+    std::chrono::nanoseconds fetch{0};
+    std::chrono::nanoseconds join_step{0};
+    engine::RemotePageWork remote_page_work;
+    std::uint64_t fetch_attempts = 0;
+    std::uint64_t fetch_empty = 0;
+    std::uint64_t fetch_retries = 0;
+    std::optional<std::chrono::steady_clock::time_point> fetch_started;
+    TaskTime prefetch_started;
+    std::optional<std::chrono::steady_clock::time_point> first_input;
+    std::optional<std::chrono::steady_clock::time_point> last_input;
+    TaskTime first_output;
+    std::vector<TaskTime> partition_first_output;
+    std::vector<exchange::ResultAcknowledgements> partition_acknowledgements;
+    std::vector<ExchangeInputTiming> inputs;
+    bool inputs_truncated = false;
+};
+
+// 调用方串行化状态访问与 step。DuckDB 连接归此 Task 的计算路径。
 class ScanTask {
 public:
     ScanTask(_duckdb_connection* connection, std::string catalog_id, std::filesystem::path warehouse,
              std::string_view first_update, std::size_t buffer_bytes, std::string task_id = {}, FetchRemote fetch = {},
              std::string s3_prefix = {}, _duckdb_database* database = nullptr, bool scan_aggregation = false,
-             bool final_aggregation = false, bool join_pipeline = false);
+             bool final_aggregation = false, bool join_pipeline = false, std::size_t hash_output_buffer_bytes = 0,
+             bool exchange_prefetch = false);
+    // TaskUpdate 前到达的取消只保留终态，尚无计划、连接或数据缓冲。
+    explicit ScanTask(ScanState state);
     ~ScanTask();
+    // 在首次绑定的计划上校验并应用 split 与输出缓冲更新。
     void update(std::string_view request);
+    // 推进一次计算。返回需要取页或等待输出空间时由执行器重新调度。
     ScanState step();
-    // I/O 执行者只负责取页，解码和算子推进仍由计算执行者负责。
+    // 调用者持有状态锁。HTTP 等待期间释放锁，返回后持锁交给计算线程。
     void fetch_remote_page(std::unique_lock<std::mutex>& state_lock);
+    std::chrono::milliseconds remote_retry_delay();
+    bool can_prefetch();
+    // 对分区 Join 的非等待输入最多保留一个预取响应。页交给输入后才推进 token。
+    void prefetch_remote_page(std::unique_lock<std::mutex>& state_lock);
     exchange::ReadResult results(std::uint64_t token, std::size_t max_bytes);
     void acknowledge(std::uint64_t token);
     void finish_results();
-    void cancel();
+    // 释放 Task 计算和缓冲状态。正在执行的 HTTP 请求返回后由 I/O 路径丢弃响应。
+    void cancel(bool abort = false);
+    void fail_resource(std::string message);
     bool has_buffer(std::uint32_t partition) const;
     exchange::ReadResult results(std::uint32_t partition, std::uint64_t token, std::size_t max_bytes);
     void acknowledge(std::uint32_t partition, std::uint64_t token);
     void finish_results(std::uint32_t partition);
     ScanState state() const { return state_; }
     std::size_t buffered_bytes() const;
+    std::size_t retained_page_bytes() const;
     std::uint64_t output_bytes() const { return output_bytes_; }
     std::uint64_t output_rows() const { return output_rows_; }
     std::vector<std::string_view> sources() const;
     bool input_complete() const { return splits_.input_complete(); }
     std::uint64_t scan_aggregation_splits() const { return scan_aggregation_splits_; }
-    bool final_aggregation_finished() const { return final_aggregation_finished_; }
+    bool final_aggregation_finished() const { return final_aggregation_plan_ && remote_pipeline_finished_; }
     std::size_t pipeline_joins() const { return pipeline_joins_; }
     std::size_t pipeline_aggregations() const
     {
@@ -84,18 +140,21 @@ public:
         return pipeline_joins_ && join_pipeline_plan_ && join_pipeline_plan_->aggregate_input;
     }
     std::uint64_t remote_bytes() const { return remote_bytes_; }
+    const ScanTiming& timing() const { return timing_; }
     bool numeric_overflow() const { return numeric_overflow_; }
     bool division_by_zero() const { return division_by_zero_; }
     const std::string& exchange_timeout() const { return exchange_timeout_; }
     const std::string& resource_failure() const { return resource_failure_; }
+    ResourceLimitExceeded::Kind resource_failure_kind() const { return resource_failure_kind_; }
     const char* output_buffer_type() const;
     bool can_add_buffers() const { return broadcast_ && broadcast_->can_add_buffers(); }
 
 private:
     struct ScanConnection;
     struct JoinExecution;
+    struct GroupedRemoteAggregation;
     struct Output {
-        explicit Output(std::size_t bytes) : buffer(bytes), limit(bytes) {}
+        Output(std::size_t capacity, std::size_t page_limit) : buffer(capacity), limit(page_limit) {}
         exchange::ResultBuffer buffer;
         std::size_t limit;
         struct Page {
@@ -111,25 +170,42 @@ private:
         std::uint64_t token = 0;
         std::string instance;
         std::optional<std::chrono::steady_clock::time_point> transport_failure_since;
+        std::chrono::steady_clock::time_point retry_at{};
         std::size_t join_index = 0;
+        std::optional<std::size_t> timing_index;
+        std::optional<std::size_t> grouped_input;
     };
     struct RemoteResponse {
         RemoteInput input;
         RemoteFetch fetch;
         std::exception_ptr failure;
+        TaskTime fetched_at;
     };
     BigintJoin& join_at(std::size_t index);
     std::deque<RemoteInput>::iterator next_remote();
+    std::deque<RemoteInput>::iterator next_prefetch();
+    RemoteResponse fetch_input(std::deque<RemoteInput>::iterator input, TaskTime& started,
+                               std::unique_lock<std::mutex>& state_lock);
+    void finish_fetch(const RemoteResponse& result, TaskTime& started);
+    void record_remote_input(const RemoteInput& input, const RemotePage& response, std::size_t body_size);
+    std::optional<std::size_t> register_exchange_input(const protocol::RemoteSplit& input);
+    void record_first_output(TaskTime* partition);
     static std::size_t join_channel(const RemoteInput& input);
     ScanState step_join_pipeline();
     ScanState consume_join_output(const iceberg::ProjectedRows& rows);
     ScanState consume_remote();
     void open_scan(iceberg::Split split);
+    std::optional<iceberg::ProjectedRows> read_scan_columns(std::size_t limit);
+    std::optional<protocol::BigintPage> read_scan_bigints();
     void sum_rows(const protocol::BigintColumn& rows);
     void add_sum(std::optional<std::int64_t>& sum, std::optional<std::int64_t> value);
     void group_rows(const protocol::BigintPage& page);
     void publish_groups();
     void consume_bigint_scan(const protocol::BigintPage& page);
+    static iceberg::ProjectedRows filter_rows(const iceberg::ProjectedRows& rows,
+                                               const std::optional<plan::ScalarExpression>& filter,
+                                               const std::vector<plan::ScanDomain>& constraints = {},
+                                               const std::vector<std::size_t>& channels = {});
     iceberg::ProjectedRows filter_scan(const iceberg::ProjectedRows& rows) const;
     iceberg::ProjectedRows project_rows(const iceberg::ProjectedRows& rows,
                                         const std::vector<plan::ProjectionBinding>& bindings);
@@ -137,6 +213,7 @@ private:
     void publish_projection(const iceberg::ProjectedRows& rows);
     bool publish_ordered();
     bool flush_pages();
+    ScanState finish_output();
     void release();
     void settle_broadcast();
     _duckdb_connection* connection_;
@@ -145,6 +222,7 @@ private:
     std::filesystem::path warehouse_;
     plan::BigintScanPlan plan_;
     SplitQueue splits_;
+    std::optional<std::uint64_t> remaining_rows_;
     std::vector<std::unique_ptr<Output>> results_;
     std::vector<std::uint64_t> closed_tokens_;
     std::optional<exchange::BroadcastBuffer> broadcast_;
@@ -157,8 +235,8 @@ private:
     std::unique_ptr<ScanAggregationPipeline> scan_aggregation_;
     std::uint64_t scan_aggregation_splits_ = 0;
     std::optional<FinalAggregationPlan> final_aggregation_plan_;
-    std::unique_ptr<FinalAggregationPipeline> final_aggregation_;
-    bool final_aggregation_finished_ = false;
+    std::unique_ptr<engine::RemoteQueryPipeline> remote_pipeline_;
+    bool remote_pipeline_finished_ = false;
     std::optional<JoinPipelinePlan> join_pipeline_plan_;
     std::unique_ptr<ScanConnection> broadcast_connection_;
     std::vector<std::unique_ptr<engine::TemporaryTable>> broadcast_inputs_;
@@ -169,6 +247,8 @@ private:
     std::size_t next_join_ = 0;
     std::unique_ptr<OrderedProjection> ordered_projection_;
     std::unique_ptr<GroupedAggregation> grouped_aggregation_;
+    std::vector<std::unique_ptr<GroupedRemoteAggregation>> grouped_remote_aggregations_;
+    std::size_t next_grouped_input_ = 0;
     std::unique_ptr<GroupedAggregation> upstream_aggregation_;
     std::unique_ptr<GroupedAggregation> intermediate_aggregation_;
     std::unique_ptr<GroupedAggregation> finalize_local_aggregation_;
@@ -176,6 +256,10 @@ private:
     std::uint64_t next_unique_id_ = 0;
     std::deque<RemoteInput> remotes_;
     std::optional<RemoteResponse> remote_response_;
+    std::optional<RemoteResponse> prefetched_response_;
+    std::optional<std::size_t> prefetch_channel_;
+    std::chrono::steady_clock::time_point prefetch_retry_at_{};
+    const bool exchange_prefetch_;
     std::deque<iceberg::Split> local_splits_;
     std::unordered_set<std::optional<std::int64_t>> distinct_;
     std::unordered_map<std::optional<std::int64_t>, std::optional<std::int64_t>> groups_;
@@ -184,6 +268,7 @@ private:
     bool sum_published_ = false;
     bool numeric_overflow_ = false;
     bool division_by_zero_ = false;
+    ResourceLimitExceeded::Kind resource_failure_kind_ = ResourceLimitExceeded::Kind::worker_memory;
     std::string exchange_timeout_;
     std::string resource_failure_;
     bool pending_ = false;
@@ -193,6 +278,7 @@ private:
     std::uint64_t output_bytes_ = 0;
     std::uint64_t output_rows_ = 0;
     std::uint64_t remote_bytes_ = 0;
+    ScanTiming timing_;
     ScanState state_ = ScanState::waiting_for_input;
 };
 

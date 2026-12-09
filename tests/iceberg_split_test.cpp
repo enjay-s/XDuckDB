@@ -17,12 +17,14 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <iterator>
 #include <limits>
 #include <stdexcept>
+#include <thread>
 
 namespace {
 
@@ -253,7 +255,7 @@ void partitioned_join(duckdb_database database)
     struct Connection {
         duckdb_connection handle = nullptr;
         ~Connection() { duckdb_disconnect(&handle); }
-    } matching, empty, filtered, anti_empty, anti_values, anti_null, right_outer;
+    } matching, empty, filtered, anti_empty, anti_values, anti_null, right_outer, full_outer;
     require(duckdb_connect(database, &matching.handle) == DuckDBSuccess &&
             duckdb_connect(database, &empty.handle) == DuckDBSuccess &&
             duckdb_connect(database, &filtered.handle) == DuckDBSuccess, "Could not open join connections");
@@ -289,7 +291,7 @@ void partitioned_join(duckdb_database database)
     const BigintJoinPlan residual{
         {"left", "1", 2, {0}, {BlockType::long_array, BlockType::long_array}},
         {"right", "2", 2, {0}, {BlockType::long_array, BlockType::variable_width}},
-        {1}, false, ScalarExpression{Op::equal, 0, {}, 0,
+        {1}, BigintJoinPlan::Kind::inner, ScalarExpression{Op::equal, 0, {}, 0,
             {{Op::input, 3}, {Op::constant, 0, std::string("match")}}}};
     BigintJoin filtered_join(filtered.handle, residual);
     filtered_join.append(true, {BigintColumn{1, 1, 2}, BigintColumn{12, 13, 99}});
@@ -326,7 +328,7 @@ void partitioned_join(duckdb_database database)
 
     require(duckdb_connect(database, &right_outer.handle) == DuckDBSuccess, "Could not open RIGHT JOIN connection");
     BigintJoinPlan outer{{"left", "1", 2, {0}}, {"right", "2", 2, {0}}, {1, 2}};
-    outer.right_outer = true;
+    outer.kind = BigintJoinPlan::Kind::right;
     outer.match_filter = ScalarExpression{Op::negate, 0, {}, 0,
         {{Op::equal, 0, {}, 0, {{Op::input, 1}, {Op::input, 3}}}}};
     BigintJoin join(right_outer.handle, outer);
@@ -342,6 +344,21 @@ void partitioned_join(duckdb_database database)
     std::sort(outer_rows.begin(), outer_rows.end());
     const std::vector<Row> expected_outer{{1, std::nullopt}, {2, 8}, {3, std::nullopt}, {4, std::nullopt}};
     require(outer_rows == expected_outer, "RIGHT JOIN must preserve rows with no TRUE match");
+
+    require(duckdb_connect(database, &full_outer.handle) == DuckDBSuccess, "Could not open FULL JOIN connection");
+    const BigintJoinPlan full{{"left", "1", 2, {0}}, {"right", "2", 2, {0}}, {1, 3}, BigintJoinPlan::Kind::full};
+    BigintJoin only_right(full_outer.handle, full);
+    only_right.append(false, {BigintColumn{1, std::nullopt, 1}, BigintColumn{11, 12, 13}});
+    std::vector<Row> full_rows;
+    while (const auto page = only_right.next()) {
+        for (std::size_t row = 0; row < page->count; ++row) {
+            full_rows.push_back({std::get<BigintColumn>(page->columns[0])[row],
+                                 std::get<BigintColumn>(page->columns[1])[row]});
+        }
+    }
+    std::sort(full_rows.begin(), full_rows.end());
+    const std::vector<Row> expected_full{{std::nullopt, 11}, {std::nullopt, 12}, {std::nullopt, 13}};
+    require(full_rows == expected_full, "FULL JOIN must emit every row of the non-empty side");
 }
 
 void streaming_join(duckdb_connection connection)
@@ -355,7 +372,7 @@ void streaming_join(duckdb_connection connection)
     const auto text = BlockType::variable_width;
     BigintScanPlan fragment;
     const BigintJoinPlan first{{"left", "", 2, {0}, {bigint, text}},
-                              {"right", "1", 1, {0}, {bigint}}, {0, 1, 2}, true};
+                              {"right", "1", 1, {0}, {bigint}}, {0, 1, 2}, BigintJoinPlan::Kind::left};
     BigintJoinPlan second{{"third", "2", 1, {0}, {bigint}},
                           {"first", "", 3, {0}, {bigint, text, bigint}}, {0, 2, 3}};
     second.previous_output_on_right = true;
@@ -505,12 +522,17 @@ void streaming_join_distinct(duckdb_connection connection)
     using namespace xduckdb::protocol;
     using namespace xduckdb::plan;
     using namespace xduckdb::task;
+    using Op = ScalarExpression::Op;
     using Status = xduckdb::engine::QueryPipeline::Status;
     const auto bigint = BlockType::long_array;
     const auto text = BlockType::variable_width;
     BigintScanPlan fragment;
     fragment.joins = {BigintJoinPlan{{"local", "", 2, {0}, {bigint, bigint}},
                                      {"remote", "2", 2, {0}, {bigint, text}}, {0, 3}}};
+    fragment.joins.front().right.broadcast = true;
+    // 非等值的左列只用于匹配，右侧保留与半连接相同的存在性语义。
+    fragment.joins.front().filter = ScalarExpression{Op::negate, 0, {}, 0,
+        {{Op::equal, 0, {}, 0, {{Op::input, 1}, {Op::input, 2}}}}};
     GroupedAggregationPlan keys{};
     keys.partial = true;
     keys.input_layout = {bigint, bigint};
@@ -526,10 +548,21 @@ void streaming_join_distinct(duckdb_connection connection)
     const auto plan = JoinPipelinePlan::bind(fragment, true);
     require(plan && plan->aggregate_input && plan->partial_aggregation,
             "Distinct inputs and outputs must bind within the Join pipeline");
+    require(plan->sql.find("RIGHT_SEMI") != std::string::npos,
+            "Distinct over replicated INNER JOIN must use the equivalent right semi join");
     require(!JoinPipelinePlan::bind(fragment), "Join input must retain its original aggregation when fusion is disabled");
 
-    const auto remote = frame_serialized_pages({encode_projection({BigintColumn{1, 1, 2},
-        VarcharColumn{std::nullopt, std::nullopt, "b"}}, 3)});
+    auto left_payload = fragment;
+    left_payload.joins.front().projection[0] = 1;
+    require(JoinPipelinePlan::bind(left_payload, true)->sql.find("RIGHT_SEMI") == std::string::npos,
+            "A projected non-key left column must retain the INNER JOIN");
+    auto grouping_payload = fragment;
+    grouping_payload.grouped_aggregation->outputs.pop_back();
+    require(JoinPipelinePlan::bind(grouping_payload, true)->sql.find("RIGHT_SEMI") == std::string::npos,
+            "An unsupported output grouping must retain the original Join");
+
+    const auto remote = frame_serialized_pages({encode_projection({BigintColumn{1, 1, 2, 3, 4, std::nullopt},
+        VarcharColumn{std::nullopt, std::nullopt, "b", "equal", "unknown", "null-key"}}, 6)});
     JoinPipeline pipeline(connection, *plan);
     std::array<bool, 2> sent{};
     std::vector<std::pair<std::int64_t, std::optional<std::string>>> rows;
@@ -552,7 +585,8 @@ void streaming_join_distinct(duckdb_connection connection)
             if (sent[channel]) {
                 source.finish();
             } else if (channel == 0) {
-                source.push({{BigintColumn{1, 1, 1, 2, std::nullopt}, BigintColumn{9, 9, 10, 9, 9}}, 5});
+                source.push({{BigintColumn{1, 1, 1, 2, 3, 4, std::nullopt},
+                              BigintColumn{1, 1, 10, 9, 3, std::nullopt, 9}}, 7});
             } else {
                 source.push(remote, 1);
             }
@@ -578,7 +612,7 @@ void streaming_right_join_local_aggregation(duckdb_connection connection)
     BigintScanPlan fragment;
     BigintJoinPlan join{{"left", "3", 3, {0}, {bigint, bigint, boolean}},
                         {"right", "4", 4, {0}, {bigint, bigint, text, bigint}}, {3, 4, 5, 6, 2}};
-    join.right_outer = true;
+    join.kind = BigintJoinPlan::Kind::right;
     join.match_filter = ScalarExpression{Op::negate, 0, {}, 0, {{Op::equal, 0, {}, 0, {
         {Op::input, 1}, {Op::input, 4}}}}};
     fragment.joins.push_back(std::move(join));
@@ -820,7 +854,8 @@ void final_aggregation_pipeline(duckdb_connection connection)
     group.outputs = {{text, 0, {}}, {wide, 1, {}}, {bigint, 2, {}}, {bigint, 3, {}}};
     const auto plan = FinalAggregationPlan::bind(input);
     require(plan.has_value(), "Valid FINAL RemoteSource aggregation did not bind");
-    const auto wait = [](FinalAggregationPipeline& pipeline) {
+    using xduckdb::engine::RemoteQueryPipeline;
+    const auto wait = [](RemoteQueryPipeline& pipeline) {
         for (int attempt = 0; attempt < 1000 && !pipeline.input().waiting(); ++attempt) {
             const auto state = pipeline.step();
             require(state == Status::running || state == Status::waiting, "FINAL produced output before EOS");
@@ -828,11 +863,11 @@ void final_aggregation_pipeline(duckdb_connection connection)
         require(pipeline.input().waiting(), "FINAL pipeline did not park at its source");
     };
     {
-        FinalAggregationPipeline canceled(connection, *plan, group.input_layout);
+        RemoteQueryPipeline canceled(connection, plan->sql, group.input_layout, plan->intermediate);
         wait(canceled);
     }
     // 关闭挂起查询后同一连接可以启动新的 source。
-    auto pipeline = std::make_unique<FinalAggregationPipeline>(connection, *plan, group.input_layout);
+    auto pipeline = std::make_unique<RemoteQueryPipeline>(connection, plan->sql, group.input_layout, plan->intermediate);
     wait(*pipeline);
     DecimalSum sum;
     const Int128 large{4878909776184769953LL, 618659596260605952ULL};
@@ -881,7 +916,7 @@ void final_aggregation_pipeline(duckdb_connection connection)
     pipeline.reset();
 
     {
-        FinalAggregationPipeline rejected(connection, *plan, group.input_layout);
+        RemoteQueryPipeline rejected(connection, plan->sql, group.input_layout, plan->intermediate);
         wait(rejected);
         const std::string key(1024 * 1024, 'x');
         rejected.input().push(frame_serialized_pages({encode_projection({
@@ -897,6 +932,84 @@ void final_aggregation_pipeline(duckdb_connection connection)
         }
         require(limit_hit, "FINAL source did not enforce its vector byte budget");
     }
+}
+
+void streaming_join_with_final_having(duckdb_connection connection)
+{
+    using namespace xduckdb::protocol;
+    using namespace xduckdb::plan;
+    using namespace xduckdb::task;
+    using Kind = GroupedAggregationPlan::Aggregate::Kind;
+    using Op = ScalarExpression::Op;
+    using Status = xduckdb::engine::QueryPipeline::Status;
+    const auto bigint = BlockType::long_array;
+    const auto text = BlockType::variable_width;
+    const auto wide = BlockType::int128_array;
+
+    BigintScanPlan fragment;
+    fragment.joins = {{{"left", "1", 2, {0}, {bigint, bigint}},
+                       {"right", "2", 1, {0}, {bigint}}, {0, 1}}};
+    fragment.aggregate_join_right = true;
+    auto& group = fragment.upstream_aggregation.emplace();
+    group.input_layout = {bigint, text};
+    group.keys = {bigint};
+    group.key_channels = {0};
+    group.aggregates = {{Kind::sum_decimal, ScalarExpression{Op::input, 1}, 38, wide}};
+    group.outputs = {{bigint, 0, {}}};
+    group.output_filter = ScalarExpression{Op::less, 0, {}, 0, {
+        {Op::constant, 0, Int128{0, 30000}}, {Op::input, 1}}};
+
+    require(!JoinPipelinePlan::bind(fragment, true), "Disabling FINAL must retain the existing Join input path");
+    const auto plan = JoinPipelinePlan::bind(fragment, false, 0, true);
+    require(plan && plan->aggregate_input && plan->aggregations == 1 &&
+            plan->sources[1].layout == group.input_layout,
+            "FINAL SUM and HAVING must bind on the Join right input");
+
+    const auto state = [](std::uint64_t value) {
+        DecimalSum sum;
+        sum.add({0, value});
+        return *sum.serialize(false);
+    };
+    const auto first = state(15000);
+    const auto second = state(15001);
+    const auto above = state(30001);
+    const auto left = frame_serialized_pages({encode_projection(
+        {BigintColumn{1, 1, 2, 3, std::nullopt}, BigintColumn{10, 11, 20, 30, 40}}, 5)});
+    const auto right = frame_serialized_pages({
+        encode_projection({BigintColumn{1, 2, 3, std::nullopt}, VarcharColumn{first, first, std::nullopt, above}}, 4),
+        encode_projection({BigintColumn{1, 2}, VarcharColumn{second, first}}, 2)});
+    JoinPipeline pipeline(connection, *plan);
+    std::array<bool, 2> sent{};
+    std::vector<std::int64_t> payloads;
+    bool finished = false;
+    for (int step = 0; step < 1000 && !finished; ++step) {
+        const auto status = pipeline.step();
+        finished = status == Status::finished;
+        if (status == Status::output) {
+            const auto output = pipeline.output();
+            const auto& keys = std::get<BigintColumn>(output.columns[0]);
+            const auto& values = std::get<BigintColumn>(output.columns[1]);
+            for (std::size_t row = 0; row < output.count; ++row) {
+                require(keys[row] == 1, "HAVING must discard NULL and sums at the strict bound");
+                payloads.push_back(values[row].value());
+            }
+        }
+        for (std::size_t channel = 0; channel < sent.size(); ++channel) {
+            auto& source = pipeline.source(channel);
+            if (!source.waiting()) continue;
+            if (sent[channel]) source.finish();
+            else if (channel == 0) source.push(left, 1);
+            else source.push(right, 2);
+            sent[channel] = true;
+        }
+    }
+    std::sort(payloads.begin(), payloads.end());
+    require(finished && payloads == std::vector<std::int64_t>{10, 11},
+            "Join must preserve duplicate probe rows after merging both partial states");
+
+    group.output_filter = ScalarExpression{Op::like};
+    require(!JoinPipelinePlan::bind(fragment, true, 0, true),
+            "An unsupported HAVING must retain the existing Join input path");
 }
 
 void scan_aggregation_pipeline(duckdb_connection connection)
@@ -950,10 +1063,14 @@ void scan_aggregation_pipeline(duckdb_connection connection)
         const auto sum = expected.serialize(false);
         const auto avg = expected.serialize(true);
         ScanAggregationPipeline pipeline(connection, source, input, {}, *plan);
-        for (int attempt = 0; attempt < 1000 && !done; ++attempt) {
+        // Parquet I/O 由异步线程推进。检验有界等待及实际 EOS，不按 CPU 空转次数判超时。
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        while (!done && std::chrono::steady_clock::now() < deadline) {
             switch (pipeline.step()) {
-                case Status::running:
-                case Status::waiting: break;
+                case Status::running: break;
+                case Status::waiting:
+                    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+                    break;
                 case Status::finished: done = true; break;
                 case Status::output: {
                     const auto rows = pipeline.output();
@@ -973,7 +1090,8 @@ void scan_aggregation_pipeline(duckdb_connection connection)
                 }
             }
         }
-        require(done && groups == (source.length ? 2 : 0), "Scan aggregation output count or EOS mismatch");
+        require(done, "Scan aggregation did not reach EOS within five seconds");
+        require(groups == (source.length ? 2 : 0), "Scan aggregation output count mismatch");
     };
     read(split, 2);
     auto empty = split;
@@ -1494,6 +1612,32 @@ void decimal_extrema()
         "SINGLE aggregation over Values must read raw inputs and emit final values");
 }
 
+void bigint_extrema_arguments()
+{
+    using namespace xduckdb::protocol;
+    using xduckdb::engine::evaluate_numeric;
+    using xduckdb::engine::narrow_numeric;
+    using xduckdb::plan::ScalarExpression;
+    using Op = ScalarExpression::Op;
+
+    const ProjectionPage columns{BigintColumn{4, std::nullopt, 4, std::nullopt},
+        BigintColumn{-2, 8, std::nullopt, INT64_MIN}, BigintColumn{1, 1, 1, 1}};
+    const ScalarExpression difference{Op::subtract_bigint, 0, {}, 0, {{Op::input, 1}, {Op::input, 2}}};
+    for (const auto operation : {Op::least, Op::greatest}) {
+        const ScalarExpression extrema{operation, 0, {}, 0, {{Op::input, 0}, difference}};
+        const auto expected = operation == Op::least ? -3 : 4;
+        require(narrow_numeric(evaluate_numeric(extrema, columns, 0).value()) == expected,
+                "BIGINT extrema returned the wrong value");
+        require(!evaluate_numeric(extrema, columns, 1) && !evaluate_numeric(extrema, columns, 2),
+                "BIGINT extrema must propagate NULL from either argument");
+        try {
+            evaluate_numeric(extrema, columns, 3);
+            throw std::runtime_error("BIGINT extrema skipped an overflowing argument after NULL");
+        } catch (const std::overflow_error&) {
+        }
+    }
+}
+
 void scalar_like_and_decimal_division()
 {
     using namespace xduckdb::protocol;
@@ -1709,6 +1853,70 @@ void parquet(duckdb_connection connection)
     std::filesystem::remove(path);
 }
 
+void independent_remote_retry(duckdb_connection connection)
+{
+    using xduckdb::protocol::RemoteSplit;
+    using xduckdb::task::RemoteFetch;
+    using xduckdb::task::RemotePage;
+    using xduckdb::task::ScanState;
+    const auto update = R"({
+        "extraCredentials":{},"tableCredentials":{},"dynamicFilterDomains":{},"speculative":false,
+        "outputIds":{"@type":"pipelined","version":1,"type":"PARTITIONED","noMoreBufferIds":true,"buffers":{"0":0}},
+        "fragment":{
+            "partitionedSources":[],"languageFunctions":{},
+            "outputPartitioningScheme":{
+                "partitioning":{"handle":{"scaleWriters":false,
+                    "connectorHandle":{"partitioning":"SINGLE","function":"SINGLE"}},"arguments":[]},
+                "outputLayout":[{"name":"id","type":"bigint"}],"replicateNullsAndAny":false
+            },
+            "root":{"@type":"remoteSource","id":"input","sourceFragmentIds":["1"],
+                "outputs":[{"name":"id","type":"bigint"}],"retryPolicy":"NONE","exchangeType":"GATHER"}
+        },
+        "splitAssignments":[{"planNodeId":"input","noMoreSplits":true,"splits":[
+            {"sequenceId":1,"planNodeId":"input","split":{"catalogHandle":"$remote:normal:remote","connectorSplit":{
+                "@type":"system:io.trino.split.RemoteSplit","exchangeInput":{"@type":"direct",
+                "taskId":"fixture.1.0.0","location":"http://127.0.0.1:8080/v1/task/fixture.1.0.0/results/0"}}}},
+            {"sequenceId":2,"planNodeId":"input","split":{"catalogHandle":"$remote:normal:remote","connectorSplit":{
+                "@type":"system:io.trino.split.RemoteSplit","exchangeInput":{"@type":"direct",
+                "taskId":"fixture.1.1.0","location":"http://127.0.0.1:8080/v1/task/fixture.1.1.0/results/0"}}}}
+        ]}]
+    })";
+    std::vector<std::string> calls;
+    const auto fetch = [&](const RemoteSplit& split, std::uint64_t token, std::string_view instance) -> RemoteFetch {
+        calls.push_back(split.producer);
+        if (split.producer == "fixture.1.0.0") {
+            require(token == 0, "An empty producer reply must preserve its token");
+            return {RemotePage{"17", 0, !instance.empty(), {}}, {}};
+        }
+        if (token == 0) {
+            return {RemotePage{"18", 1, false, xduckdb::protocol::encode_bigint_pages({{42}})}, {}};
+        }
+        require(token == 1 && instance == "18", "A successful peer must continue at its next token");
+        return {RemotePage{"18", 1, true, {}}, {}};
+    };
+    xduckdb::task::ScanTask consumer(connection, "lake:normal:example", ".", update, 2048, "fixture.0.0.0", fetch);
+    std::mutex mutex;
+    std::unique_lock<std::mutex> lock(mutex);
+    require(consumer.step() == ScanState::ready_for_remote, "The first producer must be eligible");
+    consumer.fetch_remote_page(lock);
+    require(consumer.step() == ScanState::running,
+            "An empty reply delayed an unrelated ready producer");
+    require(consumer.step() == ScanState::ready_for_remote, "The second producer must be eligible immediately");
+    require(consumer.remote_retry_delay() == std::chrono::milliseconds::zero(),
+            "The ready producer must not inherit the empty producer's retry delay");
+    consumer.fetch_remote_page(lock);
+    require(consumer.step() == ScanState::running && consumer.step() == ScanState::running,
+            "The ready producer's page must be consumed and flushed to the output buffer");
+    const auto output = consumer.results(0, 2048);
+    require(calls == std::vector<std::string>{"fixture.1.0.0", "fixture.1.1.0"} &&
+                output.pages.size() == 1 &&
+                xduckdb::protocol::decode_bigint_page(output.pages.front()) == xduckdb::protocol::BigintColumn{42},
+            "The ready producer did not deliver exactly one row");
+    consumer.cancel();
+    require(consumer.state() == ScanState::canceled && consumer.retained_page_bytes() == 0,
+            "Cancel must release the deferred producer and retained pages");
+}
+
 }
 
 int main(int argc, char** argv)
@@ -1889,6 +2097,7 @@ int main(int argc, char** argv)
         external_join();
         scalar_expressions_and_grouped_bigint_sum();
         decimal_extrema();
+        bigint_extrema_arguments();
         scalar_like_and_decimal_division();
         varchar_projection(connection);
         typed_projection(connection);
@@ -1903,6 +2112,8 @@ int main(int argc, char** argv)
         streaming_join_aggregation(connection);
         streaming_join_distinct(connection);
         streaming_right_join_local_aggregation(connection);
+        streaming_join_with_final_having(connection);
+        independent_remote_retry(connection);
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
         duckdb_disconnect(&connection);

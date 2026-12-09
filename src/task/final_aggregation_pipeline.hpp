@@ -17,19 +17,4 @@ struct FinalAggregationPlan {
     static void register_functions(duckdb_connection connection);
 };
 
-class FinalAggregationPipeline {
-public:
-    FinalAggregationPipeline(duckdb_connection connection, const FinalAggregationPlan& plan,
-                             const std::vector<protocol::BlockType>& input_layout);
-
-    engine::RemotePageStream& input() { return input_; }
-    engine::QueryPipeline::Status step() { return pipeline_.step(); }
-    iceberg::ProjectedRows output() const { return pipeline_.output(plan_.intermediate); }
-
-private:
-    const FinalAggregationPlan& plan_;
-    engine::RemotePageStream input_;
-    engine::QueryPipeline pipeline_;
-};
-
 }

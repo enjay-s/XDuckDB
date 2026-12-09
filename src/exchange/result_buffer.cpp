@@ -66,11 +66,16 @@ void ResultBuffer::acknowledge_locked(std::uint64_t token)
     if (token - first_token_ > pages_.size()) {
         throw std::invalid_argument("Trino result token is beyond the published pages");
     }
+    const auto before = bytes_;
     while (first_token_ < token) {
         bytes_ -= pages_.front().size();
         pages_.pop_front();
         ++first_token_;
     }
+    // 显式 ACK 与下一次 GET 共用 token。关闭缓冲时丢弃的页不计入确认。
+    acknowledgements_.bytes += before - bytes_;
+    acknowledgements_.last = std::chrono::steady_clock::now();
+    if (!acknowledgements_.first) acknowledgements_.first = acknowledgements_.last;
 }
 
 void ResultBuffer::finish()
@@ -97,6 +102,12 @@ std::uint64_t ResultBuffer::first_token() const
 {
     const std::lock_guard<std::mutex> lock(mutex_);
     return first_token_;
+}
+
+ResultAcknowledgements ResultBuffer::acknowledgements() const
+{
+    const std::lock_guard<std::mutex> lock(mutex_);
+    return acknowledgements_;
 }
 
 }

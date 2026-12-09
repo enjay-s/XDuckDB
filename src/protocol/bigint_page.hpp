@@ -24,6 +24,12 @@ using VarcharColumn = std::vector<std::optional<std::string_view>>;
 using ProjectionColumn = std::variant<BigintColumn, VarcharColumn, Int32Column, Int128Column, ByteColumn, BooleanColumn>;
 using ProjectionPage = std::vector<ProjectionColumn>;
 enum class BlockType { long_array, variable_width, int_array, int128_array, bit_array };
+struct PageProjection {
+    std::vector<BlockType> input_layout;
+    std::vector<std::size_t> output_channels;
+
+    ProjectionPage decode(std::string_view bytes) const;
+};
 using Scalar = std::variant<std::monostate, std::int64_t, std::string>;
 inline constexpr std::size_t max_bigint_channels = 16;
 

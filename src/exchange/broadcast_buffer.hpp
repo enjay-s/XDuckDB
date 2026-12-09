@@ -12,9 +12,13 @@ namespace xduckdb::exchange {
 class BroadcastBuffer {
 public:
     explicit BroadcastBuffer(std::size_t limit);
+
+    // 调用方先校验，再在同一 Task 锁下提交版本化配置。
     void validate_update(const protocol::OutputBuffers& buffers) const;
     void configure(const protocol::OutputBuffers& buffers);
     bool has_consumer(std::uint32_t id) const;
+
+    // 仅在入队时取得 page 的所有权。容量不足时返回 false，调用方继续持有原页。
     bool push(std::string& page);
     ReadResult read(std::uint32_t id, std::uint64_t token, std::size_t max_bytes);
     void acknowledge(std::uint32_t id, std::uint64_t token);
@@ -22,6 +26,8 @@ public:
     void finish();
     void abort();
     bool can_add_buffers() const;
+
+    // 最终消费者配置已经到达，且所有已登记消费者均已关闭。
     bool drained() const;
     std::size_t buffered_bytes() const { return bytes_; }
 

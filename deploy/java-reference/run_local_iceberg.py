@@ -91,7 +91,17 @@ def start_trino(stack, launcher, root, port, coordinator, discovery, catalog, en
     )
     command = [str(launcher), "--etc-dir", str(etc)]
     subprocess.run(command + ["start"], env=env, check=True)
-    stack.callback(subprocess.run, command + ["stop"], env=env, check=True, timeout=20)
+
+    def stop(exc_type, _exc, _traceback):
+        try:
+            subprocess.run(command + ["stop"], env=env, check=True, timeout=20)
+        except (OSError, subprocess.SubprocessError) as error:
+            # 保留已抛出的查询异常，同时报告哪个 Trino 进程清理失败。
+            if exc_type is None:
+                raise
+            print(f"{root.name}: Trino launcher stop 失败 ({type(error).__name__})", file=sys.stderr)
+
+    stack.push(stop)
 
 
 def wait_for_coordinator(endpoint, root):
@@ -141,6 +151,34 @@ def initialize_catalog(path):
         """)
 
 
+def register_object_store_shutdown(stack, service, *, timeout=120):
+    """等待本轮测试存储正常退出。超时后回收进程，并保留先发生的查询异常。"""
+    # SeaweedFS 4.25 mini 依次关闭客户端与存储服务。仅 volume 的 HTTP 阶段就有 30 秒正常等待和 60 秒强停等待。
+    def stop(exc_type, _exc, _traceback):
+        try:
+            code = service.poll()
+            if code is not None:
+                raise RuntimeError(f"SeaweedFS 在清理前退出，退出码 {code}")
+            service.terminate()
+            try:
+                code = service.wait(timeout=timeout)
+            except subprocess.TimeoutExpired:
+                service.kill()
+                try:
+                    service.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    raise RuntimeError("SeaweedFS 收到 SIGKILL 后仍未退出") from None
+                raise RuntimeError(f"SeaweedFS 在 {timeout} 秒内未正常停止，已用 SIGKILL 回收") from None
+            if code != 0:
+                raise RuntimeError(f"SeaweedFS 停止失败，退出码 {code}")
+        except (OSError, RuntimeError) as error:
+            if exc_type is None:
+                raise
+            print(f"SeaweedFS 清理失败，{error}", file=sys.stderr)
+
+    stack.push(stop)
+
+
 def start_object_store(stack, root, weed, host, env, httpfs):
     bucket = "xduckdb-tables"
     region = "us-east-1"
@@ -167,16 +205,7 @@ def start_object_store(stack, root, weed, host, env, httpfs):
         stdout=log, stderr=subprocess.STDOUT,
     )
 
-    def stop():
-        if service.poll() is None:
-            service.terminate()
-            try:
-                service.wait(timeout=10)
-            except subprocess.TimeoutExpired:
-                service.kill()
-                service.wait()
-
-    stack.callback(stop)
+    register_object_store_shutdown(stack, service)
     deadline = time.monotonic() + 30
     while time.monotonic() < deadline and service.poll() is None:
         if "Iceberg service is ready" in (root / "object-store.log").read_text():
@@ -283,7 +312,8 @@ def main():
         suite = [sys.executable, str(scripts / "verify_projection_suite.py"),
                         "--worker", str(worker), "--warehouse", str(warehouse), "--coordinator-port", str(native_port),
                         "--environment", ENVIRONMENT, "--java-endpoint", java,
-                        "--table", table, "--varchar-column", "label", "--verify-read-only",
+                        "--table", table, "--varchar-column", "label", "--verify-read-only", "--ranking-window", "--plain-limit",
+                        "--union-aggregation", "--iceberg-boolean",
                         "--output", str(root / "native-differential.json")]
         if args.seaweedfs:
             suite += ["--ascii-partition-paths", "--s3-prefix", env["XDUCKDB_S3_PREFIX"]]

@@ -8,9 +8,13 @@ set(BUILD_SHELL OFF CACHE BOOL "")
 set(BUILD_EXTENSIONS parquet CACHE STRING "")
 set(DUCKDB_EXPLICIT_VERSION v2.0.0 CACHE STRING "")
 add_subdirectory(third_party/duckdb EXCLUDE_FROM_ALL)
+include(cmake/DuckDBBufferAllocator.cmake)
+xduckdb_patch_duckdb_buffer_allocator()
 
 add_library(xduckdb_worker
     src/engine/decimal.cpp
+    src/engine/duckdb_error.cpp
+    src/engine/duckdb_memory.cpp
     src/engine/expression_evaluator.cpp
     src/engine/query_pipeline.cpp
     src/engine/remote_page_stream.cpp
@@ -20,15 +24,18 @@ add_library(xduckdb_worker
     src/exchange/result_buffer.cpp
     src/iceberg/split.cpp
     src/iceberg/parquet_scan.cpp
-    src/plan/aggregation.cpp
-    src/plan/expressions.cpp
+    src/plan/expression/parser.cpp
     src/plan/fragment.cpp
-    src/plan/functions.cpp
-    src/plan/join.cpp
-    src/plan/ordering.cpp
-    src/plan/scan.cpp
+    src/plan/function/aggregate.cpp
+    src/plan/function/scalar.cpp
+    src/plan/node/aggregation.cpp
+    src/plan/node/join.cpp
+    src/plan/node/ordering.cpp
+    src/plan/node/scan.cpp
+    src/plan/node/window.cpp
+    src/plan/operator/binary.cpp
     src/plan/symbols.cpp
-    src/plan/types.cpp
+    src/plan/type/mapping.cpp
     src/protocol/bigint_page.cpp
     src/protocol/task_update.cpp
     src/task/bigint_join.cpp
@@ -69,8 +76,15 @@ if(BUILD_TESTING)
     target_include_directories(iceberg_split_test PRIVATE third_party/duckdb/src/include)
     target_link_libraries(iceberg_split_test PRIVATE xduckdb_worker duckdb)
     add_test(NAME iceberg_split COMMAND iceberg_split_test)
+    add_executable(duckdb_buffer_allocator_test tests/duckdb_buffer_allocator_test.cpp)
+    target_include_directories(duckdb_buffer_allocator_test PRIVATE third_party/duckdb/src/include)
+    target_link_libraries(duckdb_buffer_allocator_test PRIVATE xduckdb_worker duckdb)
+    add_test(NAME duckdb_buffer_allocator COMMAND duckdb_buffer_allocator_test)
     find_package(Python3 COMPONENTS Interpreter REQUIRED)
     add_test(NAME local_worker_http COMMAND "${Python3_EXECUTABLE}"
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/local_worker_http.py"
+        "$<TARGET_FILE:xduckdb-local-worker>" "$<TARGET_FILE:iceberg_split_test>")
+    add_test(NAME partitioned_join_prefetch COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/partitioned_join_prefetch.py"
         "$<TARGET_FILE:xduckdb-local-worker>" "$<TARGET_FILE:iceberg_split_test>")
 endif()

@@ -1,4 +1,6 @@
-#include "plan/parser_internal.hpp"
+#include "plan/node/binding.hpp"
+
+#include "plan/type/mapping.hpp"
 
 namespace xduckdb::plan::detail {
 
@@ -256,6 +258,63 @@ BigintScanPlan decode_top_n(yyjson_val* root, yyjson_val* node, const std::vecto
     } else {
         plan.remote_projection = std::move(top);
     }
+    return plan;
+}
+
+BigintScanPlan decode_limit(yyjson_val* fragment, yyjson_val* node, const std::vector<ScanSymbol>& outputs,
+                            const std::vector<std::string_view>& output_names, std::string_view catalog_id)
+{
+    const auto partial = property(node, "partial");
+    if (!yyjson_is_bool(partial) || present(node, "tiesResolvingScheme") ||
+        (present(node, "preSortedInputs") && yyjson_arr_size(array_field(node, "preSortedInputs")) != 0) ||
+        (present(node, "requiresPreSortedInputs") &&
+         yyjson_arr_size(array_field(node, "requiresPreSortedInputs")) != 0)) {
+        throw std::invalid_argument("Unsupported Trino Limit ordering contract");
+    }
+    BigintScanPlan plan;
+    plan.row_limit = uint_field(node, "count");
+    auto source = property(node, "source");
+    const auto handle = property(fragment, "partitioning");
+    const auto system = property(handle, "connectorHandle");
+    const bool single = !present(handle, "catalogHandle") && yyjson_is_false(property(handle, "scaleWriters")) &&
+        string_field(system, "partitioning") == "SINGLE" && string_field(system, "function") == "SINGLE";
+    if (yyjson_is_false(partial) && !single) {
+        throw std::invalid_argument("Trino final Limit requires a single input Task");
+    }
+    if (yyjson_arr_size(array_field(fragment, "partitionedSources")) != 0) {
+        plan.typed_projection = true;
+        return bind_scan(std::move(plan), fragment, source, outputs, output_names, catalog_id);
+    }
+    if (yyjson_is_true(partial)) {
+        throw std::invalid_argument("Unsupported Trino partial Limit over RemoteSource");
+    }
+    if (string_field(source, "@type") == "exchange") {
+        const auto scheme = property(source, "partitioningScheme");
+        const auto layout = scan_symbols(scheme, "outputLayout");
+        const auto inputs = only_element(source, "inputs");
+        const auto local = only_element(source, "sources");
+        const auto partition = property(scheme, "partitioning");
+        const auto system = property(property(partition, "handle"), "connectorHandle");
+        if (string_field(source, "scope") != "LOCAL" || string_field(source, "type") != "GATHER" ||
+            string_field(system, "function") != "SINGLE" || !output_buckets(scheme).empty() ||
+            present(source, "orderingScheme") || yyjson_arr_size(inputs) != layout.size() ||
+            layout != scan_symbols(local, "outputs")) {
+            throw std::invalid_argument("Expected an unordered identity local GATHER for Trino Limit");
+        }
+        for (std::size_t channel = 0; channel < layout.size(); ++channel) {
+            if (!(read_symbol(yyjson_arr_get(inputs, channel)) == layout[channel])) {
+                throw std::invalid_argument("Trino local Limit exchange changes channels");
+            }
+        }
+        source = local;
+    }
+    auto remote = remote_projection(source, outputs);
+    if (!remote || remote->mode != RemoteProjectionPlan::Mode::pass ||
+        string_field(source, "exchangeType") != "GATHER") {
+        throw std::invalid_argument("Expected an unordered RemoteSource below Trino final Limit");
+    }
+    plan.source = string_field(source, "id");
+    plan.remote_projection = std::move(remote);
     return plan;
 }
 

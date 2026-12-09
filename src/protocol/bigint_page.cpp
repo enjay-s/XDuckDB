@@ -1,8 +1,10 @@
 #include "protocol/bigint_page.hpp"
+#include "protocol/result_http.hpp"
 
 #include "zstd/common/xxhash.hpp"
 #include <openssl/evp.h>
 
+#include <algorithm>
 #include <cstring>
 #include <stdexcept>
 #include <type_traits>
@@ -510,6 +512,24 @@ void require_projection_layout(const ProjectionPage& columns, const std::vector<
     }
 }
 
+ProjectionPage PageProjection::decode(std::string_view bytes) const
+{
+    auto columns = decode_projection(bytes);
+    require_projection_layout(columns, input_layout);
+    ProjectionPage projected;
+    projected.reserve(output_channels.size());
+    for (auto channel = output_channels.begin(); channel != output_channels.end(); ++channel) {
+        // 同一源列可以绑定到多个输出。最后一次引用接管已解码的列。
+        auto& column = columns.at(*channel);
+        if (std::find(channel + 1, output_channels.end(), *channel) == output_channels.end()) {
+            projected.push_back(std::move(column));
+        } else {
+            projected.push_back(column);
+        }
+    }
+    return projected;
+}
+
 ProjectionColumn empty_column(BlockType type)
 {
     switch (type) {
@@ -652,7 +672,7 @@ std::string frame_serialized_pages(const std::vector<std::string>& pages, bool c
 {
     std::string payload;
     for (const auto& serialized : pages) {
-        if (serialized.size() > max_response_bytes - 16 - payload.size()) {
+        if (serialized.size() > max_response_bytes - serialized_pages_header_bytes - payload.size()) {
             throw std::invalid_argument("Trino pages response exceeds the component byte limit");
         }
         payload += serialized;

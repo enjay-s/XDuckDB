@@ -7,7 +7,7 @@
 namespace xduckdb::iceberg {
 
 enum class Comparison { equal, less, less_equal };
-enum class ColumnType { bigint, varchar, integer, date, decimal };
+enum class ColumnType { bigint, varchar, integer, date, decimal, boolean };
 
 struct ColumnProjection {
     std::int32_t field_id;

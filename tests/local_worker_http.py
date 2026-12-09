@@ -3,7 +3,7 @@
 import copy
 import base64
 from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeout, wait
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 import hmac
 import http.client
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -11,12 +11,14 @@ import json
 import os
 from pathlib import Path
 import select
+import signal
 import struct
 import subprocess
 import sys
 import tempfile
 import threading
 import time
+from types import SimpleNamespace
 
 
 TASK = "/v1/task/local"
@@ -28,6 +30,11 @@ CATALOG = "lake:normal:fixture"
 def require(ok, message):
     if not ok:
         raise RuntimeError(message)
+
+
+def task_timing(headers):
+    require("x-xduckdb-task-timing" in headers, "Full TaskInfo must expose XDuckDB timing")
+    return json.loads(headers["x-xduckdb-task-timing"])
 
 
 def fetch(port, method, path, payload=None, headers=None):
@@ -210,6 +217,286 @@ def running_worker(executable, catalog, directory, extra=(), env=None):
                     worker.kill()
 
 
+def final_count_update(document, producer, location):
+    update = copy.deepcopy(document)
+    fragment = update["fragment"]
+    key = fragment["outputPartitioningScheme"]["outputLayout"][0]
+    partial_count = {"name": "partial_count", "type": "bigint"}
+    fragment["partitionedSources"] = []
+    fragment["root"] = {
+        "@type": "aggregation", "step": "FINAL", "preGroupedSymbols": [],
+        "aggregations": {"6|bigint|count": {
+            "resolvedFunction": {
+                "signature": {"name": {"catalogName": "system", "schemaName": "builtin", "functionName": "count"},
+                              "argumentTypes": [], "returnType": "bigint"},
+                "catalogHandle": "system:normal:system", "functionId": "count():bigint",
+                "functionKind": "AGGREGATE",
+            },
+            "arguments": [{"@type": "reference", **partial_count}], "distinct": False,
+        }},
+        "groupingSets": {"groupingKeys": [key], "groupingSetCount": 1, "globalGroupingSets": []},
+        "source": {"@type": "remoteSource", "id": "17", "sourceFragmentIds": ["1"],
+                   "outputs": [key, partial_count], "retryPolicy": "NONE", "exchangeType": "REPARTITION"},
+    }
+    split = update["splitAssignments"][0]["splits"][0]
+    split["split"] = {"catalogHandle": "$remote:normal:remote", "connectorSplit": {
+        "@type": "system:io.trino.split.RemoteSplit", "exchangeInput": {
+            "@type": "direct", "taskId": producer, "location": location}}}
+    return update
+
+
+def check_exchange_resource_failure(executable, directory):
+    producer = "upstream.1.0.0"
+    status_path = f"/v1/task/{producer}/status"
+    output = f"/v1/task/{producer}/results/0"
+    requests = []
+    status_replies = []
+    page_instances = []
+
+    class Peer(BaseHTTPRequestHandler):
+        def do_GET(self):
+            requests.append(self.path)
+            if self.path == output + "/0":
+                page_index = min(requests.count(self.path) - 1, len(page_instances) - 1)
+                self.send_response(204)
+                self.send_header("X-Trino-Task-Instance-Id", str(page_instances[page_index]))
+                self.send_header("X-Trino-Page-Sequence-Id", "0")
+                self.send_header("X-Trino-Page-End-Sequence-Id", "0")
+                self.send_header("X-Trino-Buffer-Complete", "false")
+                self.send_header("X-Trino-Task-Failed", "true")
+                self.end_headers()
+                return
+            if self.path == status_path and status_replies:
+                code, payload = status_replies.pop(0)
+                self.send_response(code)
+                self.end_headers()
+                self.wfile.write(payload)
+                return
+            self.send_error(404)
+
+        def log_message(self, *args):
+            pass
+
+    headers, env = fixture_auth()
+    env["XDUCKDB_FINAL_AGGREGATION"] = "true"
+    env["XDUCKDB_SHUTDOWN_GRACE_SECONDS"] = "1"
+    with ThreadingHTTPServer(("127.0.0.1", 0), Peer) as peer, running_worker(
+            executable, CATALOG, directory, ("1", "native-resource-consumer", "fixture"), env) as (port, _):
+        thread = threading.Thread(target=peer.serve_forever)
+        thread.start()
+        try:
+            update = final_count_update(request(directory / "broadcast-http-fixture.parquet"), producer,
+                                        f"http://127.0.0.1:{peer.server_port}{output}")
+            def call(method, path, body=None):
+                return fetch(port, method, path, body, headers)
+
+            memory = {"name": "EXCEEDED_LOCAL_MEMORY_LIMIT", "code": 131079, "type": "INSUFFICIENT_RESOURCES"}
+            spill = {"name": "EXCEEDED_SPILL_LIMIT", "code": 131078, "type": "INSUFFICIENT_RESOURCES"}
+            overflow = {"name": "NUMERIC_VALUE_OUT_OF_RANGE", "code": 19, "type": "USER_ERROR"}
+            status = {"taskId": producer, "taskInstanceId": 17, "state": "FAILED"}
+            cases = [
+                ("memory", [17], [], status, memory, memory),
+                ("spill", [17], [503, 429], status, spill, spill),
+                ("negative-instance", [-17], [], {**status, "taskInstanceId": -17, "state": "FAILING"}, memory, memory),
+                ("numeric-overflow", [17], [], status, overflow, overflow),
+                ("other-instance", [17], [], {**status, "taskInstanceId": 18}, memory, None),
+                ("replaced-on-retry", [17, 18], [503], {**status, "taskInstanceId": 18}, memory, None),
+                ("other-task", [17], [], {**status, "taskId": "upstream.1.1.0"}, memory, None),
+                ("running", [17], [], {**status, "state": "RUNNING"}, memory, None),
+                ("wrong-code", [17], [], status, {**memory, "code": 131078}, None),
+                ("unknown", [17], [], status, {"name": "UNKNOWN_ERROR"}, None),
+                ("oversized", [17], [], {**status, "padding": "x" * (64 * 1024)}, memory, None),
+            ]
+            mismatches = []
+            for attempt, (label, instances, transient, reply, error, expected) in enumerate(cases):
+                requests.clear()
+                page_instances[:] = instances
+                reply = {**reply, "failures": [{"errorCode": error, "message": "upstream-fixture-message"}]}
+                status_replies[:] = [(code, b"") for code in transient] + [(200, json.dumps(reply).encode())]
+                task = f"/v1/task/upstream.0.0.{attempt}"
+                require(call("POST", task, update)[0] == 200, f"{label}: consumer rejected")
+                deadline = time.monotonic() + 5
+                while True:
+                    code, page, body = call("GET", task + "/results/0/0")
+                    require(code == 204 and not body and page["x-trino-page-end-sequence-id"] == "0",
+                            f"{label}: producer failure exposed data or advanced the token")
+                    if page["x-trino-task-failed"] == "true":
+                        break
+                    require(time.monotonic() < deadline, f"{label}: consumer did not reach terminal failure")
+                info = json.loads(call("GET", task + "/status")[2])
+                failure, = info["failures"]
+                observed = failure.get("errorCode")
+                expected_requests = [output + "/0", status_path] * (len(transient) + 1)
+                if len(instances) > 1:
+                    expected_requests.pop()
+                if observed != expected or requests != expected_requests:
+                    mismatches.append(label)
+                print(f"{label}: {observed and observed['name']}, {len(requests)} upstream requests", flush=True)
+                require(info["state"] == "FAILED" and info["memoryReservation"] == "0B",
+                        f"{label}: consumer did not release its memory")
+                require("upstream-fixture-message" not in failure["message"], f"{label}: copied upstream message")
+                call("DELETE", task)
+            pool = json.loads(call("GET", "/v1/memory")[2])["pool"]
+            require(pool["reservedBytes"] == 0 and not pool["taskMemoryReservations"], "Consumer left retained buffers")
+            require(not mismatches, f"Upstream status or retry contract mismatch: {mismatches}")
+        finally:
+            peer.shutdown()
+            thread.join()
+
+
+def check_grouped_remote_inputs(executable, directory):
+    document = request(directory / "broadcast-http-fixture.parquet")
+    key = {"name": "id", "type": "bigint"}
+    count = {"name": "count", "type": "bigint"}
+    partial_count = {"name": "partial_count", "type": "bigint"}
+    hash_partitioning = {
+        "handle": {"connectorHandle": {"partitioning": "FIXED", "function": "HASH"}, "scaleWriters": False},
+        "arguments": [{"expression": {"@type": "reference", **key}}],
+    }
+
+    for use_duckdb, use_window in ((False, False), (True, False), (True, True)):
+        headers, env = fixture_auth()
+        env["XDUCKDB_FINAL_AGGREGATION"] = str(use_duckdb).lower()
+        env["XDUCKDB_SHUTDOWN_GRACE_SECONDS"] = "1"
+        with running_worker(executable, CATALOG, directory, ("1", "native-union", "fixture"), env) as (port, _):
+            def call(method, path, body=None):
+                return fetch(port, method, path, body, headers)
+
+            producers = [f"union_input.{stage}.0.0" for stage in (1, 2)]
+            locations = [f"http://127.0.0.1:{port}/v1/task/{producer}/results/0" for producer in producers]
+            branches = [final_count_update(document, producer, location)
+                        for producer, location in zip(producers, locations)]
+            ordered = [[key, partial_count], [partial_count, key]]
+            sources = []
+            inputs = []
+            for stage, (branch, layout) in enumerate(zip(branches, ordered), 1):
+                remote = copy.deepcopy(branch["fragment"]["root"]["source"])
+                remote.update(id=str(stage), sourceFragmentIds=[str(stage)], outputs=layout)
+                assignment = branch["splitAssignments"][0]
+                assignment["planNodeId"] = assignment["splits"][0]["planNodeId"] = remote["id"]
+                if stage == 2:
+                    assigned_key = {"name": "branch_key", "type": "bigint"}
+                    sources.append({"@type": "project", "source": remote, "assignments": {"assignments": {
+                        "6|bigint|branch_key": {"@type": "reference", **key},
+                        "6|bigint|partial_count": {"@type": "reference", **partial_count},
+                    }}})
+                    inputs.append([assigned_key, partial_count])
+                else:
+                    sources.append(remote)
+                    inputs.append([key, partial_count])
+
+                scan = copy.deepcopy(document)
+                scan_node = scan["fragment"]["root"]
+                scan_node["table"]["connectorHandle"]["partitionSpecJsons"] = {"0": '{"spec-id":0,"fields":[]}'}
+                scan["splitAssignments"][0]["splits"][0]["split"]["connectorSplit"]["specId"] = 0
+                scan["fragment"]["outputPartitioningScheme"].update(
+                    partitioning=hash_partitioning, outputLayout=layout, bucketToPartition=[0])
+                final = branch["fragment"]["root"]
+                aggregation = copy.deepcopy(final["aggregations"]["6|bigint|count"])
+                aggregation["arguments"] = []
+                scan["fragment"]["root"] = {
+                    **final, "step": "PARTIAL", "source": scan_node,
+                    "aggregations": {"6|bigint|partial_count": aggregation},
+                }
+                code, _, body = call("POST", f"/v1/task/{producers[stage - 1]}", scan)
+                require(code == 200, f"Could not create UNION branch {stage}: {body!r}")
+
+            consumer = copy.deepcopy(branches[0])
+            consumer["fragment"]["outputPartitioningScheme"]["outputLayout"] = [count]
+            consumer["fragment"]["root"]["source"] = {
+                "@type": "exchange", "scope": "LOCAL", "type": "REPARTITION",
+                "partitioningScheme": {"partitioning": hash_partitioning, "outputLayout": [key, partial_count],
+                                       "replicateNullsAndAny": False},
+                "sources": sources, "inputs": inputs,
+            }
+            if use_window:
+                # 两路各给每个键一行。只保留分区中的第二行，可同时验证封口和列重排。
+                exchange = consumer["fragment"]["root"]["source"]
+                handle = copy.deepcopy(hash_partitioning["handle"])
+                handle["connectorHandle"]["@type"] = "system:io.trino.sql.planner.SystemPartitioningHandle"
+                exchange["partitioningScheme"]["partitioning"] = {**hash_partitioning, "handle": handle}
+                rank = {"@type": "reference", "type": "bigint", "name": "row_number"}
+                one = {"@type": "constant", "type": "bigint",
+                       "valueAsBlock": base64.b64encode(struct.pack("<I10sIBq", 10, b"LONG_ARRAY", 1, 0, 1)).decode()}
+                consumer["fragment"].update(partitioning=handle, root={
+                    "@type": "filter", "predicate": {
+                        "@type": "call", "function": {
+                            "signature": {
+                                "name": {"catalogName": "system", "schemaName": "builtin",
+                                         "functionName": "$operator$less_than"},
+                                "argumentTypes": ["bigint", "bigint"], "returnType": "boolean",
+                            },
+                            "catalogHandle": "system:normal:system", "functionKind": "SCALAR",
+                            "functionId": "$operator$less_than<t:orderable>(t,t):boolean",
+                        },
+                        "arguments": [one, rank],
+                    },
+                    "source": {
+                        "@type": "window", "source": exchange, "specification": {"partitionBy": [key]},
+                        "prePartitionedInputs": [], "preSortedOrderPrefix": 0,
+                        "windowFunctions": {"6|bigint|row_number": {
+                            "resolvedFunction": {
+                                "signature": {
+                                    "name": {"catalogName": "system", "schemaName": "builtin", "functionName": "row_number"},
+                                    "argumentTypes": [], "returnType": "bigint",
+                                },
+                                "catalogHandle": "system:normal:system", "functionKind": "WINDOW",
+                                "functionId": "row_number():bigint",
+                            },
+                            "arguments": [], "ignoreNulls": False, "distinct": False,
+                            "frame": {"type": "ROWS", "startType": "UNBOUNDED_PRECEDING",
+                                      "endType": "UNBOUNDED_FOLLOWING", "exclusion": "NO_OTHERS"},
+                        }},
+                    },
+                })
+                consumer["fragment"]["outputPartitioningScheme"]["outputLayout"] = [key]
+            path = "/v1/task/union_input.0.0.0"
+            output = path + "/results/0"
+            code, _, body = call("POST", path, consumer)
+            require(code == 200, f"Multi-input Fragment failed to bind: {body!r}")
+            deadline = time.monotonic() + 5
+            while True:
+                _, _, body = call("GET", f"/v1/task/{producers[0]}/status")
+                if json.loads(body)["state"] == "FINISHED":
+                    break
+                require(time.monotonic() < deadline, f"First branch did not drain: {producers[0]}")
+                time.sleep(0.02)
+            code, page, payload = call("GET", output + "/0")
+            require(code == 204 and not payload and page["x-trino-buffer-complete"] == "false",
+                    "First branch completed the Fragment before the second assignment")
+
+            late = copy.deepcopy(branches[1])
+            late["fragment"] = None
+            wrong_source = copy.deepcopy(late)
+            exchange = wrong_source["splitAssignments"][0]["splits"][0]["split"]["connectorSplit"]["exchangeInput"]
+            exchange.update(taskId=producers[0], location=locations[0])
+            require(call("POST", path, wrong_source)[0] == 400, "Fragment accepted a producer from the wrong branch")
+            require(call("POST", path, late)[0] == 200, "Fragment rejected the valid late branch")
+            deadline = time.monotonic() + 5
+            rows, token = [], "0"
+            while True:
+                code, page, payload = call("GET", f"{output}/{token}")
+                require(code in (200, 204) and page["x-trino-task-failed"] == "false",
+                        "Fragment could not consume both branches")
+                if code == 200:
+                    rows.extend(rows_in_response(payload))
+                    token = page["x-trino-page-end-sequence-id"]
+                if code == 204 and page["x-trino-buffer-complete"] == "true":
+                    break
+                require(time.monotonic() < deadline, "FINAL did not reach EOS")
+            expected = [0, 1, 2] if use_window else [2, 2, 2]
+            require(sorted(rows) == expected, "Fragment did not remap the second branch channels")
+            require(call("DELETE", output)[0] == 204, "FINAL output did not close")
+            _, response, body = call("GET", path)
+            require(json.loads(body)["taskStatus"]["state"] == "FINISHED" and
+                    (response.get("x-xduckdb-final-aggregation") == "true") == (use_duckdb and not use_window),
+                    "FINAL terminal state or DuckDB execution marker mismatch")
+            pool = json.loads(call("GET", "/v1/memory")[2])["pool"]
+            require(pool["reservedBytes"] == 0 and not pool["taskMemoryReservations"],
+                    "Multi-input Fragment retained Exchange pages")
+    print("Multi-input FINAL and Window checked late sources, producer binding, channel remapping and cleanup: PASS")
+
+
 def check_exchange_retry(call, document):
     # 对同一个结果 token 注入暂时不可用，然后返回空输入的 EOS。
     statuses = [408, 429, 502, 503, 504, 204]
@@ -280,30 +567,7 @@ def check_exchange_retry(call, document):
         thread = threading.Thread(target=peer.serve_forever)
         thread.start()
         try:
-            update = copy.deepcopy(document)
-            fragment = update["fragment"]
-            key = fragment["outputPartitioningScheme"]["outputLayout"][0]
-            partial_count = {"name": "partial_count", "type": "bigint"}
-            fragment["partitionedSources"] = []
-            fragment["root"] = {
-                "@type": "aggregation", "step": "FINAL", "preGroupedSymbols": [],
-                "aggregations": {"6|bigint|count": {
-                    "resolvedFunction": {
-                        "signature": {"name": {"catalogName": "system", "schemaName": "builtin", "functionName": "count"},
-                                      "argumentTypes": [], "returnType": "bigint"},
-                        "catalogHandle": "system:normal:system", "functionId": "count():bigint",
-                        "functionKind": "AGGREGATE",
-                    },
-                    "arguments": [{"@type": "reference", **partial_count}], "distinct": False,
-                }},
-                "groupingSets": {"groupingKeys": [key], "groupingSetCount": 1, "globalGroupingSets": []},
-                "source": {"@type": "remoteSource", "id": "17", "sourceFragmentIds": ["1"],
-                           "outputs": [key, partial_count], "retryPolicy": "NONE", "exchangeType": "REPARTITION"},
-            }
-            split = update["splitAssignments"][0]["splits"][0]
-            split["split"] = {"catalogHandle": "$remote:normal:remote", "connectorSplit": {
-                "@type": "system:io.trino.split.RemoteSplit", "exchangeInput": {
-                    "@type": "direct", "taskId": producer, "location": f"http://127.0.0.1:{peer.server_port}{output}"}}}
+            update = final_count_update(document, producer, f"http://127.0.0.1:{peer.server_port}{output}")
             for attempt, expected_failed in enumerate((False, True)):
                 if expected_failed:
                     statuses[:] = [404]
@@ -329,18 +593,42 @@ def check_exchange_retry(call, document):
                 code, headers, _ = call("GET", task)
                 require(code == 200 and (headers["x-xduckdb-final-aggregation"] == "true") != expected_failed,
                         "Only the successful RemoteSource Task must complete the FINAL pipeline")
+                timing = task_timing(headers)
+                require(timing["fetch_ns"] > 0 and timing["fetch_attempts"] == len(statuses),
+                        f"Remote timing must account for each attempt: {timing}")
+                require(timing["input_first_ns"] is None and timing["input_last_ns"] is None,
+                        "Empty replies must not be reported as input pages")
+                code, _, body = call("GET", task + "/exchange-timing")
+                require(code == 200, "Terminal exchange timing is missing")
+                exchange = json.loads(body)
+                require(exchange["task_id"] == task.rsplit("/", 1)[1] and not exchange["inputs_truncated"],
+                        "Exchange timing must identify the retained Task")
+                edge, = exchange["inputs"]
+                require(edge["producer"] == producer and edge["buffer"] == 0 and edge["first_request_ns"] >= 0,
+                        "Exchange timing must identify the observed producer and buffer")
+                require(edge["first_input_ns"] is None and edge["last_input_ns"] is None,
+                        "An empty response must not be recorded as a nonempty page")
+                require((edge["eos_ns"] is None) == expected_failed and exchange["first_output_ns"] is None,
+                        "Only a successful stream close must record EOS, without publishing empty output")
 
             statuses[:] = [200]
             requests.clear()
             task = "/v1/task/retry.0.0.2"
             require(call("POST", task, update)[0] == 200, "Delayed Remote Task was rejected")
             require(waiting.wait(2), "The Task did not issue its Exchange GET")
+            require(call("GET", task + "/exchange-timing")[0] == 409, "Running Task must not expose terminal timing")
             with ThreadPoolExecutor(max_workers=1) as client:
                 try:
-                    pending = client.submit(call, "DELETE", task)
-                    code, _, body = pending.result(timeout=0.75)
+                    pending = client.submit(call, "DELETE", task + "?abort=false")
+                    code, headers, body = pending.result(timeout=0.75)
                     require(code == 200 and json.loads(body)["taskStatus"]["state"] == "CANCELED",
                             "Cancellation must finish while an upstream GET is blocked")
+                    canceled_timing = task_timing(headers)
+                    require(canceled_timing["fetch_ns"] > 0 and canceled_timing["fetch_attempts"] == 1,
+                            "Cancellation must preserve elapsed time for the in-flight fetch")
+                    code, _, exchange_at_cancel = call("GET", task + "/exchange-timing")
+                    require(code == 200 and json.loads(exchange_at_cancel)["inputs"][0]["eos_ns"] is None,
+                            "Canceled fetch must not produce an EOS timestamp")
                 finally:
                     release.set()
             require(sent.wait(2), "The peer did not release its delayed response")
@@ -349,6 +637,10 @@ def check_exchange_retry(call, document):
                         "A late Exchange response reopened a canceled Task")
                 time.sleep(0.02)
             require(requests == [("GET", output + "/0")], "Cancellation scheduled an extra Exchange request")
+            require(task_timing(call("GET", task)[1]) == canceled_timing,
+                    "A late Exchange response changed the terminal Task timing")
+            require(call("GET", task + "/exchange-timing")[2] == exchange_at_cancel,
+                    "A late Exchange response changed the terminal exchange timing")
 
             # 模拟阻塞算子在超过传输重试窗口后才产生结果，期间每次 GET 正常应答。
             requests.clear()
@@ -507,6 +799,75 @@ def check_shutdown(executable, directory):
                 require(time.monotonic() - started >= 2.8, "Worker exited before giving the Task time to drain")
 
 
+def check_runner_shutdown(executable, directory):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "deploy/java-reference"))
+    from verify_native_scan import start_worker
+
+    headers, env = fixture_auth()
+    env.update(XDUCKDB_SHUTDOWN_GRACE_SECONDS="1", XDUCKDB_SHUTDOWN_TIMEOUT_SECONDS="7")
+    args = SimpleNamespace(worker=executable, catalog_id=CATALOG, warehouse=directory,
+                           coordinator_port=1, environment="fixture", worker_environment=env)
+    pending = request(directory / "http-fixture.parquet")
+    pending["splitAssignments"][0].update(splits=[], noMoreSplits=False)
+    shutdown_error = None
+    started = None
+    try:
+        with ExitStack() as stack:
+            worker, port = start_worker(stack, args, "native-runner-shutdown")
+            code, _, body = fetch(port, "POST", "/v1/task/runnershutdown.0.0.0", pending, headers)
+            require(code == 200 and json.loads(body)["taskStatus"]["state"] == "RUNNING",
+                    "Runner shutdown regression must start with an active Task")
+            started = time.monotonic()
+    except RuntimeError as error:
+        if started is None:
+            raise
+        shutdown_error = str(error)
+    elapsed = time.monotonic() - started
+    print(json.dumps({"worker_exit": worker.returncode, "configured_drain_seconds": 7,
+                      "elapsed_seconds": round(elapsed, 3), "runner_error": shutdown_error}), flush=True)
+    require(worker.returncode != -signal.SIGKILL, "Runner killed a Worker before its drain timeout")
+    require(worker.returncode == 1 and elapsed >= 6.8, "Worker did not report its own drain timeout")
+    require(shutdown_error == "native-runner-shutdown exited with status 1; expected 0",
+            "Runner did not report the unexpected Worker exit")
+
+
+def check_delete_before_update(executable, directory):
+    headers, env = fixture_auth()
+    env["XDUCKDB_MAX_ACTIVE_TASKS"] = "1"
+    with running_worker(executable, CATALOG, directory, ("1", "native-test", "fixture"), env) as (port, _):
+        document = request(directory / "http-fixture.parquet")
+        for index, abort in enumerate((True, False)):
+            task = f"/v1/task/earlydelete.0.{index}.0"
+            if abort:
+                code, pending, _ = fetch(port, "GET", task + "/results/0/0", headers=headers)
+                require(code == 204 and pending["x-trino-buffer-complete"] == "false", "Missing initial Task identity")
+            code, _, body = fetch(port, "DELETE", task + f"?abort={str(abort).lower()}", headers=headers)
+            require(code == 200, f"DELETE before TaskUpdate returned {code}")
+            info = json.loads(body)
+            status = info["taskStatus"]
+            require(status["state"] == ("ABORTED" if abort else "CANCELED") and status["memoryReservation"] == "0B"
+                    and "firstStartTime" not in info["stats"] and "endTime" in info["stats"],
+                    "Unregistered Task must enter its requested terminal state without executing")
+            if abort:
+                require(pending["x-trino-task-instance-id"] == str(status["taskInstanceId"]),
+                        "Early deletion changed the already announced result instance")
+            code, result, output = fetch(port, "GET", task + "/results/0/0", headers=headers)
+            require(code == 204 and not output and result["x-trino-task-instance-id"] == str(status["taskInstanceId"])
+                    and result["x-trino-task-failed"] == str(abort).lower()
+                    and result["x-trino-buffer-complete"] == str(not abort).lower(),
+                    "Early deletion produced an incompatible terminal buffer response")
+            for method, path, payload in (("DELETE", task, None), ("GET", task, None), ("POST", task, document)):
+                code, _, body = fetch(port, method, path, payload, headers)
+                require(code == 200 and json.loads(body) == info, f"{method} reopened the preempted Task")
+            code, _, body = fetch(port, "GET", task + "/status", headers=headers)
+            require(code == 200 and json.loads(body) == status, "Status diverged from the retained TaskInfo")
+        live = "/v1/task/earlydelete.0.2.0"
+        require(fetch(port, "POST", live, document, headers)[0] == 200, "Early deletion consumed an active Task slot")
+        code, _, body = fetch(port, "DELETE", live, headers=headers)
+        require(code == 200 and json.loads(body)["taskStatus"]["state"] == "ABORTED",
+                "Default DELETE must abort an active Task")
+
+
 def check_concurrent_tasks(executable, directory):
     headers, env = fixture_auth()
     env["XDUCKDB_FINAL_AGGREGATION"] = "true"
@@ -556,14 +917,19 @@ def check_concurrent_tasks(executable, directory):
         time.sleep(0.01)
         require(json.loads(call("GET", fast)[2])["stats"] == stats,
                 "A terminal Task's timings must not depend on when it is queried")
-        require(json.loads(call("DELETE", slow)[2])["taskStatus"]["state"] == "CANCELED", "Slow Task did not cancel")
+        _, result_headers, body = call("DELETE", slow + "?abort=false")
+        require(json.loads(body)["taskStatus"]["state"] == "CANCELED", "Slow Task did not cancel")
+        timing = task_timing(result_headers)
+        require(timing["scan_ns"] > 0 and timing["partition_encode_ns"] > 0 and timing["output_blocked_ns"] > 0,
+                f"Full output buffer did not preserve scan, encoding and backpressure times: {timing}")
+        require(timing["fetch_attempts"] == 0 and timing["fetch_ns"] == 0, "Scan Task must not report remote fetches")
         status = json.loads(call("POST", fast, empty)[2])["taskStatus"]
         require(status["taskInstanceId"] == instance and status["state"] == "FINISHED", "Retry replaced terminal Task identity")
 
         for index in range(144):
             path = f"/v1/task/retired.0.{index}.0"
             require(call("POST", path, empty)[0] == 200, "Recent terminal records blocked admission")
-            require(json.loads(call("DELETE", path)[2])["taskStatus"]["state"] == "CANCELED",
+            require(json.loads(call("DELETE", path + "?abort=false")[2])["taskStatus"]["state"] == "CANCELED",
                     "Fixture Task did not enter its terminal state")
         code, terminal_headers, _ = call("GET", fast + "/results/0/0")
         require(code == 204 and terminal_headers["x-trino-buffer-complete"] == "true" and
@@ -581,6 +947,67 @@ def check_concurrent_tasks(executable, directory):
         require(call("POST", "/v1/task/active.0.16.0", waiting)[0] == 503, "Active Task limit was bypassed")
         require(call("DELETE", "/v1/task/active.0.0.0")[0] == 200, "Active Task could not cancel")
         require(call("POST", "/v1/task/active.0.16.0", waiting)[0] == 200, "Cancel did not free an active slot")
+
+
+def check_partial_limit(executable, directory):
+    headers, env = fixture_auth()
+    document = request(directory / "broadcast-http-fixture.parquet")
+    fragment = document["fragment"]
+    fragment["partitioning"] = {"scaleWriters": False, "connectorHandle": {
+        "partitioning": "SOURCE", "function": "UNKNOWN",
+    }}
+    scan = fragment["root"]
+    scan["table"]["connectorHandle"]["limit"] = 2
+    fragment["root"] = {"@type": "limit", "id": "18", "source": scan, "count": 2,
+                        "partial": True, "tiesResolvingScheme": None, "preSortedInputs": []}
+    assignment = document["splitAssignments"][0]
+    assignment["noMoreSplits"] = False
+    unread = copy.deepcopy(assignment["splits"][0])
+    unread["sequenceId"] = 2
+    unread["split"]["connectorSplit"]["path"] = str(directory / "unread.parquet")
+    assignment["splits"].append(unread)
+
+    with running_worker(executable, CATALOG, directory, ("1", "native-limit", "fixture"), env) as (port, _):
+        def call(method, path, body=None):
+            return fetch(port, method, path, body, headers)
+
+        task = "/v1/task/plain_limit.1.0.0"
+        output = task + "/results/0"
+        for field, value in (("count", -1), ("preSortedInputs", [{"name": "id", "type": "bigint"}])):
+            unsupported = copy.deepcopy(document)
+            unsupported["fragment"]["root"][field] = value
+            require(call("POST", task, unsupported)[0] == 400, f"Invalid LIMIT {field} was accepted")
+        mismatch = copy.deepcopy(document)
+        mismatch["fragment"]["root"]["source"]["table"]["connectorHandle"]["limit"] = 1
+        require(call("POST", task, mismatch)[0] == 400, "Conflicting Iceberg LIMIT was accepted")
+        code, _, body = call("POST", task, document)
+        require(code == 200, f"Valid LIMIT was rejected: {body}")
+        created = json.loads(body)["taskStatus"]
+        code, page, payload = call("GET", output + "/0")
+        require(code == 200 and list(rows_in_response(payload)) == [0, 1],
+                "LIMIT did not retain exactly the requested prefix")
+        end = page["x-trino-page-end-sequence-id"]
+        late = copy.deepcopy(document)
+        late["fragment"] = None
+        late_assignment = late["splitAssignments"][0]
+        late_assignment["noMoreSplits"] = True
+        late_assignment["splits"] = [{**unread, "sequenceId": 3}]
+        require(call("POST", task, late)[0] == 200, "Late split update after LIMIT was rejected")
+        require(call("GET", output + "/0")[2] == payload, "Late update invalidated the unacknowledged LIMIT result")
+        code, eos, _ = call("GET", f"{output}/{end}")
+        require(code == 204 and eos["x-trino-buffer-complete"] == "true" and eos["x-trino-task-failed"] == "false",
+                "LIMIT must reach EOS without opening queued or late splits")
+        require(call("DELETE", output)[0] == 204, "LIMIT output did not close")
+        code, _, body = call("GET", task)
+        info = json.loads(body)
+        status = info["taskStatus"]
+        require(code == 200 and status["taskInstanceId"] == created["taskInstanceId"] and
+                status["state"] == "FINISHED" and info["stats"]["outputPositions"] == 2,
+                "LIMIT did not keep its output count and instance through draining")
+        pool = json.loads(call("GET", "/v1/memory")[2])["pool"]
+        require(pool["reservedBytes"] == 0 and not pool["queryMemoryReservations"] and
+                not pool["taskMemoryReservations"], "LIMIT retained Exchange pages after completion")
+        print("LIMIT skipped queued and late splits, retained replayable output, and returned reservations: PASS")
 
 
 def check_admission_and_long_poll(executable, directory):
@@ -813,6 +1240,67 @@ def check_partitioned_task(port, file):
     require(json.loads(fetch(port, "GET", TASK + "/status")[2])["state"] == "FINISHED", "HASH Task did not finish")
 
 
+def check_hash_output_capacity(executable, directory):
+    headers, env = fixture_auth()
+    file = directory / "http-fixture.parquet"
+    document = request(file)
+    key = {"type": "bigint", "name": "id"}
+    scheme = document["fragment"]["outputPartitioningScheme"]
+    scheme["partitioning"]["handle"]["connectorHandle"].update(partitioning="FIXED", function="HASH")
+    scheme["partitioning"]["arguments"] = [{"expression": {"@type": "reference", **key}}]
+    scheme["bucketToPartition"] = [0, 1]
+    document["outputIds"]["buffers"]["1"] = 1
+    path = "/v1/task/hash_output.0.0.0"
+    for limit in (1048576, 4194304):
+        with running_worker(executable, CATALOG, directory, ("1", "native-hash", "fixture"),
+                            dict(env, XDUCKDB_HASH_OUTPUT_BUFFER_BYTES=str(limit))) as (port, _):
+            require(fetch(port, "POST", path, document, headers)[0] == 200, "Could not admit HASH Task")
+            deadline = time.monotonic() + 5
+            while True:
+                code, _, body = fetch(port, "GET", path, headers=headers)
+                require(code == 200, "Could not read HASH TaskInfo")
+                info = json.loads(body)
+                if info["taskStatus"]["outputBufferStatus"]["overutilized"]:
+                    break
+                require(info["taskStatus"]["state"] == "RUNNING" and time.monotonic() < deadline,
+                        "Unconsumed HASH output did not block")
+                time.sleep(0.01)
+            size = info["outputBuffers"]["totalBufferedBytes"]
+            require(limit - 1048576 <= size <= limit and size > 0,
+                    f"HASH Task output capacity {size} differs from configured {limit}")
+            response_headers = {**headers, "X-Trino-Max-Size": "1048576B"}
+            code, _, body = fetch(port, "GET", path + "/results/0/0", headers=response_headers)
+            require(code == 200 and 16 < len(body) <= 1048576 + 16,
+                    "Growing the output queue changed the HTTP response limit")
+            page_headers = {**headers, "X-Trino-Max-Size": "1B"}
+            code, fields, first = fetch(port, "GET", path + "/results/0/0", headers=page_headers)
+            require(code == 200 and int(fields["x-trino-page-end-sequence-id"]) == 1,
+                    "Expected a single first page")
+            require(fetch(port, "GET", path + "/results/0/0", headers=page_headers)[2] == first,
+                    "Reading the same token changed the first page")
+            code, fields, second = fetch(port, "GET", path + "/results/0/1", headers=page_headers)
+            require(code == 200 and int(fields["x-trino-page-end-sequence-id"]) == 2,
+                    "Advancing the read did not acknowledge the first page")
+            for _ in range(2):
+                require(fetch(port, "GET", path + "/results/0/2/acknowledge", headers=headers)[0] == 200,
+                        "Explicit acknowledgement failed")
+            require(fetch(port, "DELETE", path, headers=headers)[0] == 200, "Could not cancel HASH Task")
+            require(fetch(port, "GET", path + "/exchange-timing")[0] == 401,
+                    "Exchange timing must require internal authentication")
+            code, _, body = fetch(port, "GET", path + "/exchange-timing", headers=headers)
+            require(code == 200, "HASH producer must expose terminal exchange timing")
+            timing = json.loads(body)
+            partitions = timing["partition_first_output_ns"]
+            require(len(partitions) == 2 and all(type(value) is int and value >= 0 for value in partitions) and
+                    min(partitions) == timing["first_output_ns"] and not timing["inputs"],
+                    "Fixed output timing must expose when both partitions became readable")
+            acks = timing["partition_acknowledgements"]
+            require(len(acks) == 2 and acks[0]["bytes"] == len(first) + len(second) - 32 and
+                    partitions[0] <= acks[0]["first_ns"] <= acks[0]["last_ns"] and
+                    acks[1] == {"bytes": 0, "first_ns": None, "last_ns": None},
+                    "Only token advancement may count each acknowledged page once")
+
+
 def check_arbitrary_task(port, file):
     document = request(file)
     scheme = document["fragment"]["outputPartitioningScheme"]
@@ -913,6 +1401,48 @@ def check_broadcast_sealing(executable, directory):
 
         code, page, data = call("GET", first + "/0")
         require(code == 200 and list(rows_in_response(data)) == [0, 1, 2], "Broadcast stalled or changed rows before sealing")
+        retained_bytes = info["outputBuffers"]["totalBufferedBytes"]
+        retained = f"{retained_bytes}B"
+        status = info["taskStatus"]
+        require(retained_bytes > 0 and status["memoryReservation"] == status["peakMemoryReservation"] == retained and
+                info["stats"]["userMemoryReservation"] == info["stats"]["peakUserMemoryReservation"] == retained,
+                f"Task must report its retained output and peak: {status['memoryReservation']} vs {retained}")
+
+        def pool():
+            code, _, body = call("GET", "/v1/memory")
+            require(code == 200, "Could not read node memory")
+            return json.loads(body)["pool"]
+
+        def reservations(task_ids):
+            snapshot = pool()
+            by_query = {}
+            for task_id in task_ids:
+                query_id = task_id.split(".")[0]
+                by_query[query_id] = by_query.get(query_id, 0) + retained_bytes
+            require(snapshot["reservedBytes"] == retained_bytes * len(task_ids) and
+                    snapshot["queryMemoryReservations"] == by_query and
+                    snapshot["taskMemoryReservations"] == dict.fromkeys(task_ids, retained_bytes) and
+                    snapshot["reservedRevocableBytes"] == 0 and not snapshot["taskMemoryRevocableReservations"],
+                    f"Node memory does not reconcile with retained pages: {snapshot}")
+
+        producer_id = "broadcast.0.0.0"
+        extra_ids = ("broadcast.1.0.0", "other.0.0.0")
+        for task_id in extra_ids:
+            path = "/v1/task/" + task_id
+            require(call("POST", path, document)[0] == 200, "Could not admit concurrent Task")
+            deadline = time.monotonic() + 5
+            while json.loads(call("GET", path + "/status")[2])["memoryReservation"] != retained:
+                require(time.monotonic() < deadline, "Concurrent Task did not retain a page")
+                time.sleep(0.01)
+        reservations((producer_id, *extra_ids))
+        for task_id in extra_ids:
+            code, _, body = call("DELETE", "/v1/task/" + task_id + "?abort=false")
+            status = json.loads(body)["taskStatus"]
+            require(code == 200 and status["state"] == "CANCELED" and
+                    status["memoryReservation"] == "0B" and status["peakMemoryReservation"] == retained,
+                    "Canceled Task did not return its reservation")
+        reservations((producer_id,))
+
         token = page["x-trino-page-end-sequence-id"]
         code, waiting, _ = call("GET", first + "/" + token)
         require(code == 204 and waiting["x-trino-buffer-complete"] == "false" and
@@ -922,20 +1452,215 @@ def check_broadcast_sealing(executable, directory):
                 "Coordinator was not told that broadcast needs to finish scheduling its consumers")
         code, _, replay = call("GET", second + "/0")
         require(code == 200 and replay == data, "Late consumer missed broadcast pages before sealing")
+        reservations((producer_id,))
 
         final = {**document, "fragment": None, "splitAssignments": []}
         final["outputIds"] = {**document["outputIds"], "version": 2, "noMoreBufferIds": True, "buffers": {"0": 0, "1": 0}}
         code, _, body = call("POST", task, final)
         require(code == 200 and not json.loads(body)["taskStatus"]["outputBufferStatus"]["overutilized"],
                 "Final broadcast configuration did not release the scheduling wait")
-        for consumer_path in (first, second):
+        for index, consumer_path in enumerate((first, second)):
             code, eos, _ = call("GET", consumer_path + "/" + token)
             require(code == 204 and eos["x-trino-buffer-complete"] == "true" and
                     eos["x-trino-page-end-sequence-id"] == token, "Sealed broadcast did not return EOS at the same token")
+            reservations((producer_id,) if index == 0 else ())
             require(call("DELETE", consumer_path)[0] == 204, "Broadcast consumer did not close")
         code, _, body = call("DELETE", task + "?abort=false")
         require(code == 200 and json.loads(body)["taskStatus"]["state"] == "FINISHED",
                 "Coordinator cleanup changed the terminal state of a drained broadcast")
+        status = json.loads(call("GET", task + "/status")[2])
+        require(status["memoryReservation"] == "0B" and status["peakMemoryReservation"] == retained,
+                "Finished Task must keep only its peak reservation")
+
+
+def check_node_query_memory(executable, directory):
+    headers, env = fixture_auth()
+    document = request(directory / "broadcast-http-fixture.parquet")
+    handle = document["fragment"]["outputPartitioningScheme"]["partitioning"]["handle"]["connectorHandle"]
+    handle.update(partitioning="FIXED", function="BROADCAST")
+    document["outputIds"].update(type="BROADCAST", noMoreBufferIds=False)
+    env["XDUCKDB_QUERY_MAX_MEMORY_PER_NODE_BYTES"] = "128"
+    with running_worker(executable, CATALOG, directory, ("1", "native-memory", "fixture"), env) as (port, _):
+        def call(method, path, body=None):
+            code, _, payload = fetch(port, method, path, body, headers)
+            return code, json.loads(payload) if payload else None
+
+        def submit(task, state, properties):
+            update = {**document, "session": {"systemProperties": properties}}
+            path = "/v1/task/" + task
+            require(call("POST", path, update)[0] == 200, "Task with a valid memory limit was not admitted")
+            deadline = time.monotonic() + 5
+            while True:
+                code, status = call("GET", path + "/status")
+                if code == 200 and status["state"] != "RUNNING":
+                    break
+                require(time.monotonic() < deadline, "Task did not settle")
+                time.sleep(0.01)
+            require(status["state"] == state, f"Unexpected state under per-node limit: {status}")
+            if state == "FAILED":
+                require(status["failures"][0]["errorCode"]["name"] == "EXCEEDED_LOCAL_MEMORY_LIMIT" and
+                        status["memoryReservation"] == "0B", "Over-limit Task must fail with no retained bytes")
+            return status
+
+        lower = {"query_max_memory_per_node": "0.08 kB"}
+        first = submit("limited.0.0.0", "FLUSHING", lower)
+        other = submit("control.0.0.0", "FLUSHING", lower)
+        require(first["memoryReservation"] == other["memoryReservation"] == "59B", "Unexpected fixture page size")
+        submit("limited.1.0.0", "FAILED", lower)
+        _, pool = call("GET", "/v1/memory")
+        require(pool["pool"]["queryMemoryReservations"] == {"limited": 59, "control": 59},
+                "Failing a reservation must preserve sibling and independent query balances")
+        for task in ("limited.0.0.0", "control.0.0.0"):
+            code, info = call("DELETE", "/v1/task/" + task)
+            require(code == 200 and info["taskStatus"]["memoryReservation"] == "0B", "Cancel leaked retained pages")
+        submit("larger.0.0.0", "FLUSHING", {"query_max_memory_per_node": "1GB"})
+        submit("larger.1.0.0", "FLUSHING", {"query_max_memory_per_node": "1GB"})
+        submit("larger.2.0.0", "FAILED", {"query_max_memory_per_node": "1GB"})
+        for task in ("larger.0.0.0", "larger.1.0.0"):
+            call("DELETE", "/v1/task/" + task)
+        submit("overcommit.0.0.0", "FLUSHING",
+               {"query_max_memory_per_node": "0B", "resource_overcommit": "true"})
+        call("DELETE", "/v1/task/overcommit.0.0.0")
+        submit("zero.0.0.0", "FAILED", {"query_max_memory_per_node": "0B"})
+        _, pool = call("GET", "/v1/memory")
+        require(pool["pool"]["reservedBytes"] == 0 and not pool["pool"]["taskMemoryReservations"],
+                "Per-node limit test left memory reserved")
+
+
+def check_node_exchange_memory(executable, directory):
+    headers, env = fixture_auth()
+    env.update(XDUCKDB_EXCHANGE_MEMORY_BYTES="118", XDUCKDB_QUERY_MAX_MEMORY_PER_NODE_BYTES="59")
+    document = request(directory / "broadcast-http-fixture.parquet")
+    handle = document["fragment"]["outputPartitioningScheme"]["partitioning"]["handle"]["connectorHandle"]
+    handle.update(partitioning="FIXED", function="BROADCAST")
+    document["outputIds"].update(type="BROADCAST", noMoreBufferIds=False)
+    with running_worker(executable, CATALOG, directory, ("1", "native-exchange-cap", "fixture"), env) as (port, _):
+        def submit(task, expected, properties=None):
+            path = "/v1/task/" + task
+            update = {**document, "session": {"systemProperties": properties or {}}}
+            require(fetch(port, "POST", path, update, headers)[0] == 200, f"{task}: Task was not admitted")
+            deadline = time.monotonic() + 5
+            while True:
+                code, _, payload = fetch(port, "GET", path + "/status", headers=headers)
+                if code == 200:
+                    status = json.loads(payload)
+                    if status["state"] != "RUNNING":
+                        break
+                require(time.monotonic() < deadline, f"{task}: Task did not settle")
+                time.sleep(0.01)
+            require(status["state"] == expected, f"{task}: unexpected state {status['state']}, expected {expected}")
+            return path, status
+
+        first, _ = submit("one.0.0.0", "FLUSHING")
+        second, _ = submit("two.0.0.0", "FLUSHING")
+        third, rejected = submit("three.0.0.0", "FAILED", {"resource_overcommit": "true"})
+        failure = rejected["failures"][0]
+        require(failure["errorCode"]["name"] == "EXCEEDED_LOCAL_MEMORY_LIMIT" and
+                failure["message"] == "Worker exceeded its Exchange memory limit of 118 bytes" and
+                rejected["memoryReservation"] == "0B", "Node exhaustion did not preserve the error and zero balance")
+        code, result_headers, body = fetch(port, "GET", third + "/results/0/0", headers=headers)
+        require(code == 204 and result_headers["x-trino-task-failed"] == "true" and not body,
+                "Node exhaustion published a page")
+        pool = json.loads(fetch(port, "GET", "/v1/memory", headers=headers)[2])["pool"]
+        require(pool["maxBytes"] == pool["reservedBytes"] == 118 and
+                pool["queryMemoryReservations"] == {"one": 59, "two": 59} and
+                pool["taskMemoryReservations"] == {"one.0.0.0": 59, "two.0.0.0": 59},
+                "Node snapshot did not preserve the two admitted queries")
+        require(fetch(port, "DELETE", first, headers=headers)[0] == 200, "First Query did not release pages")
+        replacement, _ = submit("three.1.0.0", "FLUSHING")
+        for path in (second, replacement):
+            require(fetch(port, "DELETE", path, headers=headers)[0] == 200, "Task cancellation failed")
+        pool = json.loads(fetch(port, "GET", "/v1/memory", headers=headers)[2])["pool"]
+        require(pool["reservedBytes"] == 0 and not pool["queryMemoryReservations"] and
+                not pool["taskMemoryReservations"], "Node quota test left Exchange memory reserved")
+
+
+def check_duckdb_resource_failures(executable, directory, *, allocation_only=False):
+    document = request(directory / "http-fixture.parquet")
+    aggregation = copy.deepcopy(document)
+    fragment = aggregation["fragment"]
+    scheme = fragment["outputPartitioningScheme"]
+    key = scheme["outputLayout"][0]
+    count = {"name": "count", "type": "bigint"}
+    scheme["outputLayout"].append(count)
+    scheme["partitioning"]["handle"]["connectorHandle"].update(partitioning="FIXED", function="HASH")
+    scheme["partitioning"]["arguments"] = [{"expression": {"@type": "reference", **key}}]
+    scheme["bucketToPartition"] = [0]
+    fragment["root"]["table"]["connectorHandle"].update(specId=0, partitionSpecJsons={"0": '{"spec-id":0,"fields":[]}'})
+    aggregation["splitAssignments"][0]["splits"][0]["split"]["connectorSplit"]["specId"] = 0
+    fragment["root"] = {
+        "@type": "aggregation", "id": "18", "step": "PARTIAL",
+        "aggregations": {"6|bigint|count": {"resolvedFunction": {
+            "signature": {"name": {"catalogName": "system", "schemaName": "builtin", "functionName": "count"},
+                          "argumentTypes": [], "returnType": "bigint"},
+            "catalogHandle": "system:normal:system", "functionId": "count():bigint", "functionKind": "AGGREGATE",
+        }, "arguments": [], "distinct": False}},
+        "preGroupedSymbols": [],
+        "groupingSets": {"groupingKeys": [key], "groupingSetCount": 1, "globalGroupingSets": []},
+        "source": fragment["root"],
+    }
+    headers, base_env = fixture_auth()
+    spill = directory / ("allocation-budget-spill" if allocation_only else "resource-failure-spill")
+    spill.mkdir()
+    cases = (("allocation", aggregation, "134217728", "2147483648", "4194304", "EXCEEDED_LOCAL_MEMORY_LIMIT",
+              "DuckDB memory exhausted during pipeline", "spill=0 bytes"),) if allocation_only else (
+        ("memory", document, "1", "2147483648", "", "EXCEEDED_LOCAL_MEMORY_LIMIT",
+         "DuckDB memory exhausted during Parquet", "spill=0 bytes"),
+        ("spill", aggregation, "4194304", "1", "", "EXCEEDED_SPILL_LIMIT",
+         "DuckDB spill limit exceeded during pipeline", "spill=0/1 bytes"),
+    )
+    invalid_diagnostics = []
+    for name, update, memory, disk, allocation, expected_code, phase, spill_status in cases:
+        env = dict(base_env, XDUCKDB_DUCKDB_MEMORY_BYTES=memory, XDUCKDB_DUCKDB_SPILL_BYTES=disk,
+                   XDUCKDB_DUCKDB_ALLOCATION_BYTES=allocation,
+                   XDUCKDB_DUCKDB_SPILL_DIRECTORY=str(spill), XDUCKDB_SCAN_AGGREGATION="true",
+                   XDUCKDB_SHUTDOWN_GRACE_SECONDS="1")
+        task = f"/v1/task/{name}.0.0.0"
+        with running_worker(executable, CATALOG, directory, ("1", "native-resources", "fixture"), env) as (port, _):
+            def call(method, path, payload=None):
+                return fetch(port, method, path, payload, headers)
+
+            if allocation:
+                metrics = json.loads(call("GET", "/v1/xduckdb/metrics")[2])
+                initial = metrics.get("duckdb_allocation_reserved_bytes")
+            require(call("POST", task, update)[0] == 200, f"{name}: request was not scheduled")
+            deadline = time.monotonic() + 12
+            while True:
+                code, _, body = call("GET", task + "/status")
+                status = json.loads(body)
+                require(code == 200 and (not allocation or status["state"] != "FLUSHING") and
+                        status["state"] != "FINISHED", f"{name}: resource probe unexpectedly completed")
+                if status["state"] == "FAILED":
+                    break
+                require(time.monotonic() < deadline, f"{name}: resource probe never failed")
+                time.sleep(0.01)
+            failure = status["failures"][0]
+            print(f"{name}: {failure.get('errorCode', {}).get('name')} {failure['message']}", flush=True)
+            if (failure.get("errorCode", {}).get("name") != expected_code or
+                    not failure["message"].startswith(phase) or "pool=" not in failure["message"] or
+                    spill_status not in failure["message"] or str(directory) in failure["message"]):
+                invalid_diagnostics.append(name)
+            require(status["memoryReservation"] == "0B", f"{name}: failed Task retained pages")
+            code, page, body = call("GET", task + "/results/0/0")
+            require(code == 204 and page["x-trino-task-failed"] == "true" and not body,
+                    f"{name}: failed Task exposed a result")
+            pool = json.loads(call("GET", "/v1/memory")[2])["pool"]
+            require(pool["reservedBytes"] == 0, f"{name}: failed Task left a page reservation")
+            if name in ("spill", "allocation"):
+                control = "/v1/task/control.0.0.0"
+                small = request(directory / "broadcast-http-fixture.parquet")
+                require(call("POST", control, small)[0] == 200, "Could not schedule the post-failure control")
+                code, _, body = call("GET", control + "/results/0/0")
+                require(code == 200 and list(rows_in_response(body)) == [0, 1, 2],
+                        "The resource failure affected a later scan on the same Worker")
+                require(call("DELETE", control + "/results/0")[0] == 204, "Control result did not close")
+            if allocation:
+                require(metrics.get("duckdb_allocation_limit_bytes") == int(allocation) and initial is not None,
+                        "Worker did not install the configured DuckDB allocation budget")
+                balance = json.loads(call("GET", "/v1/xduckdb/metrics")[2])["duckdb_allocation_reserved_bytes"]
+                require(balance == initial, f"DuckDB allocation did not return to baseline: {initial} -> {balance}")
+        require(not any(path.is_file() for path in spill.rglob("*")), f"{name}: spill files survived Worker exit")
+    require(not invalid_diagnostics, f"Expected bounded resource diagnostics for {invalid_diagnostics}")
 
 
 def check_final_aggregation_over_join(executable, directory):
@@ -999,7 +1724,8 @@ def check_final_aggregation_over_join(executable, directory):
         require(fetch(port, "POST", canceled, document, headers)[0] == 200, "Could not start a waiting Join")
         _, waiting, _ = fetch(port, "GET", canceled + "/results/0/0", headers=headers)
         require(waiting["x-trino-buffer-complete"] == "false", "Waiting Join completed before cancellation")
-        require(fetch(port, "DELETE", canceled, headers=headers)[0] == 200, "Could not cancel the waiting Join")
+        require(fetch(port, "DELETE", canceled + "?abort=false", headers=headers)[0] == 200,
+                "Could not cancel the waiting Join")
         _, response, body = fetch(port, "GET", canceled, headers=headers)
         require(response["x-xduckdb-pipeline-joins"] == "0" and json.loads(body)["taskStatus"]["state"] == "CANCELED",
                 "Canceled Join must keep its terminal state")
@@ -1134,6 +1860,16 @@ def check_broadcast_join_progress(executable, directory):
                     require(info_headers["x-xduckdb-pipeline-joins"] == "2" and
                             json.loads(body)["taskStatus"]["state"] == "FINISHED",
                             "Broadcast Join did not finish both DuckDB joins")
+                    code, _, body = call("GET", task + "/exchange-timing")
+                    require(code == 200, "Join exchange timing is missing")
+                    inputs = json.loads(body)["inputs"]
+                    require(len(inputs) == 2 and {edge["producer"] for edge in inputs} ==
+                            {"broadcastjoin.1.0.0", "broadcastjoin.2.0.0"} and
+                            all(0 <= edge["first_request_ns"] <= edge["first_input_ns"] <= edge["last_input_ns"]
+                                <= edge["eos_ns"] for edge in inputs),
+                            "The Join must record distinct, ordered milestones for both broadcast inputs")
+                    require(all(edge["accepted_bytes"] == 2 * (len(payload) - 16) and edge["accepted_pages"] == 2
+                                for edge in inputs), "The Join must count accepted serialized pages per producer")
 
                 # 将同一份三行 Page 下发给标量输入。整个 Task 应失败，结果缓冲不能泄露部分行。
                 scalar_task = "/v1/task/scalarbroadcast.3.0.0"
@@ -1176,8 +1912,38 @@ def main():
     with tempfile.TemporaryDirectory(prefix="local-http-", dir=os.getcwd()) as name:
         subprocess.run([sys.argv[2], "--make-fixture"], cwd=name, check=True, timeout=30)
         if len(sys.argv) == 4:
+            if sys.argv[3] == "--delete-before-update":
+                check_delete_before_update(sys.argv[1], Path(name))
+                return
             if sys.argv[3] == "--broadcast-join":
                 check_broadcast_join_progress(sys.argv[1], Path(name))
+                return
+            if sys.argv[3] == "--node-query-memory":
+                check_node_query_memory(sys.argv[1], Path(name))
+                return
+            if sys.argv[3] == "--node-exchange-memory":
+                check_node_exchange_memory(sys.argv[1], Path(name))
+                return
+            if sys.argv[3] == "--duckdb-resource-failures":
+                check_duckdb_resource_failures(sys.argv[1], Path(name))
+                return
+            if sys.argv[3] == "--duckdb-allocation-budget":
+                check_duckdb_resource_failures(sys.argv[1], Path(name), allocation_only=True)
+                return
+            if sys.argv[3] == "--exchange-resource-failure":
+                check_exchange_resource_failure(sys.argv[1], Path(name))
+                return
+            if sys.argv[3] == "--runner-shutdown":
+                check_runner_shutdown(sys.argv[1], Path(name))
+                return
+            if sys.argv[3] == "--plain-limit":
+                check_partial_limit(sys.argv[1], Path(name))
+                return
+            if sys.argv[3] == "--grouped-remote-inputs":
+                check_grouped_remote_inputs(sys.argv[1], Path(name))
+                return
+            if sys.argv[3] == "--hash-output-capacity":
+                check_hash_output_capacity(sys.argv[1], Path(name))
                 return
             check_slow_scan_http_progress(sys.argv[1], Path(name), Path(sys.argv[3]).resolve(strict=True))
             return
@@ -1185,16 +1951,26 @@ def main():
             check(port, Path(name) / "http-fixture.parquet")
         with running_worker(sys.argv[1], CATALOG, name) as (port, _):
             check_partitioned_task(port, Path(name) / "http-fixture.parquet")
+        check_hash_output_capacity(sys.argv[1], Path(name))
         with running_worker(sys.argv[1], CATALOG, name) as (port, _):
             check_arbitrary_task(port, Path(name) / "hash-http-fixture.parquet")
         with running_worker(sys.argv[1], CATALOG, name) as (port, _):
             check_broadcast_task(port, Path(name) / "hash-http-fixture.parquet")
         check_broadcast_sealing(sys.argv[1], Path(name))
+        check_node_query_memory(sys.argv[1], Path(name))
+        check_node_exchange_memory(sys.argv[1], Path(name))
+        check_duckdb_resource_failures(sys.argv[1], Path(name))
+        check_duckdb_resource_failures(sys.argv[1], Path(name), allocation_only=True)
+        check_exchange_resource_failure(sys.argv[1], Path(name))
+        check_delete_before_update(sys.argv[1], Path(name))
         check_concurrent_tasks(sys.argv[1], Path(name))
+        check_partial_limit(sys.argv[1], Path(name))
+        check_grouped_remote_inputs(sys.argv[1], Path(name))
         check_admission_and_long_poll(sys.argv[1], Path(name))
         check_final_aggregation_over_join(sys.argv[1], Path(name))
         check_broadcast_join_progress(sys.argv[1], Path(name))
         check_shutdown(sys.argv[1], Path(name))
+        check_runner_shutdown(sys.argv[1], Path(name))
 
 
 if __name__ == "__main__":

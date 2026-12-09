@@ -2,21 +2,37 @@
 #include "engine/expression_evaluator.hpp"
 
 #include "duckdb.h"
+#include "duckdb/main/capi/capi_internal.hpp"
+#include "duckdb/storage/buffer_manager.hpp"
 #include "exchange/bigint_partition.hpp"
 #include "protocol/result_http.hpp"
-#include "task/resource_limit.hpp"
 
 #include <algorithm>
 #include <charconv>
 #include <exception>
 #include <stdexcept>
 #include <type_traits>
+#include <utility>
 
 namespace xduckdb::task {
 namespace {
 
 using Operation = plan::BigintScanPlan::Operation;
 using RemoteMode = plan::RemoteProjectionPlan::Mode;
+using Clock = std::chrono::steady_clock;
+constexpr auto remote_retry_interval = std::chrono::milliseconds(25);
+
+class ScopedElapsed {
+public:
+    explicit ScopedElapsed(std::chrono::nanoseconds& total) : total_(total) {}
+    ~ScopedElapsed() { total_ += std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - start_); }
+    ScopedElapsed(const ScopedElapsed&) = delete;
+    ScopedElapsed& operator=(const ScopedElapsed&) = delete;
+
+private:
+    std::chrono::nanoseconds& total_;
+    const Clock::time_point start_ = Clock::now();
+};
 
 std::uint64_t unique_id_prefix(std::string_view task)
 {
@@ -49,6 +65,11 @@ plan::BigintScanPlan read_plan(std::string_view first_update, std::string_view c
 
 std::vector<std::string_view> input_nodes(const plan::BigintScanPlan& plan)
 {
+    if (!plan.grouped_remote_inputs.empty()) {
+        std::vector<std::string_view> nodes;
+        for (const auto& input : plan.grouped_remote_inputs) nodes.push_back(input.node);
+        return nodes;
+    }
     if (plan.joins.empty()) {
         if (plan.source.empty()) {
             return {};
@@ -60,6 +81,16 @@ std::vector<std::string_view> input_nodes(const plan::BigintScanPlan& plan)
         nodes.emplace_back(join->previous_output_on_right ? join->left.node : join->right.node);
     }
     return nodes;
+}
+
+std::size_t grouped_remote_input(const plan::BigintScanPlan& plan, std::string_view node)
+{
+    const auto input = std::find_if(plan.grouped_remote_inputs.begin(), plan.grouped_remote_inputs.end(),
+                                    [node](const auto& source) { return source.node == node; });
+    if (input == plan.grouped_remote_inputs.end()) {
+        throw std::invalid_argument("Unexpected Trino local exchange source node");
+    }
+    return input - plan.grouped_remote_inputs.begin();
 }
 
 std::unordered_set<std::string> split_sources(const plan::BigintScanPlan& plan)
@@ -165,19 +196,29 @@ struct ScanTask::JoinExecution {
     BigintJoin join;
 };
 
+struct ScanTask::GroupedRemoteAggregation {
+    GroupedRemoteAggregation(const plan::GroupedRemoteInput::LocalAggregation& plan, duckdb_database database)
+        : final(plan.final, database), partial(plan.partial, database) {}
+
+    GroupedAggregation final;
+    GroupedAggregation partial;
+};
+
 ScanTask::ScanTask(_duckdb_connection* connection, std::string catalog_id, std::filesystem::path warehouse,
                    std::string_view first_update, std::size_t buffer_bytes, std::string task_id, FetchRemote fetch,
                    std::string s3_prefix, duckdb_database database, bool scan_aggregation, bool final_aggregation,
-                   bool join_pipeline)
+                   bool join_pipeline, std::size_t hash_output_buffer_bytes, bool exchange_prefetch)
     : connection_(connection), database_(database), catalog_id_(std::move(catalog_id)),
       warehouse_(std::filesystem::canonical(warehouse)), plan_(read_plan(first_update, catalog_id_, !s3_prefix.empty())),
-      splits_(split_sources(plan_)),
-      task_id_(std::move(task_id)), fetch_(std::move(fetch)), s3_prefix_(std::move(s3_prefix)), output_budget_(buffer_bytes)
+      splits_(split_sources(plan_)), remaining_rows_(plan_.row_limit),
+      task_id_(std::move(task_id)), fetch_(std::move(fetch)), s3_prefix_(std::move(s3_prefix)),
+      exchange_prefetch_(exchange_prefetch), output_budget_(buffer_bytes)
 {
     if (!connection_ || !std::filesystem::is_directory(warehouse_)) {
         throw std::invalid_argument("Expected a DuckDB connection and a fixture warehouse directory");
     }
-    if ((!plan_.joins.empty() || !plan_.remote_fragment.empty() || plan_.remote_projection) &&
+    if ((!plan_.joins.empty() || !plan_.remote_fragment.empty() || plan_.remote_projection ||
+         !plan_.grouped_remote_inputs.empty()) &&
         (!fetch_ || std::count(task_id_.begin(), task_id_.end(), '.') != 3)) {
         throw std::invalid_argument("RemoteSource requires a Trino node and task ID");
     }
@@ -207,6 +248,10 @@ ScanTask::ScanTask(_duckdb_connection* connection, std::string catalog_id, std::
             plan_.constant_rows.clear();
         }
     }
+    for (const auto& source : plan_.grouped_remote_inputs) {
+        grouped_remote_aggregations_.push_back(source.aggregation
+            ? std::make_unique<GroupedRemoteAggregation>(*source.aggregation, database_) : nullptr);
+    }
     if (plan_.upstream_aggregation && (!join_pipeline_plan_ || !join_pipeline_plan_->aggregate_input)) {
         upstream_aggregation_ = std::make_unique<GroupedAggregation>(*plan_.upstream_aggregation, database_);
     }
@@ -226,11 +271,27 @@ ScanTask::ScanTask(_duckdb_connection* connection, std::string catalog_id, std::
     }
     if (!join_pipeline_plan_) joins_.resize(plan_.joins.size());
     const auto partitions = plan_.buckets.empty() ? 1 : *std::max_element(plan_.buckets.begin(), plan_.buckets.end()) + 1;
+    const auto page_limit = plan_.round_robin ? buffer_bytes : buffer_bytes / partitions;
+    // HASH 可以保留更多待确认的页，单页大小继续遵循原有分区和 HTTP 上限。
+    const auto capacity = plan_.round_robin || plan_.buckets.empty() || hash_output_buffer_bytes == 0
+        ? page_limit : hash_output_buffer_bytes / partitions;
     closed_tokens_.reserve(partitions);
+    if (!plan_.broadcast && !plan_.round_robin) {
+        timing_.partition_first_output.resize(partitions);
+        timing_.partition_acknowledgements.resize(partitions);
+    }
     for (std::uint32_t partition = 0; partition < partitions; ++partition) {
-        results_.push_back(std::make_unique<Output>(plan_.round_robin ? buffer_bytes : buffer_bytes / partitions));
+        results_.push_back(std::make_unique<Output>(capacity, page_limit));
     }
     update(first_update);
+}
+
+ScanTask::ScanTask(ScanState state)
+    : connection_(nullptr), database_(nullptr), splits_({}),
+      closed_tokens_(protocol::max_output_partitions, 0), exchange_prefetch_(false),
+      output_budget_(0), state_(state)
+{
+    splits_.cancel();
 }
 
 ScanTask::~ScanTask() = default;
@@ -265,13 +326,16 @@ void ScanTask::update(std::string_view request)
     const auto query = task_id_.substr(0, task_id_.find('.'));
     for (const auto& assignment : update.assignments) {
         std::string_view fragment = plan_.remote_fragment;
+        const std::vector<std::string>* sources = plan_.remote_projection ? &plan_.remote_projection->fragments : nullptr;
         if (!plan_.joins.empty()) {
             fragment = join_split_input(plan_, assignment.plan_node).binding.fragment;
+        } else if (!plan_.grouped_remote_inputs.empty()) {
+            sources = &plan_.grouped_remote_inputs[grouped_remote_input(plan_, assignment.plan_node)].fragments;
         }
         const auto producer_prefix = query + "." + std::string(fragment) + ".";
         for (const auto& split : assignment.splits) {
             const auto remote = std::get_if<protocol::RemoteSplit>(&split);
-            const bool remote_assigned = !fragment.empty() || plan_.remote_projection.has_value();
+            const bool remote_assigned = !fragment.empty() || sources;
             if ((remote != nullptr) != remote_assigned) {
                 throw std::invalid_argument("Task split does not match its plan source");
             }
@@ -280,11 +344,10 @@ void ScanTask::update(std::string_view request)
                 const auto stage_start = producer.find('.') + 1;
                 const auto stage_end_in_producer = producer.find('.', stage_start);
                 const auto producer_stage = producer.substr(stage_start, stage_end_in_producer - stage_start);
-                const bool matched = plan_.remote_projection
+                const bool matched = sources
                     ? producer.substr(0, stage_start) == query + "." &&
                         stage_end_in_producer != std::string_view::npos &&
-                        std::find(plan_.remote_projection->fragments.begin(), plan_.remote_projection->fragments.end(),
-                                  producer_stage) != plan_.remote_projection->fragments.end()
+                        std::find(sources->begin(), sources->end(), producer_stage) != sources->end()
                     : producer.substr(0, producer_prefix.size()) == producer_prefix;
                 if (!matched) {
                     throw std::invalid_argument("Task split does not match its plan source");
@@ -370,22 +433,47 @@ void ScanTask::publish_groups()
 
 std::deque<ScanTask::RemoteInput>::iterator ScanTask::next_remote()
 {
-    if (join_pipeline_) {
-        return std::find_if(remotes_.begin(), remotes_.end(), [&](const auto& source) {
-            return join_pipeline_->source(join_channel(source)).waiting();
-        });
+    const auto needed = [&](const RemoteInput& input) {
+        if (join_pipeline_) return join_pipeline_->source(join_channel(input)).waiting();
+        if (broadcast_connection_) return join_pipeline_plan_->materializes(join_channel(input));
+        if (plan_.remote_projection && ordered_projection_) return ordered_projection_->needs_input(input.split.producer);
+        return true;
+    };
+    auto earliest = remotes_.end();
+    const auto now = Clock::now();
+    for (auto input = remotes_.begin(); input != remotes_.end(); ++input) {
+        if (!needed(*input)) continue;
+        if (input->retry_at <= now) return input;
+        if (earliest == remotes_.end() || input->retry_at < earliest->retry_at) earliest = input;
     }
-    if (broadcast_connection_) {
-        return std::find_if(remotes_.begin(), remotes_.end(), [&](const auto& source) {
-            return join_pipeline_plan_->materializes(join_channel(source));
-        });
+    return earliest;
+}
+
+std::chrono::milliseconds ScanTask::remote_retry_delay()
+{
+    const auto next = next_remote();
+    if (next == remotes_.end()) return {};
+    const auto remaining = std::chrono::ceil<std::chrono::milliseconds>(next->retry_at - Clock::now());
+    return std::max(std::chrono::milliseconds::zero(), remaining);
+}
+
+std::deque<ScanTask::RemoteInput>::iterator ScanTask::next_prefetch()
+{
+    const auto now = Clock::now();
+    if (!exchange_prefetch_ || !join_pipeline_ || prefetched_response_ || prefetch_channel_ ||
+        now < prefetch_retry_at_) {
+        return remotes_.end();
     }
-    if (plan_.remote_projection && ordered_projection_) {
-        return std::find_if(remotes_.begin(), remotes_.end(), [&](const auto& source) {
-            return ordered_projection_->needs_input(source.split.producer);
-        });
-    }
-    return remotes_.begin();
+    return std::find_if(remotes_.begin(), remotes_.end(), [&](const auto& input) {
+        const auto channel = join_channel(input);
+        const auto& source = join_pipeline_plan_->sources[channel];
+        return input.retry_at <= now && !source.broadcast && !join_pipeline_->source(channel).waiting();
+    });
+}
+
+bool ScanTask::can_prefetch()
+{
+    return next_prefetch() != remotes_.end();
 }
 
 std::size_t ScanTask::join_channel(const RemoteInput& input)
@@ -393,22 +481,90 @@ std::size_t ScanTask::join_channel(const RemoteInput& input)
     return input.join_index == 0 ? (input.left ? 0 : 1) : input.join_index + 1;
 }
 
-void ScanTask::fetch_remote_page(std::unique_lock<std::mutex>& state_lock)
+std::optional<std::size_t> ScanTask::register_exchange_input(const protocol::RemoteSplit& input)
 {
-    const auto next = next_remote();
+    const auto existing = std::find_if(timing_.inputs.begin(), timing_.inputs.end(), [&](const auto& timing) {
+        return timing.producer == input.producer && timing.buffer == input.buffer;
+    });
+    if (existing != timing_.inputs.end()) return existing - timing_.inputs.begin();
+    if (timing_.inputs.size() == max_timed_exchange_inputs) {
+        timing_.inputs_truncated = true;
+        return std::nullopt;
+    }
+    timing_.inputs.push_back({input.producer, input.buffer, Clock::now(), {}, {}, {}, {}, {}});
+    return timing_.inputs.size() - 1;
+}
+
+ScanTask::RemoteResponse ScanTask::fetch_input(std::deque<RemoteInput>::iterator input, TaskTime& started,
+                                              std::unique_lock<std::mutex>& state_lock)
+{
     RemoteResponse result{};
-    result.input = std::move(*next);
-    remotes_.erase(next);
+    result.input = std::move(*input);
+    remotes_.erase(input);
+    ++timing_.fetch_attempts;
+    started = Clock::now();
+    if (result.input.timing_index) {
+        auto& timing = timing_.inputs[*result.input.timing_index];
+        if (!timing.first_request) timing.first_request = started;
+    }
     state_lock.unlock();
     try {
         result.fetch = fetch_(result.input.split, result.input.token, result.input.instance);
     } catch (...) {
         result.failure = std::current_exception();
     }
+    result.fetched_at = Clock::now();
     state_lock.lock();
+    return result;
+}
+
+void ScanTask::finish_fetch(const RemoteResponse& result, TaskTime& started)
+{
+    const auto fetched_at = *result.fetched_at;
+    timing_.fetch += std::chrono::duration_cast<std::chrono::nanoseconds>(fetched_at - *started);
+    started.reset();
+    if (result.input.timing_index && result.fetch.page && !result.fetch.page->body.empty()) {
+        auto& timing = timing_.inputs[*result.input.timing_index];
+        if (!timing.first_response) timing.first_response = fetched_at;
+    }
+}
+
+void ScanTask::fetch_remote_page(std::unique_lock<std::mutex>& state_lock)
+{
+    const auto next = next_remote();
+    if (next == remotes_.end()) {
+        state_ = ScanState::running;
+        return;
+    }
+    if (next->retry_at > Clock::now()) return;
+    auto result = fetch_input(next, timing_.fetch_started, state_lock);
     if (state_ == ScanState::ready_for_remote) {
+        finish_fetch(result, timing_.fetch_started);
         remote_response_.emplace(std::move(result));
         state_ = ScanState::running;
+    }
+}
+
+void ScanTask::prefetch_remote_page(std::unique_lock<std::mutex>& state_lock)
+{
+    const auto next = next_prefetch();
+    if (next == remotes_.end()) return;
+    prefetch_channel_ = join_channel(*next);
+    auto result = fetch_input(next, timing_.prefetch_started, state_lock);
+    prefetch_channel_.reset();
+    if (terminal(state_)) return;
+    finish_fetch(result, timing_.prefetch_started);
+    const auto& page = result.fetch.page;
+    if (page && page->body.empty() && !page->complete && !result.failure) {
+        ++timing_.fetch_empty;
+        result.input.instance = page->instance;
+        result.input.transport_failure_since.reset();
+        result.input.retry_at = Clock::now() + remote_retry_interval;
+        prefetch_retry_at_ = result.input.retry_at;
+        remotes_.push_back(std::move(result.input));
+    } else {
+        // 保留原 token，等页交给等待的输入后才发出下一次 GET。
+        prefetched_response_.emplace(std::move(result));
     }
 }
 
@@ -424,9 +580,14 @@ ScanState ScanTask::consume_remote()
     if (!response || (response->body.empty() && !response->complete)) {
         if (response) {
             // 空 204 表示生产者仍可通信。阻塞聚合或排序可能长时间没有页可发。
+            ++timing_.fetch_empty;
             input.instance = response->instance;
             input.transport_failure_since.reset();
         } else {
+            ++timing_.fetch_retries;
+            if (!result.fetch.retry_instance.empty()) {
+                input.instance = std::move(result.fetch.retry_instance);
+            }
             const auto now = std::chrono::steady_clock::now();
             if (!input.transport_failure_since) {
                 input.transport_failure_since = now;
@@ -437,14 +598,29 @@ ScanState ScanTask::consume_remote()
                 throw std::runtime_error(exchange_timeout_);
             }
         }
+        input.retry_at = Clock::now() + remote_retry_interval;
         remotes_.push_back(std::move(input));
-        return ScanState::waiting_for_remote;
+        return ScanState::running;
     }
-    if (auto* stream = final_aggregation_ ? &final_aggregation_->input()
+    const auto body_size = response->body.size();
+    if (body_size != 0) {
+        timing_.last_input = Clock::now();
+        if (!timing_.first_input) timing_.first_input = timing_.last_input;
+        if (input.timing_index) {
+            auto& timing = timing_.inputs[*input.timing_index];
+            timing.last_input = timing_.last_input;
+            if (!timing.first_input) timing.first_input = timing.last_input;
+        }
+    } else if (response->complete && input.timing_index) {
+        timing_.inputs[*input.timing_index].eos = Clock::now();
+    }
+    const auto* group = input.grouped_input ? &plan_.grouped_remote_inputs[*input.grouped_input] : nullptr;
+    if (auto* stream = remote_pipeline_ ? &remote_pipeline_->input()
                      : join_pipeline_ ? &join_pipeline_->source(join_channel(input)) : nullptr) {
-        if (!response->body.empty()) {
-            remote_bytes_ += response->body.size();
-            stream->push(std::move(response->body), response->next_token - input.token);
+        if (body_size != 0) {
+            remote_bytes_ += body_size;
+            stream->push(std::move(response->body), response->next_token - input.token, group ? &group->projection : nullptr);
+            record_remote_input(input, *response, body_size);
         }
         if (!response->complete) {
             input.instance = response->instance;
@@ -460,6 +636,7 @@ ScanState ScanTask::consume_remote()
         throw std::runtime_error("Trino RemoteSource token differs from the page count");
     }
     for (const auto bytes : pages) {
+        if (remaining_rows_ && *remaining_rows_ == 0) break;
         if (plan_.remote_projection) {
             if (ordered_projection_) {
                 ordered_projection_->append(input.split.producer, bytes);
@@ -485,7 +662,15 @@ ScanState ScanTask::consume_remote()
             continue;
         }
         if (grouped_aggregation_ && plan_.joins.empty()) {
-            grouped_aggregation_->merge(bytes);
+            if (group && group->aggregation) {
+                grouped_remote_aggregations_[*input.grouped_input]->final.merge(bytes);
+            } else if (group) {
+                auto columns = group->projection.decode(bytes);
+                const auto count = std::visit([](const auto& values) { return values.size(); }, columns.front());
+                grouped_aggregation_->add({std::move(columns), count});
+            } else {
+                grouped_aggregation_->merge(bytes);
+            }
             continue;
         }
         if (!plan_.joins.empty()) {
@@ -523,7 +708,8 @@ ScanState ScanTask::consume_remote()
             publish_rows(page);
         }
     }
-    remote_bytes_ += response->body.size();
+    remote_bytes_ += body_size;
+    record_remote_input(input, *response, body_size);
     if (!response->complete) {
         input.instance = response->instance;
         input.token = response->next_token;
@@ -533,6 +719,15 @@ ScanState ScanTask::consume_remote()
         ordered_projection_->finish(input.split.producer);
     }
     return ScanState::running;
+}
+
+void ScanTask::record_remote_input(const RemoteInput& input, const RemotePage& response, std::size_t body_size)
+{
+    if (input.timing_index && body_size != 0) {
+        auto& timing = timing_.inputs[*input.timing_index];
+        timing.accepted_bytes += body_size - protocol::serialized_pages_header_bytes;
+        timing.accepted_pages += response.next_token - input.token;
+    }
 }
 
 void ScanTask::consume_bigint_scan(const protocol::BigintPage& page)
@@ -546,20 +741,23 @@ void ScanTask::consume_bigint_scan(const protocol::BigintPage& page)
     }
 }
 
-iceberg::ProjectedRows ScanTask::filter_scan(const iceberg::ProjectedRows& rows) const
+iceberg::ProjectedRows ScanTask::filter_rows(const iceberg::ProjectedRows& rows,
+                                            const std::optional<plan::ScalarExpression>& filter,
+                                            const std::vector<plan::ScanDomain>& constraints,
+                                            const std::vector<std::size_t>& channels)
 {
     std::vector<std::size_t> selected;
     selected.reserve(rows.count);
     for (std::size_t row = 0; row < rows.count; ++row) {
-        if (engine::matches_scan(plan_.scan_filter, plan_.scan_constraints, rows.columns, row)) {
+        if (engine::matches_scan(filter, constraints, rows.columns, row)) {
             selected.push_back(row);
         }
     }
     protocol::ProjectionPage output;
-    const auto width = plan_.scan_output.empty() ? rows.columns.size() : plan_.scan_output.size();
+    const auto width = channels.empty() ? rows.columns.size() : channels.size();
     output.reserve(width);
     for (std::size_t index = 0; index < width; ++index) {
-        const auto channel = plan_.scan_output.empty() ? index : plan_.scan_output[index];
+        const auto channel = channels.empty() ? index : channels[index];
         output.push_back(std::visit([&](const auto& values) -> protocol::ProjectionColumn {
             std::decay_t<decltype(values)> column;
             column.reserve(selected.size());
@@ -570,6 +768,11 @@ iceberg::ProjectedRows ScanTask::filter_scan(const iceberg::ProjectedRows& rows)
         }, rows.columns[channel]));
     }
     return {std::move(output), selected.size()};
+}
+
+iceberg::ProjectedRows ScanTask::filter_scan(const iceberg::ProjectedRows& rows) const
+{
+    return filter_rows(rows, plan_.scan_filter, plan_.scan_constraints, plan_.scan_output);
 }
 
 iceberg::ProjectedRows ScanTask::project_rows(const iceberg::ProjectedRows& rows,
@@ -615,6 +818,7 @@ iceberg::ProjectedRows ScanTask::project_rows(const iceberg::ProjectedRows& rows
 
 void ScanTask::publish_rows(const protocol::BigintPage& page)
 {
+    const ScopedElapsed elapsed{timing_.partition_encode};
     const auto& rows = page.front();
     if (rows.empty()) {
         return;
@@ -674,6 +878,15 @@ void ScanTask::publish_rows(const protocol::BigintPage& page)
     }
 }
 
+void ScanTask::record_first_output(TaskTime* partition)
+{
+    if (!timing_.first_output || (partition && !*partition)) {
+        const auto published = Clock::now();
+        if (!timing_.first_output) timing_.first_output = published;
+        if (partition) *partition = published;
+    }
+}
+
 bool ScanTask::flush_pages()
 {
     if (broadcast_) {
@@ -684,6 +897,7 @@ bool ScanTask::flush_pages()
             if (!broadcast_->push(page.bytes)) {
                 return false;
             }
+            record_first_output(nullptr);
             output_bytes_ += size;
             output_rows_ += page.rows;
             queue.pop_front();
@@ -696,13 +910,15 @@ bool ScanTask::flush_pages()
         return !pending_;
     }
     pending_ = false;
-    for (auto& output : results_) {
+    for (std::size_t partition = 0; partition < results_.size(); ++partition) {
+        auto& output = results_[partition];
         while (!output->pending.empty()) {
             const auto& page = output->pending.front();
             if (!output->buffer.try_push(page.bytes)) {
                 pending_ = true;
                 break;
             }
+            record_first_output(&timing_.partition_first_output[partition]);
             output_bytes_ += page.bytes.size();
             output_rows_ += page.rows;
             output->pending.pop_front();
@@ -713,8 +929,14 @@ bool ScanTask::flush_pages()
 
 void ScanTask::publish_projection(const iceberg::ProjectedRows& rows)
 {
+    const ScopedElapsed elapsed{timing_.partition_encode};
+    auto row_count = rows.count;
+    if (remaining_rows_) {
+        row_count = static_cast<std::size_t>(std::min<std::uint64_t>(*remaining_rows_, row_count));
+        *remaining_rows_ -= row_count;
+    }
     std::vector<std::vector<std::size_t>> partitions(plan_.round_robin ? 1 : results_.size());
-    for (std::size_t row = 0; row < rows.count; ++row) {
+    for (std::size_t row = 0; row < row_count; ++row) {
         std::uint32_t partition = 0;
         if (!plan_.round_robin && !plan_.buckets.empty()) {
             partition = exchange::hash_partition(rows.columns, row, plan_.hash_channels, plan_.buckets);
@@ -740,6 +962,7 @@ void ScanTask::publish_projection(const iceberg::ProjectedRows& rows)
                 output_bytes_ += encoded.size();
                 output_rows_ += count;
                 arbitrary_pages_.push_back({std::move(encoded), count});
+                record_first_output(nullptr);
             } else {
                 output.pending.push_back({std::move(encoded), count});
             }
@@ -788,7 +1011,20 @@ void ScanTask::open_scan(iceberg::Split split)
             connection, split, plan_, partitions, *scan_aggregation_plan_);
         return;
     }
+    const ScopedElapsed elapsed{timing_.parquet};
     scan_ = std::make_unique<iceberg::ParquetScan>(connection, split, plan_.columns, plan_.predicate, partitions, plan_.like);
+}
+
+std::optional<iceberg::ProjectedRows> ScanTask::read_scan_columns(std::size_t limit)
+{
+    const ScopedElapsed elapsed{timing_.parquet};
+    return scan_->next_columns(limit);
+}
+
+std::optional<protocol::BigintPage> ScanTask::read_scan_bigints()
+{
+    const ScopedElapsed elapsed{timing_.parquet};
+    return scan_->next();
 }
 
 ScanState ScanTask::consume_join_output(const iceberg::ProjectedRows& rows)
@@ -846,6 +1082,10 @@ ScanState ScanTask::step_join_pipeline()
             if (std::any_of(remotes_.begin(), remotes_.end(), [&](const auto& remote) { return join_channel(remote) == channel; })) {
                 return ScanState::ready_for_remote;
             }
+            if (prefetch_channel_ == channel) {
+                waiting_for_split = true;
+                continue;
+            }
         } else {
             if (!scan_ && !local_splits_.empty()) {
                 auto split = std::move(local_splits_.front());
@@ -853,7 +1093,7 @@ ScanState ScanTask::step_join_pipeline()
                 open_scan(std::move(split));
             }
             if (scan_) {
-                if (auto rows = scan_->next_columns(protocol::result_buffer_bytes)) {
+                if (auto rows = read_scan_columns(protocol::result_buffer_bytes)) {
                     if (plan_.scan_filter || !plan_.scan_constraints.empty() || !plan_.scan_output.empty()) {
                         rows = filter_scan(*rows);
                     }
@@ -868,7 +1108,12 @@ ScanState ScanTask::step_join_pipeline()
         else waiting_for_split = true;
     }
     using Status = engine::QueryPipeline::Status;
-    switch (join_pipeline_->step()) {
+    Status status;
+    {
+        const ScopedElapsed elapsed{timing_.join_step};
+        status = join_pipeline_->step();
+    }
+    switch (status) {
         case Status::running: return ScanState::running;
         case Status::waiting: {
             // 立即处理新挂起的 source。其余等待沿用 DuckDB 的有界调度延迟。
@@ -877,6 +1122,7 @@ ScanState ScanTask::step_join_pipeline()
         }
         case Status::output: return consume_join_output(join_pipeline_->output());
         case Status::finished:
+            timing_.remote_page_work += join_pipeline_->input_work();
             join_pipeline_.reset();
             broadcast_connection_.reset();
             pipeline_joins_ = plan_.joins.size();
@@ -887,18 +1133,30 @@ ScanState ScanTask::step_join_pipeline()
 
 ScanState ScanTask::step()
 {
-    if (state_ == ScanState::draining || state_ == ScanState::finished || state_ == ScanState::canceled ||
-        state_ == ScanState::failed) {
+    if (state_ == ScanState::draining || terminal(state_)) {
         return state_;
     }
     try {
         if (pending_) {
             return state_ = flush_pages() ? ScanState::running : ScanState::blocked_on_output;
         }
+        if (remaining_rows_ && *remaining_rows_ == 0) {
+            // 输出页仍由下游确认。Coordinator 在本 Stage 开始排空后取消未读完的上游。
+            scan_.reset();
+            remotes_.clear();
+            splits_.cancel();
+            return finish_output();
+        }
         if (remote_response_) {
             return state_ = consume_remote();
         }
-        if (!plan_.joins.empty() || !plan_.remote_fragment.empty() || plan_.remote_projection) {
+        if (prefetched_response_ &&
+            (!join_pipeline_ || join_pipeline_->source(join_channel(prefetched_response_->input)).waiting())) {
+            remote_response_ = std::exchange(prefetched_response_, std::nullopt);
+            return state_ = consume_remote();
+        }
+        if (!plan_.joins.empty() || !plan_.remote_fragment.empty() || plan_.remote_projection ||
+            !plan_.grouped_remote_inputs.empty()) {
             while (auto next = splits_.try_pop()) {
                 if (auto* local = std::get_if<protocol::IcebergSplit>(&next->split)) {
                     local_splits_.push_back(std::move(local->file));
@@ -909,10 +1167,13 @@ ScanState ScanTask::step()
                     ordered_projection_->add_source(remote.producer);
                 }
                 RemoteInput input{std::move(remote)};
+                input.timing_index = register_exchange_input(input.split);
                 if (!plan_.joins.empty()) {
                     const auto binding = join_split_input(plan_, next->plan_node);
                     input.join_index = binding.index;
                     input.left = binding.left;
+                } else if (!plan_.grouped_remote_inputs.empty()) {
+                    input.grouped_input = grouped_remote_input(plan_, next->plan_node);
                 }
                 remotes_.push_back(std::move(input));
             }
@@ -924,35 +1185,46 @@ ScanState ScanTask::step()
             if (join_pipeline_plan_ && pipeline_joins_ == 0) {
                 return state_ = step_join_pipeline();
             }
-            if (final_aggregation_plan_ && !final_aggregation_finished_) {
-                if (!final_aggregation_) {
-                    final_aggregation_ = std::make_unique<FinalAggregationPipeline>(
-                        connection_, *final_aggregation_plan_, plan_.grouped_aggregation->input_layout);
+            if ((final_aggregation_plan_ || plan_.window) && !remote_pipeline_finished_) {
+                if (!remote_pipeline_) {
+                    remote_pipeline_ = plan_.window ? std::make_unique<engine::RemoteQueryPipeline>(
+                        connection_, plan_.window->sql, plan_.window->input_layout, plan_.window->layout)
+                        : std::make_unique<engine::RemoteQueryPipeline>(
+                            connection_, final_aggregation_plan_->sql, plan_.grouped_aggregation->input_layout,
+                            final_aggregation_plan_->intermediate);
                 }
-                if (final_aggregation_->input().waiting()) {
+                if (remote_pipeline_->input().waiting()) {
                     if (!remotes_.empty()) return state_ = ScanState::ready_for_remote;
                     if (!splits_.input_complete()) return state_ = ScanState::waiting_for_input;
-                    final_aggregation_->input().finish();
+                    remote_pipeline_->input().finish();
                 }
                 using Status = engine::QueryPipeline::Status;
-                switch (final_aggregation_->step()) {
+                switch (remote_pipeline_->step()) {
                     case Status::running: return state_ = ScanState::running;
                     case Status::waiting:
                         // 优先处理等待输入的 source，其他 DuckDB 步骤沿用有界延迟。
-                        return state_ = final_aggregation_->input().waiting()
+                        return state_ = remote_pipeline_->input().waiting()
                             ? ScanState::running : ScanState::waiting_for_scan;
-                    case Status::output:
-                        publish_projection(project_rows(final_aggregation_->output(), final_aggregation_plan_->output));
+                    case Status::output: {
+                        auto rows = remote_pipeline_->output();
+                        if (plan_.window && plan_.window->filter) {
+                            rows = filter_rows(rows, plan_.window->filter);
+                        }
+                        publish_projection(project_rows(rows,
+                            plan_.window ? plan_.window->output : final_aggregation_plan_->output));
                         return state_ = flush_pages() ? ScanState::running : ScanState::blocked_on_output;
+                    }
                     case Status::finished:
-                        final_aggregation_.reset();
-                        final_aggregation_finished_ = true;
+                        timing_.remote_page_work += remote_pipeline_->input().work();
+                        remote_pipeline_.reset();
+                        remote_pipeline_finished_ = true;
                         return state_ = ScanState::running;
                 }
             }
             if (!remotes_.empty()) {
                 return state_ = next_remote() == remotes_.end() ? ScanState::waiting_for_input : ScanState::ready_for_remote;
             }
+            if (prefetch_channel_) return state_ = ScanState::waiting_for_scan;
             if (!scan_ && !local_splits_.empty()) {
                 auto split = std::move(local_splits_.front());
                 local_splits_.pop_front();
@@ -979,7 +1251,7 @@ ScanState ScanTask::step()
         }
         if (scan_) {
             if (!plan_.joins.empty()) {
-                if (const auto rows = scan_->next_columns(results_.front()->limit)) {
+                if (const auto rows = read_scan_columns(results_.front()->limit)) {
                     // 短路后读完未交给 Join 的 split，保留扫描错误语义。
                     if (join_pipeline_plan_) return state_ = ScanState::running;
                     if (upstream_aggregation_) {
@@ -995,7 +1267,7 @@ ScanState ScanTask::step()
                 return state_ = ScanState::running;
             }
             if (grouped_aggregation_) {
-                if (const auto rows = scan_->next_columns(results_.front()->limit)) {
+                if (const auto rows = read_scan_columns(results_.front()->limit)) {
                     grouped_aggregation_->add(*rows);
                 } else {
                     scan_.reset();
@@ -1003,7 +1275,7 @@ ScanState ScanTask::step()
                 return state_ = ScanState::running;
             }
             if (plan_.decimal_partial) {
-                if (const auto rows = scan_->next_columns(results_.front()->limit)) {
+                if (const auto rows = read_scan_columns(results_.front()->limit)) {
                     decimal_sum_.add(*plan_.decimal_partial, *rows);
                 } else {
                     scan_.reset();
@@ -1011,7 +1283,7 @@ ScanState ScanTask::step()
                 return state_ = ScanState::running;
             }
             if (!plan_.scan_projection.empty()) {
-                if (const auto rows = scan_->next_columns(results_.front()->limit)) {
+                if (const auto rows = read_scan_columns(results_.front()->limit)) {
                     if (plan_.scan_filter || !plan_.scan_constraints.empty()) {
                         publish_projection(project_rows(filter_scan(*rows), plan_.scan_projection));
                     } else {
@@ -1023,7 +1295,7 @@ ScanState ScanTask::step()
                 return state_ = flush_pages() ? ScanState::running : ScanState::blocked_on_output;
             }
             if (!plan_.scan_output.empty()) {
-                if (const auto rows = scan_->next_columns(results_.front()->limit)) {
+                if (const auto rows = read_scan_columns(results_.front()->limit)) {
                     auto filtered = filter_scan(*rows);
                     if (plan_.typed_projection) {
                         publish_projection(filtered);
@@ -1040,14 +1312,14 @@ ScanState ScanTask::step()
                 return state_ = flush_pages() ? ScanState::running : ScanState::blocked_on_output;
             }
             if (plan_.typed_projection) {
-                if (const auto rows = scan_->next_columns(results_.front()->limit)) {
+                if (const auto rows = read_scan_columns(results_.front()->limit)) {
                     publish_projection(*rows);
                 } else {
                     scan_.reset();
                 }
                 return state_ = flush_pages() ? ScanState::running : ScanState::blocked_on_output;
             }
-            const auto rows = scan_->next();
+            const auto rows = read_scan_bigints();
             if (!rows) {
                 scan_.reset();
             } else {
@@ -1101,6 +1373,22 @@ ScanState ScanTask::step()
             }
             finalize_local_aggregation_.reset();
         }
+        while (next_grouped_input_ < grouped_remote_aggregations_.size()) {
+            auto& branch = grouped_remote_aggregations_[next_grouped_input_];
+            if (branch) {
+                const auto limit = results_.front()->limit;
+                if (const auto rows = branch->final.next(limit)) {
+                    branch->partial.add(*rows);
+                    return state_ = ScanState::running;
+                }
+                if (const auto rows = branch->partial.next(limit)) {
+                    grouped_aggregation_->add(*rows);
+                    return state_ = ScanState::running;
+                }
+                branch.reset();
+            }
+            ++next_grouped_input_;
+        }
         if (grouped_aggregation_) {
             if (const auto rows = grouped_aggregation_->next(results_.front()->limit)) {
                 if (plan_.top_n_after_aggregation) {
@@ -1136,22 +1424,22 @@ ScanState ScanTask::step()
             return state_ = flush_pages() ? ScanState::running : ScanState::blocked_on_output;
         }
         distinct_.clear();
-        if (broadcast_) {
-            broadcast_->finish();
-            state_ = ScanState::draining;
-            settle_broadcast();
-            return state_;
-        }
-        if (!plan_.round_robin || arbitrary_pages_.empty()) {
-            for (auto& output : results_) {
-                output->buffer.finish();
-            }
-        }
-        return state_ = ScanState::draining;
+        return finish_output();
     } catch (const ResourceLimitExceeded& failure) {
-        resource_failure_ = failure.what();
-        release();
-        state_ = ScanState::failed;
+        resource_failure_kind_ = failure.kind();
+        std::string message = failure.what();
+        if (database_ && (failure.kind() == ResourceLimitExceeded::Kind::duckdb_memory ||
+                          failure.kind() == ResourceLimitExceeded::Kind::duckdb_spill)) {
+            const auto& database = *reinterpret_cast<duckdb::DatabaseWrapper*>(database_)->database->instance;
+            const auto& pool = duckdb::BufferManager::GetBufferManager(database);
+            message += " (worker pool=" + std::to_string(pool.GetUsedMemory()) + "/" +
+                std::to_string(pool.GetMaxMemory()) + " bytes, spill=" + std::to_string(pool.GetUsedSwap());
+            if (const auto limit = pool.GetMaxSwap(); limit.IsValid()) {
+                message += "/" + std::to_string(limit.GetIndex());
+            }
+            message += " bytes, retained pages=" + std::to_string(retained_page_bytes()) + " bytes)";
+        }
+        fail_resource(std::move(message));
         throw;
     } catch (const std::overflow_error&) {
         numeric_overflow_ = true;
@@ -1173,6 +1461,20 @@ ScanState ScanTask::step()
 exchange::ReadResult ScanTask::results(std::uint64_t token, std::size_t max_bytes)
 {
     return results(0, token, max_bytes);
+}
+
+ScanState ScanTask::finish_output()
+{
+    state_ = ScanState::draining;
+    if (broadcast_) {
+        broadcast_->finish();
+        settle_broadcast();
+    } else if (!plan_.round_robin || arbitrary_pages_.empty()) {
+        for (auto& output : results_) {
+            output->buffer.finish();
+        }
+    }
+    return state_;
 }
 
 void ScanTask::acknowledge(std::uint64_t token)
@@ -1240,7 +1542,7 @@ void ScanTask::acknowledge(std::uint32_t partition, std::uint64_t token)
 
 void ScanTask::finish_results(std::uint32_t partition)
 {
-    if (state_ == ScanState::finished || state_ == ScanState::failed || state_ == ScanState::canceled) {
+    if (terminal(state_)) {
         return;
     }
     if (broadcast_) {
@@ -1271,6 +1573,23 @@ std::size_t ScanTask::buffered_bytes() const
     return bytes;
 }
 
+std::size_t ScanTask::retained_page_bytes() const
+{
+    auto bytes = buffered_bytes();
+    for (const auto& output : results_) {
+        for (const auto& page : output->pending) bytes += page.bytes.size();
+    }
+    if (remote_response_ && remote_response_->fetch.page) {
+        bytes += remote_response_->fetch.page->body.size();
+    }
+    if (prefetched_response_ && prefetched_response_->fetch.page) {
+        bytes += prefetched_response_->fetch.page->body.size();
+    }
+    if (remote_pipeline_) bytes += remote_pipeline_->input().retained_page_bytes();
+    if (join_pipeline_) bytes += join_pipeline_->retained_page_bytes();
+    return bytes;
+}
+
 void ScanTask::release()
 {
     if (broadcast_) {
@@ -1278,7 +1597,9 @@ void ScanTask::release()
     }
     scan_.reset();
     scan_aggregation_.reset();
-    final_aggregation_.reset();
+    if (remote_pipeline_) timing_.remote_page_work += remote_pipeline_->input().work();
+    if (join_pipeline_) timing_.remote_page_work += join_pipeline_->input_work();
+    remote_pipeline_.reset();
     join_pipeline_.reset();
     broadcast_inputs_.clear();
     broadcast_connection_.reset();
@@ -1286,6 +1607,7 @@ void ScanTask::release()
     joins_.clear();
     ordered_projection_.reset();
     grouped_aggregation_.reset();
+    grouped_remote_aggregations_.clear();
     upstream_aggregation_.reset();
     intermediate_aggregation_.reset();
     finalize_local_aggregation_.reset();
@@ -1293,22 +1615,34 @@ void ScanTask::release()
     arbitrary_bytes_ = 0;
     remotes_.clear();
     remote_response_.reset();
+    prefetched_response_.reset();
     local_splits_.clear();
     std::unordered_set<std::optional<std::int64_t>>().swap(distinct_);
     decltype(groups_)().swap(groups_);
     splits_.cancel();
-    for (const auto& output : results_) {
-        closed_tokens_.push_back(output->buffer.first_token());
+    for (std::size_t partition = 0; partition < results_.size(); ++partition) {
+        const auto& buffer = results_[partition]->buffer;
+        if (!timing_.partition_acknowledgements.empty()) {
+            timing_.partition_acknowledgements[partition] = buffer.acknowledgements();
+        }
+        closed_tokens_.push_back(buffer.first_token());
     }
     results_.clear();
 }
 
-void ScanTask::cancel()
+void ScanTask::cancel(bool abort)
 {
-    if (state_ != ScanState::finished && state_ != ScanState::failed && state_ != ScanState::canceled) {
+    if (!terminal(state_)) {
         release();
-        state_ = ScanState::canceled;
+        state_ = abort ? ScanState::aborted : ScanState::canceled;
     }
+}
+
+void ScanTask::fail_resource(std::string message)
+{
+    resource_failure_ = std::move(message);
+    release();
+    state_ = ScanState::failed;
 }
 
 }

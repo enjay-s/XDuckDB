@@ -10,12 +10,15 @@
 
 namespace xduckdb::task {
 
-// 调用方为每个已准入 Task 最多放一个作业。作业每次推进一个扫描步。
+// 按 steady_clock 到期时间调度作业。队列容量由调用方的 Task 准入和去重约束。
 class Executor {
 public:
     explicit Executor(std::size_t threads);
     ~Executor();
+    // 作业在队列锁之外执行，执行失败由作业自身收束。停止后提交的作业直接丢弃。
     void submit(std::function<void()> job, std::chrono::milliseconds delay);
+
+    // 由生命周期 owner 调用，丢弃尚未开始的作业并等待已开始的作业退出。
     void stop();
 
 private:

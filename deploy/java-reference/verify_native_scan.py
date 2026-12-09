@@ -1,8 +1,10 @@
 """由原版 484 Coordinator 调度两台回环 Native Worker 并消费结果。"""
 
 import argparse
+import base64
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
+import hmac
 import json
 import os
 from pathlib import Path
@@ -14,11 +16,33 @@ from urllib.error import HTTPError
 from verify import execute, fetch
 
 
-def start_worker(stack, args, node_id, host="127.0.0.1", listen_port=0, peers="", netns_pid=None):
+def worker_task_token():
+    """为当前测试拓扑生成短期 TaskInfo 读回凭据。"""
+    secret = os.environ["XDUCKDB_TRINO_SHARED_SECRET"].encode()
+    key = hmac.digest(hmac.digest(bytes(32), secret, "sha256"), b"internal-communication\x01", "sha256")
+
+    def encode(value):
+        return base64.urlsafe_b64encode(value).rstrip(b"=")
+
+    payload = json.dumps({"sub": "xduckdb-fixture", "exp": int(time.time()) + 60}).encode()
+    message = encode(b'{"alg":"HS256"}') + b"." + encode(payload)
+    return (message + b"." + encode(hmac.digest(key, message, "sha256"))).decode()
+
+
+def start_worker(stack, args, node_id, host="127.0.0.1", listen_port=0, peers="", netns_pid=None,
+                 *, expected_exits=None):
+    """启动 Worker 并在退出 stack 时收尾。故障注入可按进程登记已确认的退出码。"""
     env = dict(os.environ, XDUCKDB_WORKER_HOST=host, XDUCKDB_EXCHANGE_PEERS=peers)
     env.update(getattr(args, "worker_environment", {}))
     # 短生命周期的测试拓扑在查询验证结束后才停止，无需跨两个节点轮询周期。
     env.setdefault("XDUCKDB_SHUTDOWN_GRACE_SECONDS", "1")
+    # Worker 还需最多 10 秒清理资源。额外 5 秒覆盖节点注册请求和信号观察间隔。
+    stop_timeout = 15
+    for key, default in (("XDUCKDB_SHUTDOWN_TIMEOUT_SECONDS", "30"), ("XDUCKDB_SHUTDOWN_GRACE_SECONDS", "12")):
+        value = (env.get(key) or default).lstrip("0")
+        if not (value.isascii() and value.isdecimal() and len(value) <= 4 and 1 <= int(value) <= 3600):
+            raise ValueError(f"{key} must be an integer in [1, 3600]")
+        stop_timeout += int(value)
     env["XDUCKDB_COORDINATOR_HOST"] = getattr(args, "coordinator_host", "127.0.0.1")
     spill_root = getattr(args, "spill_root", None)
     if spill_root:
@@ -42,17 +66,24 @@ def start_worker(stack, args, node_id, host="127.0.0.1", listen_port=0, peers=""
         stdout=subprocess.PIPE, text=True, env=env,
     )
 
-    def stop():
-        if worker.poll() is None:
-            worker.terminate()
-            try:
-                worker.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                worker.kill()
-                worker.wait()
-        worker.stdout.close()
+    def stop(exc_type, _exc, _traceback):
+        try:
+            if worker.poll() is None:
+                worker.terminate()
+                try:
+                    worker.wait(timeout=stop_timeout)
+                except subprocess.TimeoutExpired as error:
+                    worker.kill()
+                    worker.wait()
+                    raise TimeoutError(f"{node_id} exceeded its shutdown allowance of {stop_timeout}s") from error
+            expected = expected_exits.get(worker.pid, 0) if expected_exits is not None else 0
+            # 查询或启动已经失败时保留原始异常。
+            if exc_type is None and worker.returncode != expected:
+                raise RuntimeError(f"{node_id} exited with status {worker.returncode}; expected {expected}")
+        finally:
+            worker.stdout.close()
 
-    stack.callback(stop)
+    stack.push(stop)
     if not select.select([worker.stdout], [], [], 10)[0]:
         raise TimeoutError(f"{node_id} did not bind")
     return worker, int(worker.stdout.readline())

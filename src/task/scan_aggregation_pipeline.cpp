@@ -205,6 +205,9 @@ public:
         if (expression.operation == Op::is_null && args.at(0).operation == Op::input) {
             return engine::column_name(args[0].channel) + " IS NULL";
         }
+        if (expression.operation == Op::input && columns_.at(expression.channel).type == ColumnType::boolean) {
+            return engine::column_name(expression.channel);
+        }
         const auto op = expression.operation;
         if (op != Op::equal && op != Op::less && op != Op::less_equal) return std::nullopt;
         const auto lhs = comparable(args.at(0), args.at(1));
@@ -241,7 +244,7 @@ private:
         const auto name = engine::column_name(channel);
         const auto type = columns_.at(channel).type;
         if (type == ColumnType::varchar) return std::nullopt;
-        if (type == ColumnType::date) return name;
+        if (type == ColumnType::date || type == ColumnType::boolean) return name;
         return numeric(ScalarExpression{Op::input, channel})->sql;
     }
 
@@ -250,6 +253,7 @@ private:
         if (std::holds_alternative<std::monostate>(value)) return "NULL";
         const auto* number = std::get_if<Int128>(&value);
         if (!number) return std::nullopt;
+        if (type == ColumnType::boolean) return number->low == 0 ? "FALSE" : "TRUE";
         if (type != ColumnType::date || !parquet_) return integer_literal(*number);
         const auto days = engine::narrow_numeric(*number);
         if (days <= INT32_MIN || days >= INT32_MAX) return std::nullopt;
@@ -276,7 +280,8 @@ std::optional<std::string> group_key(const iceberg::ColumnProjection& column, st
     switch (column.type) {
         case ColumnType::varchar: return parquet ? "encode(" + name + ')' : name;
         case ColumnType::bigint:
-        case ColumnType::integer: return name;
+        case ColumnType::integer:
+        case ColumnType::boolean: return name;
         case ColumnType::date: return parquet ? std::nullopt : std::optional<std::string>(name);
         case ColumnType::decimal: return std::nullopt;
     }

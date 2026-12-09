@@ -1,13 +1,11 @@
 """用 Trino 484 的公开 TPC-H 查询验证同一份 Iceberg 数据上的 Java 和 XDuckDB。"""
 
 import argparse
-import base64
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, nullcontext
 import filecmp
 import hashlib
-import hmac
 import json
 import os
 from pathlib import Path
@@ -26,8 +24,9 @@ from run_local_iceberg import (
     ENVIRONMENT, choose_ports, initialize_catalog, sha256, start_object_store, start_trino, wait_for_coordinator,
 )
 from run_iceberg_benchmark import launch_on, process_cpu, process_memory
+from runtime_artifacts import loaded_duckdb_sha256
 from verify import execute, fetch
-from verify_native_scan import start_worker
+from verify_native_scan import start_worker, worker_task_token
 from verify_projection_suite import wait_for_worker_nodes
 
 
@@ -37,6 +36,12 @@ TABLES = ("nation", "region", "customer", "supplier", "part", "partsupp", "order
 NATIVE_NODES = {"native-a", "native-b"}
 QUERY_RUN_LIMIT_SECONDS = 180
 DURATION_TO_MS = {"ns": 1e-6, "us": 1e-3, "ms": 1, "s": 1000, "m": 60000, "h": 3600000, "d": 86400000}
+
+
+class ResultPageTimeout(TimeoutError):
+    def __init__(self, query_id, message):
+        super().__init__(f"{query_id}: {message}")
+        self.query_id = query_id
 
 
 def elapsed_ms(duration):
@@ -53,15 +58,16 @@ def fetch_result_page(uri, query_id, deadline):
             return fetch(uri)
         except socket.timeout as error:
             if attempt == 2 or time.monotonic() >= deadline:
-                raise TimeoutError(f"{query_id}: Coordinator 结果取页超时") from error
+                raise ResultPageTimeout(query_id, "Coordinator 结果取页超时") from error
 
 
 def run_sql(endpoint, sql, fragments=None, *, pids=(), row_output=None,
-            time_limit=QUERY_RUN_LIMIT_SECONDS):
+            time_limit=QUERY_RUN_LIMIT_SECONDS, session_properties=()):
     # 由 Coordinator 结束超时查询，使 Runner 能保存终态与 Task 并继续其余用例。
     cpu_start = process_cpu(pids) if pids else None
     started = time.monotonic()
-    page = fetch(endpoint + "/v1/statement", sql, f"query_max_run_time={time_limit}s")
+    session = ",".join((f"query_max_run_time={time_limit}s", *session_properties))
+    page = fetch(endpoint + "/v1/statement", sql, session)
     query_id = page["id"]
     rows = []
     row_count = 0
@@ -79,7 +85,7 @@ def run_sql(endpoint, sql, fragments=None, *, pids=(), row_output=None,
         if not page.get("nextUri") or "error" in page:
             break
         if time.monotonic() >= deadline:
-            raise TimeoutError(f"{query_id}: Coordinator 未在查询时限后返回终态")
+            raise ResultPageTimeout(query_id, "Coordinator 未在查询时限后返回终态")
         page = fetch_result_page(page["nextUri"], query_id, deadline)
 
     client_wall_ms = (time.monotonic() - started) * 1000
@@ -126,6 +132,8 @@ def run_sql(endpoint, sql, fragments=None, *, pids=(), row_output=None,
         "causes": causes, "stages": sorted(stages, key=lambda stage: stage["id"]),
         "tasks": sorted(tasks, key=lambda task: task["id"]),
         "final_query_info": query["finalQueryInfo"],
+        "peak_user_memory": query["queryStats"]["peakUserMemoryReservation"],
+        "peak_total_memory": query["queryStats"]["peakTotalMemoryReservation"],
         "coordinator_elapsed_ms": elapsed_ms(query["queryStats"]["elapsedTime"]),
         "query_times": {key: query["queryStats"].get(key)
                         for key in ("createTime", "executionStartTime", "endTime")},
@@ -201,12 +209,17 @@ def make_fixture(endpoint, source_schema, *, write_timeout=QUERY_RUN_LIMIT_SECON
     return result
 
 
-def verify_fixture(endpoint, fixture):
+def verify_fixture(endpoint, fixture, *, evidence_path=None):
+    """逐表校验快照，全部通过后在测试服务清理前保存读回证据。"""
+    readback = {}
     for table, dataset in fixture.items():
-        _, after = execute(endpoint, f'SELECT snapshot_id FROM lake.tpch."{table}$snapshots" '
-                                     "ORDER BY committed_at DESC LIMIT 1")
+        query_id, after = execute(endpoint, f'SELECT snapshot_id FROM lake.tpch."{table}$snapshots" '
+                                            "ORDER BY committed_at DESC LIMIT 1")
         if after != [[dataset["snapshot"]]]:
-            raise RuntimeError(f"{table}: 对照期间 Iceberg 快照变化")
+            raise RuntimeError(f"{table}: 对照期间 Iceberg 快照变化 ({query_id})")
+        readback[table] = {"query_id": query_id, "expected_snapshot": dataset["snapshot"], "snapshots": after}
+    if evidence_path is not None:
+        write_json(evidence_path, {"tables": readback})
 
 
 def compare_execution(java, native):
@@ -259,24 +272,33 @@ def run_probes(java_endpoint, native_endpoint, fixture, root, capture_fragments,
     for name, sql, table, ordered in probes:
         java_fragments = {} if capture_fragments and ordered else None
         native_fragments = {} if capture_fragments and ordered else None
-        with TemporaryDirectory(prefix=f"{name}-", dir=root) as directory:
-            java_path, native_path = (Path(directory) / f"{engine}.jsonl" for engine in ("java", "native"))
-            with java_path.open("w", encoding="ascii") as output:
-                java = run_sql(java_endpoint, sql, java_fragments, row_output=output, time_limit=time_limit)
-            with native_path.open("w", encoding="ascii") as output:
-                native = run_sql(native_endpoint, sql, native_fragments, row_output=output, time_limit=time_limit)
-            status = compare_probe(java, native, java_path, native_path, ordered=ordered,
-                                   expected_rows=fixture[table]["rows"])
-        if native_fragments is not None:
-            write_json(root / f"{name}-fragments.json", {"java": java_fragments, "native": native_fragments})
-        results.append({
-            "case": name, "sql": sql, "status": status, "columns": java["columns"],
-            "java_query_id": java["query_id"], "native_query_id": native["query_id"],
-            "row_count": java["row_count"], "native_row_count": native["row_count"],
-            "java_error": java["error"], "native_error": native["error"], "java_causes": java["causes"],
-            "native_stages": native["stages"], "native_tasks": native["tasks"], "native_causes": native["causes"],
-        })
-        print(f"{name}: {status} ({native['row_count']} XDuckDB 行)", flush=True)
+        record = {"case": name, "sql": sql, "java_query_id": None, "native_query_id": None}
+        engine = "java"
+        try:
+            with TemporaryDirectory(prefix=f"{name}-", dir=root) as directory:
+                java_path, native_path = (Path(directory) / f"{label}.jsonl" for label in ("java", "native"))
+                with java_path.open("w", encoding="ascii") as output:
+                    java = run_sql(java_endpoint, sql, java_fragments, row_output=output, time_limit=time_limit)
+                record["java_query_id"] = java["query_id"]
+                engine = "native"
+                with native_path.open("w", encoding="ascii") as output:
+                    native = run_sql(native_endpoint, sql, native_fragments, row_output=output, time_limit=time_limit)
+                status = compare_probe(java, native, java_path, native_path, ordered=ordered,
+                                       expected_rows=fixture[table]["rows"])
+            if native_fragments is not None:
+                write_json(root / f"{name}-fragments.json", {"java": java_fragments, "native": native_fragments})
+            record.update(status=status, columns=java["columns"], native_query_id=native["query_id"],
+                          row_count=java["row_count"], native_row_count=native["row_count"],
+                          java_error=java["error"], native_error=native["error"], java_causes=java["causes"],
+                          native_stages=native["stages"], native_tasks=native["tasks"], native_causes=native["causes"])
+        except ResultPageTimeout as error:
+            record.update(status="FAIL_CLIENT_TIMEOUT", timeout_engine=engine)
+            record[f"{engine}_query_id"] = error.query_id
+        with (root / "probe-progress.jsonl").open("a") as progress:
+            progress.write(json.dumps(record, ensure_ascii=False) + "\n")
+        results.append(record)
+        suffix = f" ({record['native_row_count']} XDuckDB 行)" if "native_row_count" in record else ""
+        print(f"{name}: {record['status']}{suffix}", flush=True)
     return results
 
 
@@ -286,17 +308,106 @@ def write_json(path, data):
         output.write("\n")
 
 
+def worker_task_request(task, ports, token):
+    port, task_id = ports[task["node"]], task["id"]
+    if not re.fullmatch(r"[a-z0-9_.-]+", task_id):
+        raise ValueError("Invalid Task ID in QueryInfo")
+    return Request(f"http://127.0.0.1:{port}/v1/task/{task_id}", headers={"X-Trino-Internal-Bearer": token})
+
+
+def exchange_timing_readback(request, task, query_tasks):
+    edge_request = Request(request.full_url + "/exchange-timing", headers=dict(request.header_items()))
+    with urlopen(edge_request, timeout=5) as response:
+        record = json.load(response)
+    if (record["task_id"], record["node_id"]) != (task["id"], task["node"]):
+        raise ValueError("Exchange timing does not match the terminal Task")
+
+    if "duckdb_work" in record:
+        work = record["duckdb_work"]
+        fields = ("remote_pages_decoded", "input_rows", "page_framing_ns", "page_decode_ns", "input_chunk_ns", "join_step_ns")
+        if not isinstance(work, dict) or any(type(work.get(key)) is not int or work[key] < 0 for key in fields):
+            raise ValueError("Invalid DuckDB work counters")
+
+    def valid_time(value):
+        return value is None or (type(value) is int and value >= 0)
+
+    first_output, partitions = record["first_output_ns"], record["partition_first_output_ns"]
+    if not isinstance(partitions, list) or len(partitions) > 32 or \
+            not all(valid_time(value) for value in [first_output, *partitions]):
+        raise ValueError("Invalid exchange output timing")
+    published = [value for value in partitions if value is not None]
+    if partitions and first_output != min(published, default=None):
+        raise ValueError("First output differs from the earliest fixed partition")
+
+    acknowledgements = record["partition_acknowledgements"]
+    if not isinstance(acknowledgements, list) or len(acknowledgements) != len(partitions):
+        raise ValueError("Invalid exchange acknowledgement partition count")
+    for published_at, ack in zip(partitions, acknowledgements):
+        size, first, last = ack["bytes"], ack["first_ns"], ack["last_ns"]
+        if (type(size) is not int or size < 0 or not all(valid_time(value) for value in (first, last)) or
+                (size == 0 and (first is not None or last is not None)) or
+                (size > 0 and (published_at is None or first is None or last is None or
+                               not published_at <= first <= last))):
+            raise ValueError("Invalid exchange acknowledgement timing")
+
+    inputs, truncated = record["inputs"], record["inputs_truncated"]
+    if type(truncated) is not bool or not isinstance(inputs, list) or len(inputs) > 16 or (truncated and len(inputs) != 16):
+        raise ValueError("Invalid exchange input timing count")
+    seen = set()
+    for edge in inputs:
+        producer, buffer = edge["producer"], edge["buffer"]
+        if producer not in query_tasks or type(buffer) is not int or not 0 <= buffer < 32 or (producer, buffer) in seen:
+            raise ValueError("Invalid exchange timing producer or buffer")
+        seen.add((producer, buffer))
+        available, request_time, first_response, first_input, last_input, eos = (
+            edge[key] for key in ("available_ns", "first_request_ns", "first_response_ns",
+                                  "first_input_ns", "last_input_ns", "eos_ns"))
+        sequence = [available, request_time, first_response, first_input, last_input, eos]
+        if available is None or not all(valid_time(value) for value in sequence):
+            raise ValueError("Invalid exchange input timestamps")
+        present = [value for value in sequence if value is not None]
+        if present != sorted(present) or (request_time is None and len(present) != 1) or \
+                len({first_response is None, first_input is None, last_input is None}) != 1:
+            raise ValueError("Exchange input timestamps are inconsistent")
+        size, pages = edge["accepted_bytes"], edge["accepted_pages"]
+        if (type(size) is not int or type(pages) is not int or
+                not (0 <= pages <= size) or (size == 0) != (pages == 0) or (pages == 0) != (first_input is None)):
+            raise ValueError("Invalid accepted exchange pages")
+    return record
+
+
+def task_timing_readback(native, ports, *, include_exchange=False):
+    token = worker_task_token()
+    stages = {stage["id"] for stage in native["stages"] if not stage["coordinator_only"]}
+    query_tasks = {task["id"] for task in native["tasks"]}
+    timing = {}
+    for task in native["tasks"]:
+        if task["stage"] not in stages:
+            continue
+        request = worker_task_request(task, ports, token)
+        with urlopen(request, timeout=5) as response:
+            info = json.load(response)["taskStatus"]
+            if (info["taskId"], info["nodeId"], info["state"]) != (task["id"], task["node"], "FINISHED"):
+                raise ValueError("Worker timing does not match the terminal Task")
+            record = json.loads(response.headers["X-XDuckDB-Task-Timing"])
+        for key in ("scan_ns", "partition_encode_ns", "output_blocked_ns", "fetch_ns",
+                    "fetch_attempts", "fetch_empty", "fetch_retries"):
+            if type(record[key]) is not int or record[key] < 0:
+                raise ValueError("Invalid Worker timing counter")
+        first, last = record["input_first_ns"], record["input_last_ns"]
+        if (first, last) != (None, None) and not (type(first) is type(last) is int and 0 <= first <= last):
+            raise ValueError("Invalid Worker input page times")
+        if include_exchange:
+            record["exchange"] = exchange_timing_readback(request, task, query_tasks)
+        timing[task["id"]] = record
+    if not timing:
+        raise ValueError("No data Task timing was collected")
+    return timing
+
+
 def pipeline_readback(native, ports, modes, join_fragments, join_aggregation_fragments=(), join_input_fragments=()):
     # 独立读取 Worker 终态，原版 Coordinator 无需理解扩展响应头。
-    secret = os.environ["XDUCKDB_TRINO_SHARED_SECRET"].encode()
-    key = hmac.digest(hmac.digest(bytes(32), secret, "sha256"), b"internal-communication\x01", "sha256")
-
-    def encode(value):
-        return base64.urlsafe_b64encode(value).rstrip(b"=")
-
-    payload = json.dumps({"sub": "xduckdb-fixture", "exp": int(time.time()) + 60}).encode()
-    message = encode(b'{"alg":"HS256"}') + b"." + encode(payload)
-    token = (message + b"." + encode(hmac.digest(key, message, "sha256"))).decode()
+    token = worker_task_token()
     stages = {}
     for stage in native["stages"]:
         nodes = (stage["plan"] or {}).get("nodes", [])
@@ -334,13 +445,8 @@ def pipeline_readback(native, ports, modes, join_fragments, join_aggregation_fra
     for task in native["tasks"]:
         if task["stage"] not in stages:
             continue
-        port = ports[task["node"]]
         task_id = task["id"]
-        if not re.fullmatch(r"[a-z0-9_.-]+", task_id):
-            raise ValueError("Invalid Task ID in QueryInfo")
-        request = Request(f"http://127.0.0.1:{port}/v1/task/{task_id}",
-                          headers={"X-Trino-Internal-Bearer": token})
-        with urlopen(request, timeout=5) as response:
+        with urlopen(worker_task_request(task, ports, token), timeout=5) as response:
             checks, aggregate_count = stages[task["stage"]]
             for mode, join_count in checks:
                 if mode == "scan":
@@ -364,14 +470,32 @@ def pipeline_readback(native, ports, modes, join_fragments, join_aggregation_fra
 
 def run_cases(java_endpoint, native_endpoint, queries, root, *, capture_fragments=False,
               required_scan_aggregation=(), required_final_aggregation=(), required_join_pipeline=(),
-              required_join_aggregation=(), required_join_input_aggregation=(), native_ports=None):
+              required_join_aggregation=(), required_join_input_aggregation=(), native_ports=None,
+              capture_task_timing=False, capture_exchange_timing=False):
     outcomes = Counter()
     with (root / "cases.jsonl").open("x", buffering=1) as evidence:
         for name, template_hash, sql in queries:
             java_fragments = {} if capture_fragments else None
             native_fragments = {} if capture_fragments else None
-            java = run_sql(java_endpoint, sql, java_fragments)
-            native = run_sql(native_endpoint, sql, native_fragments)
+            result = {"case": name, "template_sha256": template_hash, "sql_sha256": hashlib.sha256(sql.encode()).hexdigest()}
+            results = {}
+            timeout_engine = None
+            for engine, endpoint, fragments in (("java", java_endpoint, java_fragments),
+                                                 ("native", native_endpoint, native_fragments)):
+                try:
+                    results[engine] = run_sql(endpoint, sql, fragments)
+                except ResultPageTimeout as error:
+                    results[engine] = {"state": "UNKNOWN", "query_id": error.query_id}
+                    timeout_engine = engine
+                    print(f"{name}: FAIL_CLIENT_TIMEOUT ({engine} {error.query_id})", flush=True)
+                    break
+            if timeout_engine is not None:
+                results.setdefault("native", {"state": "NOT_RUN"})
+                evidence.write(json.dumps({**result, **results, "status": "FAIL_CLIENT_TIMEOUT",
+                                           "timeout_engine": timeout_engine}, ensure_ascii=False) + "\n")
+                outcomes["FAIL_CLIENT_TIMEOUT"] += 1
+                continue
+            java, native = results["java"], results["native"]
             status = compare(java, native)
             modes = [mode for mode, selected in (("scan", required_scan_aggregation),
                                                   ("final", required_final_aggregation)) if name in selected]
@@ -392,12 +516,15 @@ def run_cases(java_endpoint, native_endpoint, queries, root, *, capture_fragment
                 except (OSError, KeyError, ValueError) as error:
                     status = "FAIL_EVIDENCE"
                     native["pipeline_readback_error"] = type(error).__name__
+            if (capture_task_timing or capture_exchange_timing) and status == "PASS":
+                try:
+                    native["task_timing"] = task_timing_readback(
+                        native, native_ports, include_exchange=capture_exchange_timing)
+                except (OSError, KeyError, TypeError, ValueError) as error:
+                    status = "FAIL_EVIDENCE"
+                    native["task_timing_error"] = type(error).__name__
             outcomes[status] += 1
-            result = {
-                "case": name, "template_sha256": template_hash, "sql_sha256": hashlib.sha256(sql.encode()).hexdigest(),
-                "status": status, "java": java, "native": native,
-            }
-            evidence.write(json.dumps(result, ensure_ascii=False) + "\n")
+            evidence.write(json.dumps({**result, "status": status, **results}, ensure_ascii=False) + "\n")
             if capture_fragments:
                 write_json(root / f"{name}-fragments.json", {"java": java_fragments, "native": native_fragments})
             print(f"{name}: {status} (Java {java['state']}, XDuckDB {native['state']})", flush=True)
@@ -410,6 +537,102 @@ def compact_result(result):
         "row_count": len(result["rows"]),
         "rows_sha256": hashlib.sha256(json.dumps(result["rows"]).encode()).hexdigest(),
     }
+
+
+def check_query_memory(java_endpoint, native_endpoint, native_ports, queries, root):
+    reference = {case["case"]: case["java"] for case in
+                 map(json.loads, (root / "cases.jsonl").read_text().splitlines())}
+    control_sql = next(sql for name, _, sql in queries if name == "q06")
+
+    def completed_with_reference(name, result):
+        expected = reference[name]
+        return (result["final_query_info"] and result["state"] == "FINISHED" and result["error"] is None
+                and result["columns"] == expected["columns"]
+                and list(map(json.dumps, result["rows"])) == list(map(json.dumps, expected["rows"])))
+
+    def run_limits(names, session, expected_error):
+        results = {}
+        # 原版 Coordinator 每秒检查运行中查询。完整返回的短查询可在两次检查间结束。
+        sampled = expected_error == "EXCEEDED_GLOBAL_MEMORY_LIMIT"
+        attempts = 4 if sampled else 1
+        for name, template, sql in queries:
+            if name not in names:
+                continue
+            java_history, native_history = [], []
+            for _ in range(attempts):
+                java = run_sql(java_endpoint, sql, time_limit=45, session_properties=session)
+                if not sampled or not completed_with_reference(name, java):
+                    break
+                java_history.append(compact_result(java))
+            for _ in range(attempts):
+                # 同时提交正常限额的 Q6，核实一个查询的取消不会污染另一个查询。
+                gate = Barrier(2)
+
+                def native_query(statement, properties):
+                    gate.wait()
+                    return run_sql(native_endpoint, statement, time_limit=45, session_properties=properties)
+
+                with ThreadPoolExecutor(max_workers=2) as pool:
+                    limited = pool.submit(native_query, sql, session)
+                    control = pool.submit(native_query, control_sql, ())
+                    native, normal = limited.result(), control.result()
+                control_status = compare(reference["q06"], normal)
+                if (not sampled or control_status != "PASS" or
+                        not completed_with_reference(name, native) or compare(reference[name], native) != "PASS"):
+                    break
+                native_history.append({"native": compact_result(native), "concurrent_q06": compact_result(normal)})
+            data_stages = {stage["id"] for stage in native["stages"] if not stage["coordinator_only"]}
+            data_tasks = [task for task in native["tasks"] if task["stage"] in data_stages]
+            data_nodes = {task["node"] for task in data_tasks}
+            expected_failure = all(
+                result["final_query_info"] and result["state"] == "FAILED" and result["error"] == expected_error
+                for result in (java, native)
+            )
+            if sampled:
+                routed = data_nodes == NATIVE_NODES
+            else:
+                routed = data_nodes <= NATIVE_NODES and any(
+                    task["state"] == "FAILED" and (task["failure"] or "").startswith("Query exceeded its per-node")
+                    for task in data_tasks
+                )
+            passed = expected_failure and routed and control_status == "PASS"
+            results[name] = {
+                "template_sha256": template, "java": compact_result(java), "native": compact_result(native),
+                "concurrent_q06": compact_result(normal), "control_status": control_status,
+                "java_completed_before_limit_error": java_history,
+                "native_completed_before_limit_error": native_history,
+                "status": "PASS" if passed else "FAIL",
+            }
+            print(f"{name} {expected_error}: {results[name]['status']} "
+                  f"(Java {java['error']}, XDuckDB {native['error']})", flush=True)
+        return results
+
+    global_limit = ("query_max_memory=1MB", "query_max_memory_per_node=1GB")
+    node_limit = ("query_max_memory=1GB", "query_max_memory_per_node=1MB")
+    results = run_limits(("q09", "q21"), global_limit, "EXCEEDED_GLOBAL_MEMORY_LIMIT")
+    per_node = run_limits(("q09", "q18", "q21"), node_limit, "EXCEEDED_LOCAL_MEMORY_LIMIT")
+
+    deadline = time.monotonic() + 10
+    while True:
+        token = worker_task_token()
+        balances = {}
+        for node, port in native_ports.items():
+            request = Request(f"http://127.0.0.1:{port}/v1/memory", headers={"X-Trino-Internal-Bearer": token})
+            with urlopen(request, timeout=5) as response:
+                pool = json.load(response)["pool"]
+            balances[node] = {key: pool[key] for key in ("reservedBytes", "queryMemoryReservations",
+                                                           "taskMemoryReservations")}
+        released = all(not any(balance.values()) for balance in balances.values())
+        if released or time.monotonic() >= deadline:
+            break
+        time.sleep(0.1)
+    passed = released and all(case["status"] == "PASS" for case in (*results.values(), *per_node.values()))
+    write_json(root / "query-memory.json", {
+        "session": list(global_limit), "cases": results,
+        "per_node": {"session": list(node_limit), "cases": per_node}, "balances_after_queries": balances,
+        "status": "PASS" if passed else "FAIL",
+    })
+    return "PASS" if passed else "FAIL"
 
 
 def concurrent_queries(endpoint, pids, queries, root, levels, rounds):
@@ -500,6 +723,7 @@ def main():
     parser.add_argument("--trino-server", type=Path, required=True)
     parser.add_argument("--trino-source", type=Path, required=True, help="含官方 484 提交及公开 TPC-H SQL 的 Git 仓库")
     parser.add_argument("--worker", type=Path, required=True)
+    parser.add_argument("--duckdb-library-sha256", help="两台候选 Worker 实际加载的 DuckDB 动态库 SHA256")
     parser.add_argument("--output-dir", type=Path, required=True, help="本次测试尚未创建的输出目录")
     parser.add_argument("--source-schema", default="tiny", help="Trino TPC-H 生成器的 tiny、sf1 等 schema")
     parser.add_argument("--fixture-timeout-seconds", type=int, default=QUERY_RUN_LIMIT_SECONDS,
@@ -512,6 +736,10 @@ def main():
     parser.add_argument("--query", action="append", choices=[f"q{i:02}" for i in range(1, 23)],
                         help="聚焦指定查询，可重复。默认运行 Q1–Q22")
     parser.add_argument("--capture-fragments", action="store_true", help="在私有运行目录保存实际 PlanFragment")
+    parser.add_argument("--capture-task-timing", action="store_true", help="从已结束的 XDuckDB 数据 Task 读回有界计时")
+    parser.add_argument("--capture-exchange-timing", action="store_true", help="附带终态 Task 的分区输出与上游取页时序")
+    parser.add_argument("--check-query-memory", action="store_true",
+                        help="SF1 上核对 Q9、Q18、Q21 的全局或每节点限额、并发 Q6 和 Worker 余额回收")
     parser.add_argument("--require-scan-aggregation", action="append", default=[],
                         choices=[f"q{i:02}" for i in range(1, 23)],
                         help="验证指定查询的扫描聚合 Task 确实完成 DuckDB pipeline split")
@@ -527,6 +755,7 @@ def main():
     parser.add_argument("--seaweedfs", type=Path, help="公开 SeaweedFS 4.25 weed，启用 REST Catalog 和 S3")
     parser.add_argument("--httpfs", type=Path, help="与 DuckDB v2.0.0 匹配的公开 httpfs 扩展")
     parser.add_argument("--baseline-worker", type=Path, help="对比用 XDuckDB 二进制，读取本轮同一快照")
+    parser.add_argument("--baseline-duckdb-library-sha256", help="两台对照 Worker 实际加载的 DuckDB 动态库 SHA256")
     parser.add_argument("--baseline-disable-join-pipeline", action="store_true",
                         help="仅在对照 XDuckDB 上关闭 Join pipeline")
     parser.add_argument("--compare-query", action="append", choices=[f"q{i:02}" for i in range(1, 23)],
@@ -549,6 +778,12 @@ def main():
         parser.error("--cpus 需要四个不同且当前进程允许使用的 CPU")
     if args.compare_query and not args.baseline_worker:
         parser.error("--compare-query 需要 --baseline-worker")
+    if args.baseline_duckdb_library_sha256 is not None and not args.baseline_worker:
+        parser.error("--baseline-duckdb-library-sha256 需要 --baseline-worker")
+    for option, digest in (("--duckdb-library-sha256", args.duckdb_library_sha256),
+                           ("--baseline-duckdb-library-sha256", args.baseline_duckdb_library_sha256)):
+        if digest is not None and not re.fullmatch(r"[0-9a-f]{64}", digest):
+            parser.error(f"{option} 需要 64 个小写十六进制字符")
     if args.baseline_disable_join_pipeline and (not args.baseline_worker or os.environ.get("XDUCKDB_JOIN_PIPELINE") != "true"):
         parser.error("--baseline-disable-join-pipeline 需要指定对照 Worker 并对候选开启 Join pipeline")
     if args.concurrent_rounds < 1 or (args.concurrent_rounds != 1 and not args.concurrency):
@@ -578,6 +813,9 @@ def main():
     queries = list(source_queries(TRINO_484, args.trino_source.resolve(), scale))
     if args.query:
         queries = [entry for entry in queries if entry[0] in args.query]
+    if args.check_query_memory and (args.source_schema != "sf1" or
+                                    not {"q06", "q09", "q18", "q21"} <= {case[0] for case in queries}):
+        parser.error("--check-query-memory 需要 SF1 和 Q6、Q9、Q18、Q21")
     if not set(args.require_scan_aggregation) <= {name for name, _, _ in queries}:
         parser.error("--require-scan-aggregation 需要指定本轮执行的查询")
     if not set(args.require_final_aggregation) <= {name for name, _, _ in queries}:
@@ -607,32 +845,39 @@ def main():
         os.environ.pop(env_key, None)
     java_port, java_a, java_b, native_port, *baseline_ports = choose_ports(["127.0.0.1"] * (5 if baseline_worker else 4))
     java_endpoint, native_endpoint = (f"http://127.0.0.1:{port}" for port in (java_port, native_port))
-    repo = Path(__file__).resolve().parents[2]
+    # 冻结脚本也可能从仓内 test/localrun 启动，Git 路径限定从仓库根解释。
+    repo = subprocess.check_output(
+        ["git", "-C", str(Path(__file__).resolve().parent), "rev-parse", "--show-toplevel"], text=True).strip()
     started = time.monotonic()
     identity = {
         "trino_commit": TRINO_484, "worker_sha256": sha256(worker),
-        "worker_source_commit": subprocess.check_output(["git", "-C", str(repo), "rev-parse", "HEAD"], text=True).strip(),
+        "worker_source_commit": subprocess.check_output(["git", "-C", repo, "rev-parse", "HEAD"], text=True).strip(),
         "worker_source_dirty": bool(subprocess.check_output(
-            ["git", "-C", str(repo), "status", "--porcelain", "--untracked-files=all", "--",
-             "src", "CMakeLists.txt", "third_party", "tests"])),
+            ["git", "-C", repo, "status", "--porcelain", "--untracked-files=all", "--",
+             "src", "CMakeLists.txt", "cmake", "third_party", "tests", "deploy/java-reference"])),
         "checkout_status": subprocess.check_output(
-            ["git", "-C", str(repo), "status", "--porcelain", "--untracked-files=all"], text=True).splitlines(),
+            ["git", "-C", repo, "status", "--porcelain", "--untracked-files=all"], text=True).splitlines(),
         "runner_sha256": sha256(Path(__file__)),
+        "runtime_artifact_reader_sha256": sha256(Path(__file__).with_name("runtime_artifacts.py")),
         "source_schema": args.source_schema, "scale": scale, "decimal_mapping": "DECIMAL(12,2)",
         "scan_aggregation": os.environ.get("XDUCKDB_SCAN_AGGREGATION", "false"),
         "required_scan_aggregation": args.require_scan_aggregation,
         "final_aggregation": os.environ.get("XDUCKDB_FINAL_AGGREGATION", "false"),
         "required_final_aggregation": args.require_final_aggregation,
         "join_pipeline": os.environ.get("XDUCKDB_JOIN_PIPELINE", "false"),
+        "exchange_prefetch": os.environ.get("XDUCKDB_EXCHANGE_PREFETCH", "false"),
         "required_join_pipeline": args.require_join_pipeline,
         "required_join_aggregation": args.require_join_aggregation,
         "required_join_input_aggregation": args.require_join_input_aggregation,
+        "capture_task_timing": args.capture_task_timing,
+        "capture_exchange_timing": args.capture_exchange_timing,
         "exchange_request_bytes": int(os.environ.get("XDUCKDB_EXCHANGE_REQUEST_BYTES") or "65536"),
         "duckdb_resources": {
             key: os.environ.get(name) or default for key, name, default in (
                 ("memory_bytes", "XDUCKDB_DUCKDB_MEMORY_BYTES", "268435456"),
                 ("spill_bytes", "XDUCKDB_DUCKDB_SPILL_BYTES", "2147483648"),
                 ("active_tasks", "XDUCKDB_MAX_ACTIVE_TASKS", "16"),
+                ("hash_output_buffer_bytes", "XDUCKDB_HASH_OUTPUT_BUFFER_BYTES", "1048576"),
             )
         },
         "query_max_run_time_seconds": QUERY_RUN_LIMIT_SECONDS,
@@ -646,6 +891,7 @@ def main():
     }
     paired_passed = not baseline_worker
     concurrent_passed = not args.concurrency
+    memory_passed = not args.check_query_memory
     affinities = args.cpus or (None,) * 4
     coordinator_cpu, client_cpu, worker_a_cpu, worker_b_cpu = affinities
 
@@ -679,7 +925,7 @@ def main():
             if name != "java-coordinator":
                 java_pids.append(int((root / name / "data/var/run/launcher.pid").read_text()))
 
-        def start_native(topology, binary, port, expected_sha256):
+        def start_native(topology, binary, port, expected_sha256, expected_duckdb_sha256):
             directory = root / f"{topology}-coordinator"
             with on_cpu(coordinator_cpu):
                 start_trino(stack, launcher, directory, port, True,
@@ -693,24 +939,44 @@ def main():
             pids = []
             ports = {}
             digests = {}
-            for node, cpu in zip(sorted(NATIVE_NODES), (worker_a_cpu, worker_b_cpu)):
-                with on_cpu(cpu):
-                    process, worker_port = start_worker(stack, worker_args, node)
-                digest = sha256(Path(f"/proc/{process.pid}/exe"))
-                if digest != expected_sha256:
-                    raise RuntimeError(f"{topology}/{node}: running Worker differs from the input artifact")
-                digests[node] = digest
-                pids.append(process.pid)
-                ports[node] = worker_port
+            library_digests = {}
+            startup_identity = {"expected_worker_sha256": expected_sha256,
+                                "expected_duckdb_library_sha256": expected_duckdb_sha256, "workers": {}}
+            startup_path = root / f"{topology}-runtime.json"
+            try:
+                for node, cpu in zip(sorted(NATIVE_NODES), (worker_a_cpu, worker_b_cpu)):
+                    with on_cpu(cpu):
+                        process, worker_port = start_worker(stack, worker_args, node)
+                    digest = sha256(Path(f"/proc/{process.pid}/exe"))
+                    startup_identity["workers"][node] = {"worker_sha256": digest}
+                    if digest != expected_sha256:
+                        raise RuntimeError(f"{topology}/{node}: running Worker differs from the input artifact")
+                    try:
+                        library_digest = loaded_duckdb_sha256(process.pid)
+                    except (RuntimeError, OSError) as error:
+                        raise RuntimeError(f"{topology}/{node}: could not identify the loaded DuckDB library") from error
+                    startup_identity["workers"][node]["duckdb_library_sha256"] = library_digest
+                    if expected_duckdb_sha256 is None:
+                        expected_duckdb_sha256 = library_digest
+                    if library_digest != expected_duckdb_sha256:
+                        raise RuntimeError(f"{topology}/{node}: loaded DuckDB library SHA256 differs from the expected digest")
+                    digests[node] = digest
+                    library_digests[node] = library_digest
+                    pids.append(process.pid)
+                    ports[node] = worker_port
+            finally:
+                write_json(startup_path, startup_identity)
             wait_for_worker_nodes(endpoint, NATIVE_NODES, settle=6)
             identity.setdefault("running_worker_sha256", {})[topology] = digests
+            identity.setdefault("running_duckdb_library_sha256", {})[topology] = library_digests
             return endpoint, pids, ports
 
         wait_for_coordinator(java_endpoint, root / "java-coordinator")
         wait_for_worker_nodes(java_endpoint, {"java-a", "java-b"}, settle=2)
         fixture = make_fixture(java_endpoint, args.source_schema, write_timeout=args.fixture_timeout_seconds)
         write_json(root / "fixture.json", fixture)
-        _, native_pids, native_ports = start_native("native", worker, native_port, identity["worker_sha256"])
+        _, native_pids, native_ports = start_native(
+            "native", worker, native_port, identity["worker_sha256"], args.duckdb_library_sha256)
 
         outcomes = run_cases(java_endpoint, native_endpoint, queries, root,
                              capture_fragments=args.capture_fragments,
@@ -718,7 +984,8 @@ def main():
                              required_final_aggregation=args.require_final_aggregation,
                              required_join_pipeline=required_join_pipeline, required_join_aggregation=required_join_aggregation,
                              required_join_input_aggregation=required_join_input_aggregation,
-                             native_ports=native_ports)
+                             native_ports=native_ports, capture_task_timing=args.capture_task_timing,
+                             capture_exchange_timing=args.capture_exchange_timing)
         if args.concurrency and outcomes["PASS"] == len(queries):
             identity["concurrent"] = concurrent_queries(native_endpoint, native_pids, queries, root,
                                                         args.concurrency, args.concurrent_rounds)
@@ -728,9 +995,17 @@ def main():
             )
         elif args.concurrency:
             identity["concurrent"] = {"status": "SKIPPED_BY_GATE"}
+        if args.check_query_memory:
+            memory_status = (check_query_memory(java_endpoint, native_endpoint, native_ports, queries, root)
+                             if outcomes["PASS"] == len(queries) else "SKIPPED_BY_GATE")
+            identity["query_memory"] = {"status": memory_status}
+            memory_passed = memory_status == "PASS"
+            if memory_status != "SKIPPED_BY_GATE":
+                identity["query_memory"]["sha256"] = sha256(root / "query-memory.json")
         if baseline_worker and outcomes["PASS"] == len(queries):
             baseline_sha256 = sha256(baseline_worker)
-            baseline_endpoint, baseline_pids, _ = start_native("baseline", baseline_worker, baseline_ports[0], baseline_sha256)
+            baseline_endpoint, baseline_pids, _ = start_native(
+                "baseline", baseline_worker, baseline_ports[0], baseline_sha256, args.baseline_duckdb_library_sha256)
             topologies = {"java": (java_endpoint, java_pids), "baseline": (baseline_endpoint, baseline_pids),
                           "native": (native_endpoint, native_pids)}
             if args.cpus:
@@ -756,15 +1031,19 @@ def main():
         probe_results = run_probes(java_endpoint, native_endpoint, fixture, root, args.capture_fragments,
                                    args.probe_timeout_seconds)
         write_json(root / "probes.json", probe_results)
-        verify_fixture(java_endpoint, fixture)
+        verify_fixture(java_endpoint, fixture, evidence_path=root / "snapshot-readback.json")
 
+    files = ["fixture.json", "snapshot-readback.json", "probes.json", "probe-progress.jsonl", "cases.jsonl",
+             "native-runtime.json"]
+    if "baseline" in identity["running_worker_sha256"]:
+        files.append("baseline-runtime.json")
     write_json(root / "identity.json", {
         **identity, "counts": dict(outcomes), "cases": [name for name, _, _ in queries],
         "duration_seconds": round(time.monotonic() - started, 3),
-        "sha256": {name: sha256(root / name) for name in ("fixture.json", "probes.json", "cases.jsonl")},
+        "sha256": {name: sha256(root / name) for name in files},
     })
     return int(outcomes["PASS"] != len(queries) or any(probe["status"] != "PASS" for probe in probe_results)
-               or not paired_passed or not concurrent_passed)
+               or not paired_passed or not concurrent_passed or not memory_passed)
 
 
 if __name__ == "__main__":

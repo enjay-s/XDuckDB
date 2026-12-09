@@ -1,5 +1,6 @@
 #include "server/local_worker.hpp"
 #include "server/trino_node.hpp"
+#include "engine/duckdb_memory.hpp"
 #include "protocol/result_http.hpp"
 
 #include "duckdb.h"
@@ -110,6 +111,21 @@ void configure_s3(duckdb_database database, const std::string& prefix)
     }
 }
 
+void configure_spill(duckdb_database database, std::uint64_t bytes)
+{
+    // 固定版本打开实例时未将启动配置的溢写额度同步到 BufferManager。运行期 SET 会同步两处。
+    const auto sql = "SET GLOBAL max_temp_directory_size = '" + std::to_string(bytes) + "B'";
+    duckdb_connection connection = nullptr;
+    if (duckdb_connect(database, &connection) != DuckDBSuccess) {
+        throw std::runtime_error("Could not open DuckDB to set the spill limit");
+    }
+    duckdb_result result{};
+    const auto status = duckdb_query(connection, sql.c_str(), &result);
+    duckdb_destroy_result(&result);
+    duckdb_disconnect(&connection);
+    if (status != DuckDBSuccess) throw std::runtime_error("Could not set the DuckDB spill limit");
+}
+
 }
 
 int main(int argc, char** argv)
@@ -158,6 +174,12 @@ int main(int argc, char** argv)
         }
         const auto memory_bytes = positive_setting("XDUCKDB_DUCKDB_MEMORY_BYTES", 256 * 1024 * 1024,
                                                   INT64_MAX, " must be a positive byte count");
+        const auto allocation_bytes = positive_setting("XDUCKDB_DUCKDB_ALLOCATION_BYTES", 0,
+                                                       INT64_MAX, " must be a positive byte count");
+        const auto exchange_memory_bytes = positive_setting("XDUCKDB_EXCHANGE_MEMORY_BYTES", memory_bytes,
+                                                          INT64_MAX, " must be a positive byte count");
+        const auto query_memory_bytes = positive_setting("XDUCKDB_QUERY_MAX_MEMORY_PER_NODE_BYTES", exchange_memory_bytes,
+                                                        exchange_memory_bytes, " must be positive and at most the Exchange pool size");
         const auto active_task_limit = positive_setting("XDUCKDB_MAX_ACTIVE_TASKS",
                                                         xduckdb::server::default_active_tasks,
                                                         xduckdb::server::retained_task_limit,
@@ -165,6 +187,12 @@ int main(int argc, char** argv)
         const auto exchange_request_bytes = positive_setting("XDUCKDB_EXCHANGE_REQUEST_BYTES",
             xduckdb::protocol::default_exchange_request_bytes, xduckdb::protocol::result_buffer_bytes,
             " must be an integer from 1 to 1048576");
+        const auto hash_output_buffer_bytes = positive_setting("XDUCKDB_HASH_OUTPUT_BUFFER_BYTES",
+            xduckdb::protocol::result_buffer_bytes, xduckdb::server::max_hash_output_buffer_bytes,
+            " must be an integer from 1048576 to 16777216");
+        if (hash_output_buffer_bytes < xduckdb::protocol::result_buffer_bytes) {
+            throw std::invalid_argument("XDUCKDB_HASH_OUTPUT_BUFFER_BYTES must be an integer from 1048576 to 16777216");
+        }
         const auto spill_bytes = positive_setting("XDUCKDB_DUCKDB_SPILL_BYTES", 2ULL * 1024 * 1024 * 1024,
                                                  INT64_MAX, " must be a positive byte count");
         const auto async_threads = positive_setting("XDUCKDB_DUCKDB_ASYNC_THREADS", 4, 64,
@@ -175,28 +203,36 @@ int main(int argc, char** argv)
             throw std::invalid_argument("XDUCKDB_DUCKDB_SPILL_DIRECTORY must be an existing absolute directory");
         }
         const auto memory = std::to_string(memory_bytes) + "B";
-        const auto spill = std::to_string(spill_bytes) + "B";
         const auto async = std::to_string(async_threads);
         if (duckdb_create_config(&config) != DuckDBSuccess ||
             duckdb_set_config(config, "autoinstall_known_extensions", "false") != DuckDBSuccess ||
             duckdb_set_config(config, "autoload_known_extensions", "false") != DuckDBSuccess ||
             duckdb_set_config(config, "memory_limit", memory.c_str()) != DuckDBSuccess ||
-            duckdb_set_config(config, "max_temp_directory_size", spill.c_str()) != DuckDBSuccess ||
             (!spill_directory.empty() && duckdb_set_config(config, "temp_directory", spill_directory.c_str()) != DuckDBSuccess) ||
             duckdb_set_config(config, "threads", "1") != DuckDBSuccess ||
-            duckdb_set_config(config, "async_threads", async.c_str()) != DuckDBSuccess ||
-            duckdb_open_ext(nullptr, &database, config, nullptr) != DuckDBSuccess) {
+            duckdb_set_config(config, "async_threads", async.c_str()) != DuckDBSuccess) {
+            throw std::runtime_error("Could not configure DuckDB");
+        }
+        std::shared_ptr<xduckdb::engine::DuckDBMemoryBudget> allocation;
+        if (allocation_bytes != 0) {
+            allocation = std::make_shared<xduckdb::engine::DuckDBMemoryBudget>(allocation_bytes);
+            xduckdb::engine::DuckDBMemoryBudget::install(config, allocation);
+        }
+        if (duckdb_open_ext(nullptr, &database, config, nullptr) != DuckDBSuccess) {
             throw std::runtime_error("Could not start DuckDB");
         }
+        configure_spill(database, spill_bytes);
         const auto s3_prefix = environment("XDUCKDB_S3_PREFIX");
         if (!s3_prefix.empty()) {
             configure_s3(database, s3_prefix);
         }
         status = xduckdb::server::serve_local(database, argv[2], argv[3], port, node ? &*node : nullptr,
-                                             s3_prefix, memory_bytes, active_task_limit, exchange_request_bytes, shutdown,
+                                             s3_prefix, exchange_memory_bytes, query_memory_bytes, active_task_limit, exchange_request_bytes,
+                                             hash_output_buffer_bytes, shutdown, allocation.get(),
                                              boolean_setting("XDUCKDB_SCAN_AGGREGATION"),
                                              boolean_setting("XDUCKDB_FINAL_AGGREGATION"),
-                                             boolean_setting("XDUCKDB_JOIN_PIPELINE"));
+                                             boolean_setting("XDUCKDB_JOIN_PIPELINE"),
+                                             boolean_setting("XDUCKDB_EXCHANGE_PREFETCH"));
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
     }

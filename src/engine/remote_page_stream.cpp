@@ -14,6 +14,13 @@
 namespace xduckdb::engine {
 namespace {
 
+using Clock = std::chrono::steady_clock;
+
+std::chrono::nanoseconds elapsed(Clock::time_point start)
+{
+    return std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - start);
+}
+
 duckdb::LogicalType source_type(protocol::BlockType type)
 {
     using Type = duckdb::LogicalType;
@@ -49,7 +56,7 @@ struct RemotePageStream::State {
             columns.clear();
             if (page_index == pages.size()) {
                 pages.clear();
-                body.clear();
+                std::string{}.swap(body);
                 page_index = 0;
                 if (complete) return;
                 if (!input.interrupt_state || input.results_execution_mode != duckdb::AsyncResultsExecutionMode::TASK_EXECUTOR) {
@@ -59,12 +66,17 @@ struct RemotePageStream::State {
                 input.async_result = duckdb::AsyncResultType::BLOCKED;
                 return;
             }
-            columns = protocol::decode_projection(pages[page_index++]);
+            const auto decode_started = Clock::now();
+            const auto page = pages[page_index++];
+            columns = projection ? projection->decode(page) : protocol::decode_projection(page);
             protocol::require_projection_layout(columns, layout);
             row_count = std::visit([](const auto& column) { return column.size(); }, columns.front());
             position = 0;
+            work.decode += elapsed(decode_started);
+            ++work.pages;
         }
         // 字典或 RLE 的多个位置可能引用同一字符串，复制到 DuckDB 前限制展开后大小。
+        const auto chunk_started = Clock::now();
         auto remaining = protocol::result_buffer_bytes;
         const auto capacity = std::min<std::size_t>(output.GetCapacity(), row_count - position);
         std::size_t count = 0;
@@ -78,18 +90,22 @@ struct RemotePageStream::State {
         }
         write_projection_chunk(reinterpret_cast<duckdb_data_chunk>(&output), columns, position, count);
         position += count;
+        work.chunk += elapsed(chunk_started);
+        work.rows += count;
     }
 
     const std::vector<protocol::BlockType> layout;
     std::mutex mutex;
     std::string body;
     std::vector<std::string_view> pages;
+    const protocol::PageProjection* projection = nullptr;
     protocol::ProjectionPage columns;
     std::size_t page_index = 0;
     std::size_t row_count = 0;
     std::size_t position = 0;
     std::optional<duckdb::InterruptState> waiter;
     bool complete = false;
+    RemotePageWork work;
 };
 
 namespace {
@@ -167,7 +183,19 @@ bool RemotePageStream::waiting() const
     return state_->waiter.has_value();
 }
 
-void RemotePageStream::push(std::string body, std::uint64_t page_count)
+std::size_t RemotePageStream::retained_page_bytes() const
+{
+    const std::lock_guard<std::mutex> lock(state_->mutex);
+    return state_->body.size();
+}
+
+RemotePageWork RemotePageStream::work() const
+{
+    const std::lock_guard<std::mutex> lock(state_->mutex);
+    return state_->work;
+}
+
+void RemotePageStream::push(std::string body, std::uint64_t page_count, const protocol::PageProjection* projection)
 {
     std::optional<duckdb::InterruptState> waiter;
     {
@@ -176,10 +204,13 @@ void RemotePageStream::push(std::string body, std::uint64_t page_count)
             throw std::logic_error("RemoteSource input is not waiting for a response");
         }
         state_->body = std::move(body);
+        state_->projection = projection;
+        const auto framing_started = Clock::now();
         state_->pages = protocol::split_serialized_pages(state_->body);
         if (state_->pages.size() != page_count) {
             throw std::runtime_error("Trino RemoteSource token differs from the page count");
         }
+        state_->work.framing += elapsed(framing_started);
         waiter.swap(state_->waiter);
     }
     waiter->Callback();
@@ -212,5 +243,10 @@ void RemotePageStream::push(iceberg::ProjectedRows rows)
     }
     waiter->Callback();
 }
+
+RemoteQueryPipeline::RemoteQueryPipeline(duckdb_connection connection, const std::string& sql,
+                                         const std::vector<protocol::BlockType>& input_layout,
+                                         const std::vector<protocol::BlockType>& output_layout)
+    : output_layout_(output_layout), input_(connection, input_layout), pipeline_(connection, sql) {}
 
 }

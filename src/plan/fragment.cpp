@@ -1,4 +1,7 @@
-#include "plan/parser_internal.hpp"
+#include "plan/fragment.hpp"
+
+#include "plan/expression/parser.hpp"
+#include "plan/node/binding.hpp"
 
 namespace xduckdb::plan {
 
@@ -43,6 +46,12 @@ BigintScanPlan decode_bigint_scan_plan(std::string_view fragment, std::string_vi
         }
         scan = property(scan, "source");
     }
+    if (string_field(scan, "@type") == "limit") {
+        if (function != "SINGLE") {
+            throw std::invalid_argument("Expected single-buffer Trino Limit output");
+        }
+        return decode_limit(root, scan, layout, output, catalog_id);
+    }
     auto join_output_layout = layout;
     std::optional<ScanSymbol> unique_output;
     if (string_field(scan, "@type") == "assignUniqueId") {
@@ -76,6 +85,13 @@ BigintScanPlan decode_bigint_scan_plan(std::string_view fragment, std::string_vi
         plan.broadcast = broadcast;
         plan.remote_projection = std::move(projection);
         return plan;
+    }
+    if (auto window = bind_window(root, scan, layout)) {
+        window->buckets = std::move(buckets);
+        window->hash_channels = std::move(keys);
+        window->round_robin = round_robin;
+        window->broadcast = broadcast;
+        return std::move(*window);
     }
     if (auto grouped = decode_grouped_aggregation(root, scan, layout, catalog_id)) {
         const auto& aggregate = *grouped->grouped_aggregation;

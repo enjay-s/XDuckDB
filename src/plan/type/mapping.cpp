@@ -1,4 +1,4 @@
-#include "plan/types.hpp"
+#include "plan/type/mapping.hpp"
 
 #include <charconv>
 #include <stdexcept>
@@ -14,6 +14,7 @@ iceberg::ColumnProjection scan_type(std::string_view type)
     if (type == "varchar") return {0, ColumnType::varchar};
     if (type == "integer") return {0, ColumnType::integer};
     if (type == "date") return {0, ColumnType::date};
+    if (type == "boolean") return {0, ColumnType::boolean};
     constexpr std::string_view prefix = "decimal(";
     if (type.size() > prefix.size() && type.substr(0, prefix.size()) == prefix && type.back() == ')') {
         const auto comma = type.find(',', prefix.size());
@@ -35,7 +36,6 @@ iceberg::ColumnProjection scan_type(std::string_view type)
 BlockType block_type(std::string_view type)
 {
     if (type == "varbinary") return BlockType::variable_width;
-    if (type == "boolean") return BlockType::bit_array;
     const auto column = scan_type(type);
     using iceberg::ColumnType;
     switch (column.type) {
@@ -44,6 +44,7 @@ BlockType block_type(std::string_view type)
         case ColumnType::integer:
         case ColumnType::date: return BlockType::int_array;
         case ColumnType::decimal: return column.precision <= 18 ? BlockType::long_array : BlockType::int128_array;
+        case ColumnType::boolean: return BlockType::bit_array;
     }
     throw std::invalid_argument("Unsupported Trino Block type");
 }
@@ -53,11 +54,18 @@ ProjectionColumn numeric_block(std::string_view type, std::string_view data, std
     const auto projection = scan_type(type);
     auto block = decode_numeric_block(data, count);
     using iceberg::ColumnType;
-    const bool valid = (projection.type == ColumnType::date || projection.type == ColumnType::integer)
-        ? std::holds_alternative<Int32Column>(block)
-        : (projection.type == ColumnType::bigint || (projection.type == ColumnType::decimal && projection.precision <= 18))
-            ? std::holds_alternative<BigintColumn>(block)
-            : projection.type == ColumnType::decimal && std::holds_alternative<Int128Column>(block);
+    const bool valid = [&] {
+        switch (projection.type) {
+            case ColumnType::date:
+            case ColumnType::integer: return std::holds_alternative<Int32Column>(block);
+            case ColumnType::bigint: return std::holds_alternative<BigintColumn>(block);
+            case ColumnType::decimal: return projection.precision <= 18
+                ? std::holds_alternative<BigintColumn>(block) : std::holds_alternative<Int128Column>(block);
+            case ColumnType::boolean: return std::holds_alternative<BooleanColumn>(block);
+            case ColumnType::varchar: return false;
+        }
+        return false;
+    }();
     if (!valid) {
         throw std::invalid_argument("Trino numeric Block differs from its declared type");
     }

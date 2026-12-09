@@ -15,11 +15,46 @@ bool transient_page_status(int status)
     return status == 408 || status == 429 || status == 502 || status == 503 || status == 504;
 }
 
-task::RemoteFetch retry_request(const char* operation, const Result& response)
+task::RemoteFetch retry_request(const char* operation, const Result& response, std::string instance = {})
 {
     // 只保留固定的操作名和传输类别，避免把请求地址或响应正文带入 QueryInfo。
     auto reason = response ? "HTTP " + std::to_string(response->status) : to_string(response.error());
-    return {std::nullopt, std::string(operation) + ": " + reason};
+    return {std::nullopt, std::string(operation) + ": " + reason, std::move(instance)};
+}
+
+void report_producer_failure(std::string_view body, const std::string& producer, std::string_view instance)
+{
+    using namespace duckdb_yyjson;
+    std::unique_ptr<yyjson_doc, decltype(&yyjson_doc_free)> info(
+        yyjson_read(body.data(), body.size(), YYJSON_READ_NOFLAG), yyjson_doc_free);
+    const auto root = info ? yyjson_doc_get_root(info.get()) : nullptr;
+    const auto id = yyjson_obj_get(root, "taskInstanceId");
+    const auto state = yyjson_obj_get(root, "state");
+    const bool same_instance = (yyjson_is_uint(id) && std::to_string(yyjson_get_uint(id)) == instance) ||
+                               (yyjson_is_sint(id) && std::to_string(yyjson_get_sint(id)) == instance);
+    if (same_instance && yyjson_equals_str(yyjson_obj_get(root, "taskId"), producer.c_str()) &&
+        (yyjson_equals_str(state, "FAILED") || yyjson_equals_str(state, "FAILING"))) {
+        const auto error = yyjson_obj_get(yyjson_arr_get_first(yyjson_obj_get(root, "failures")), "errorCode");
+        const auto name = yyjson_obj_get(error, "name");
+        if (yyjson_equals_str(name, "NUMERIC_VALUE_OUT_OF_RANGE")) {
+            throw std::overflow_error("Trino upstream numeric overflow");
+        }
+        if (yyjson_equals_str(name, "DIVISION_BY_ZERO")) {
+            throw std::domain_error("Trino upstream division by zero");
+        }
+        // 下游 Task 的失败状态可能先到达 Coordinator。保留已核验的资源错误码，消息由本地生成。
+        if (yyjson_equals_str(yyjson_obj_get(error, "type"), "INSUFFICIENT_RESOURCES")) {
+            const auto code = yyjson_obj_get(error, "code");
+            using Kind = task::ResourceLimitExceeded::Kind;
+            if (yyjson_is_uint(code) && yyjson_get_uint(code) == 131079 && yyjson_equals_str(name, "EXCEEDED_LOCAL_MEMORY_LIMIT")) {
+                throw task::ResourceLimitExceeded("Trino upstream task exceeded its per-node memory limit", Kind::upstream_memory);
+            }
+            if (yyjson_is_uint(code) && yyjson_get_uint(code) == 131078 && yyjson_equals_str(name, "EXCEEDED_SPILL_LIMIT")) {
+                throw task::ResourceLimitExceeded("Trino upstream task exceeded its spill limit", Kind::upstream_spill);
+            }
+        }
+    }
+    throw std::runtime_error("Trino RemoteSource producer failed");
 }
 
 }
@@ -47,7 +82,7 @@ task::RemoteFetch fetch_remote(const server::TrinoNode& node, const protocol::Re
     std::string body;
     bool oversized = false;
     const auto response = producer.Get(path + "/" + std::to_string(token), headers, [&](const char* data, std::size_t size) {
-        constexpr auto limit = protocol::result_buffer_bytes + 16;
+        constexpr auto limit = protocol::max_result_response_bytes;
         if (size > limit - body.size()) {
             oversized = true;
             return false;
@@ -79,26 +114,26 @@ task::RemoteFetch fetch_remote(const server::TrinoNode& node, const protocol::Re
         throw std::runtime_error("Invalid Trino RemoteSource response");
     }
     if (failed == "true") {
-        const auto status = producer.Get("/v1/task/" + split.producer + "/status", headers);
-        if (!status || status->status == 503) {
-            return retry_request("task status GET", status);
-        }
-        using namespace duckdb_yyjson;
-        std::unique_ptr<yyjson_doc, decltype(&yyjson_doc_free)> info(
-            yyjson_read(status->body.data(), status->body.size(), YYJSON_READ_NOFLAG), yyjson_doc_free);
-        if (status->status == 200 && info) {
-            const auto root = yyjson_doc_get_root(info.get());
-            const auto task_instance = yyjson_obj_get(root, "taskInstanceId");
-            const auto error = yyjson_obj_get(yyjson_arr_get_first(yyjson_obj_get(root, "failures")), "errorCode");
-            if (yyjson_is_uint(task_instance) && std::to_string(yyjson_get_uint(task_instance)) == instance) {
-                const auto name = yyjson_obj_get(error, "name");
-                if (yyjson_equals_str(name, "NUMERIC_VALUE_OUT_OF_RANGE")) {
-                    throw std::overflow_error("Trino upstream numeric overflow");
-                }
-                if (yyjson_equals_str(name, "DIVISION_BY_ZERO")) {
-                    throw std::domain_error("Trino upstream division by zero");
-                }
+        std::string task_status;
+        bool status_oversized = false;
+        const auto status = producer.Get("/v1/task/" + split.producer + "/status", headers,
+                                         [&](const char* data, std::size_t size) {
+            constexpr std::size_t max_status_bytes = 64 * 1024;
+            if (size > max_status_bytes - task_status.size()) {
+                status_oversized = true;
+                return false;
             }
+            task_status.append(data, size);
+            return true;
+        });
+        if (status_oversized) {
+            throw std::runtime_error("Trino RemoteSource TaskStatus exceeds the byte limit");
+        }
+        if (!status || transient_page_status(status->status)) {
+            return retry_request("task status GET", status, instance);
+        }
+        if (status->status == 200) {
+            report_producer_failure(task_status, split.producer, instance);
         }
         throw std::runtime_error("Trino RemoteSource producer failed");
     }

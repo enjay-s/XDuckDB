@@ -56,8 +56,15 @@ struct OutputBuffers {
     std::bitset<max_output_partitions> consumers;
 };
 
-// 接收 Iceberg v2 Parquet 和 Direct Exchange split。无法落实的输入与访问合同直接报错。
+// 返回拥有自身存储的 Fragment 和 split 分配。此处只解码请求，Task 创建时才绑定 Fragment。
+// static_s3 表示使用部署提供的对象存储身份，Coordinator 下发的 FileIO 属性不参与访问授权。
 TaskUpdate decode_iceberg_task_update(std::string_view json, std::string_view catalog_id, bool static_s3 = false);
+
+// 校验单份 pipelined 输出描述。Task 核对固定输出布局，广播缓冲检查登记版本和封口。
 OutputBuffers decode_output_buffers(std::string_view json);
+
+// 从首包 Session 计算本节点的 Query Exchange 页额度。普通查询可降低 node_limit，
+// resource_overcommit 使用 node_capacity。Task 注册侧为同一 Query 复用首次确定的额度。
+std::uint64_t decode_query_memory_limit(std::string_view json, std::uint64_t node_limit, std::uint64_t node_capacity);
 
 }

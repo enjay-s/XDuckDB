@@ -1,20 +1,21 @@
 #include "engine/query_pipeline.hpp"
+#include "engine/duckdb_error.hpp"
 
 #include "duckdb/main/capi/capi_internal.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/main/query_result_stream.hpp"
 #include "duckdb/main/settings.hpp"
-#include "task/resource_limit.hpp"
 
 #include <optional>
 
 namespace xduckdb::engine {
 namespace {
 
-[[noreturn]] void throw_query_error(duckdb::ExceptionType type)
+[[noreturn]] void throw_query_error(const duckdb::ErrorData& error, std::string_view phase)
 {
+    const auto type = error.Type();
     if (type == duckdb::ExceptionType::OUT_OF_MEMORY) {
-        throw task::ResourceLimitExceeded("DuckDB exhausted its shared memory or spill budget");
+        check_duckdb_resource_error(DUCKDB_ERROR_OUT_OF_MEMORY, error.RawMessage().c_str(), phase);
     }
     if (type == duckdb::ExceptionType::OUT_OF_RANGE || type == duckdb::ExceptionType::DECIMAL ||
         type == duckdb::ExceptionType::CONVERSION) {
@@ -32,7 +33,7 @@ struct QueryPipeline::State {
         auto& prepared = *reinterpret_cast<duckdb::PreparedStatementWrapper*>(statement);
         auto query = prepared.statement->Submit(prepared.values);
         if (query->HasError()) {
-            throw_query_error(query->GetErrorType());
+            throw_query_error(query->GetErrorObject(), "pipeline submission");
         }
         stream = duckdb::make_uniq<duckdb::QueryResultStream<>>(std::move(query));
     }
@@ -70,7 +71,7 @@ QueryPipeline::QueryPipeline(duckdb_connection connection, const std::string& sq
     } statement;
     if (duckdb_prepare(connection, sql.c_str(), &statement.handle) != DuckDBSuccess) {
         const auto* prepared = reinterpret_cast<const duckdb::PreparedStatementWrapper*>(statement.handle);
-        if (prepared && prepared->error_data.HasError()) throw_query_error(prepared->error_data.Type());
+        if (prepared && prepared->error_data.HasError()) throw_query_error(prepared->error_data, "pipeline preparation");
         throw std::runtime_error("Could not prepare the DuckDB pipeline");
     }
     state_ = std::make_unique<State>(statement.handle);
@@ -98,7 +99,7 @@ QueryPipeline::Status QueryPipeline::step()
         case State::NOT_READY: return Status::running;
         case State::NO_TASKS_AVAILABLE:
         case State::BLOCKED: return Status::waiting;
-        case State::EXECUTION_ERROR: throw_query_error(stream.GetErrorType());
+        case State::EXECUTION_ERROR: throw_query_error(stream.GetErrorObject(), "pipeline execution");
     }
     throw std::logic_error("Unknown DuckDB query state");
 }

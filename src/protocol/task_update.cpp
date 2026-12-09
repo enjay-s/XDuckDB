@@ -4,7 +4,10 @@
 #include "protocol/ipv4.hpp"
 #include "protocol/json_fields.hpp"
 
+#include <algorithm>
+#include <array>
 #include <charconv>
+#include <cmath>
 #include <cstdlib>
 #include <memory>
 
@@ -14,6 +17,36 @@ namespace {
 
 using namespace duckdb_yyjson;
 using namespace json;
+
+std::uint64_t data_size(std::string_view text)
+{
+    constexpr std::string_view whitespace = " \t\n\r\f\v";
+    constexpr std::array<std::string_view, 7> units{"B", "kB", "MB", "GB", "TB", "PB", "EB"};
+    const auto invalid = [] { return std::invalid_argument("Invalid Trino query_max_memory_per_node"); };
+    const auto first = text.find_first_not_of(whitespace);
+    if (first == std::string_view::npos) throw invalid();
+    text = text.substr(first, text.find_last_not_of(whitespace) - first + 1);
+    const auto split = text.find_first_not_of("0123456789.");
+    if (split == std::string_view::npos || split == 0 || text.front() == '.' || text[split - 1] == '.') {
+        throw invalid();
+    }
+    const auto unit = text.find_first_not_of(whitespace, split);
+    const auto match = std::find(units.begin(), units.end(), text.substr(unit));
+    if (match == units.end()) throw invalid();
+    const auto multiplier = UINT64_C(1) << (10 * (match - units.begin()));
+    const auto end = text.data() + split;
+    if (text.substr(0, split).find('.') == std::string_view::npos) {
+        std::uint64_t integer = 0;
+        const auto parsed = std::from_chars(text.data(), end, integer);
+        if (parsed.ec != std::errc{} || parsed.ptr != end || integer > INT64_MAX / multiplier) throw invalid();
+        return integer * multiplier;
+    }
+    double quantity = 0;
+    const auto parsed = std::from_chars(text.data(), end, quantity, std::chars_format::fixed);
+    const auto rounded = std::floor(quantity * static_cast<double>(multiplier) + 0.5);
+    if (parsed.ec != std::errc{} || parsed.ptr != end || rounded > static_cast<double>(INT64_MAX)) throw invalid();
+    return std::min<std::uint64_t>(static_cast<std::uint64_t>(rounded), INT64_MAX);
+}
 
 IcebergSplit read_split(yyjson_val* scheduled, std::string_view node, std::string_view catalog)
 {
@@ -229,6 +262,30 @@ OutputBuffers decode_output_buffers(std::string_view json)
         throw std::invalid_argument("Expected finalized contiguous Trino output buffers");
     }
     return result;
+}
+
+std::uint64_t decode_query_memory_limit(std::string_view json, std::uint64_t node_limit, std::uint64_t node_capacity)
+{
+    std::unique_ptr<yyjson_doc, decltype(&yyjson_doc_free)> doc(
+        yyjson_read(json.data(), json.size(), YYJSON_READ_NOFLAG), yyjson_doc_free);
+    if (!doc) throw std::invalid_argument("Invalid Trino TaskUpdate JSON");
+    const auto session = yyjson_obj_get(yyjson_doc_get_root(doc.get()), "session");
+    if (!session) return node_limit;
+    const auto properties = yyjson_obj_get(session, "systemProperties");
+    if (!yyjson_is_obj(properties)) throw std::invalid_argument("Expected Trino session systemProperties");
+    const auto override = yyjson_obj_get(properties, "query_max_memory_per_node");
+    const auto limit = override ? std::min(node_limit, data_size(value_string(override, "query_max_memory_per_node")))
+                                : node_limit;
+    const auto overcommit = yyjson_obj_get(properties, "resource_overcommit");
+    if (overcommit) {
+        const auto value = value_string(overcommit, "resource_overcommit");
+        constexpr std::string_view enabled = "true";
+        if (std::equal(value.begin(), value.end(), enabled.begin(), enabled.end(),
+                       [](char actual, char expected) { return (actual | 0x20) == expected; })) {
+            return node_capacity;
+        }
+    }
+    return limit;
 }
 
 }

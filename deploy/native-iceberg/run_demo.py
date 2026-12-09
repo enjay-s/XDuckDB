@@ -5,6 +5,7 @@ from collections import Counter
 import json
 import os
 from pathlib import Path
+import re
 import secrets
 import socket
 import subprocess
@@ -16,7 +17,16 @@ from run_local_iceberg import sha256
 from run_tpch_iceberg import TRINO_484, make_fixture, run_cases, source_queries, verify_fixture, write_json
 from verify import execute, fetch
 from verify_native_scan import run_expected_failure, run_query
-from verify_projection_suite import wait_for_worker_nodes
+from verify_projection_suite import (
+    verify_iceberg_boolean,
+    verify_limits,
+    verify_set_operations,
+    verify_union_aggregations,
+    wait_for_worker_nodes,
+)
+
+
+NATIVE_WORKERS = ("native-a", "native-b")
 
 
 def wait_for_coordinator(endpoint):
@@ -34,10 +44,33 @@ def wait_for_coordinator(endpoint):
     raise TimeoutError("Trino coordinator did not start")
 
 
+def read_worker_artifacts(compose, env, *, nodes=NATIVE_WORKERS, require_matching=True):
+    """校验两台容器中实际运行的镜像、进程和映射的 DuckDB 库。"""
+    command = r"""
+        mapped=$(awk '$6 ~ /\/libduckdb\.so(\.[0-9]+)*$/ {print $5, $6, $7}' /proc/1/maps | sort -u)
+        set -- $mapped
+        [ "$#" -eq 2 ]
+        [ "$(stat -Lc %i "$2")" = "$1" ]
+        sha256sum /proc/1/exe "$2"
+    """
+    runtime = {}
+    for node in nodes:
+        images = json.loads(subprocess.check_output(
+            [*compose, "images", "--format", "json", node], env=env, text=True, timeout=15))
+        if len(images) != 1 or not re.fullmatch(r"sha256:[0-9a-f]{64}", images[0].get("ID", "")):
+            raise RuntimeError(f"{node}: could not identify its Compose image")
+        output = subprocess.check_output(
+            [*compose, "exec", "-T", node, "sh", "-ec", command], env=env, text=True, timeout=30)
+        digests = [line.split(maxsplit=1)[0] for line in output.splitlines()]
+        if len(digests) != 2 or not all(re.fullmatch(r"[0-9a-f]{64}", digest) for digest in digests):
+            raise RuntimeError(f"{node}: invalid Worker artifact digests")
+        runtime[node] = {"image_id": images[0]["ID"], "worker_sha256": digests[0], "duckdb_library_sha256": digests[1]}
+    if require_matching and len({tuple(artifact.items()) for artifact in runtime.values()}) != 1:
+        raise RuntimeError("The two running Workers use different artifacts")
+    return runtime
+
+
 def verify(java, native):
-    wait_for_coordinator(java)
-    wait_for_coordinator(native)
-    wait_for_worker_nodes(native, {"native-a", "native-b"}, settle=6)
     table = "lake.demo.orders"
     deadline = time.monotonic() + 45
     while True:
@@ -74,16 +107,22 @@ def verify(java, native):
     if any(state != "FINISHED" or result["task_endpoints"][task_id] != f"http://{addresses[node]}:8080/v1/task/{task_id}"
            for _, task_id, node, state in tasks) or {row[1] for row in result["exchange_consumers"]} != set(addresses):
         raise RuntimeError("Native Task endpoints or Exchange routes differ")
+    endpoints = {node: f"http://{address}:8080" for node, address in addresses.items()}
+    limits = verify_limits(java, native, source, endpoints)
+    unions = verify_union_aggregations(java, native, source, endpoints)
+    sets = verify_set_operations(java, native, source, endpoints)
+    boolean = verify_iceberg_boolean(java, native, "lake.demo", "orders", endpoints)
     denied = run_expected_failure(native, f"INSERT INTO {table} VALUES (99, 99)", "PERMISSION_DENIED")
     _, after = execute(java, snapshot_query)
     if after != before:
         raise RuntimeError("Read-only verification changed the Iceberg snapshot")
     return {"snapshot_id": snapshot_id, "source_files": [row[0] for row in files],
-            "java_query_id": java_id, "write_denied": denied, "native": result}
+            "java_query_id": java_id, "write_denied": denied, "native": result,
+            "limits": limits, "union_aggregations": unions, "set_operations": sets, "iceberg_boolean": boolean}
 
 
 def verify_shutdown(compose, env, endpoint):
-    workers = ("native-a", "native-b")
+    workers = NATIVE_WORKERS
     observed = set()
     # 保留第二台 Worker，避免验证查询因活跃节点数为零而在 Coordinator 排队。
     with subprocess.Popen([*compose, "stop", workers[0]], env=env) as stopping:
@@ -146,35 +185,53 @@ def main():
                XDUCKDB_FIXTURE_S3_CONFIG=str(s3_config), XDUCKDB_NATIVE_PORT=str(native_port),
                XDUCKDB_JAVA_PORT=str(java_port), BUILD_JOBS=str(args.build_jobs))
     compose = [*args.compose, "-p", project, "-f", str(Path(__file__).with_name("compose.yaml").resolve())]
+    verified = False
     try:
         if not args.skip_build:
             subprocess.run([*compose, "build", "native-a"], env=env, check=True)
         subprocess.run([*compose, "up", "-d", "--no-build"], env=env, check=True)
         java_endpoint = f"http://127.0.0.1:{java_port}"
         native_endpoint = f"http://127.0.0.1:{native_port}"
+        wait_for_coordinator(java_endpoint)
+        wait_for_coordinator(native_endpoint)
+        wait_for_worker_nodes(native_endpoint, set(NATIVE_WORKERS), settle=6)
+        runtime = read_worker_artifacts(compose, env)
+        write_json(root / "worker-runtime.json", runtime)
         result = verify(java_endpoint, native_endpoint)
         images = subprocess.check_output([*compose, "images", "--format", "json"], env=env, text=True)
         result["images"] = json.loads(images)
+        result["worker_runtime"] = runtime
         if queries:
             fixture = make_fixture(java_endpoint, source_schema)
             write_json(root / "fixture.json", fixture)
             outcomes = run_cases(java_endpoint, native_endpoint, queries, root)
-            verify_fixture(java_endpoint, fixture)
+            verify_fixture(java_endpoint, fixture, evidence_path=root / "snapshot-readback.json")
             result["tpch"] = {
                 "trino_commit": TRINO_484, "scale": scale, "counts": dict(outcomes),
-                "sha256": {name: sha256(root / name) for name in ("fixture.json", "cases.jsonl")},
+                "sha256": {name: sha256(root / name)
+                           for name in ("fixture.json", "cases.jsonl", "snapshot-readback.json")},
             }
+        if read_worker_artifacts(compose, env) != runtime:
+            raise RuntimeError("Running Worker artifacts changed during the Compose comparison")
         result["shutdown"] = verify_shutdown(compose, env, native_endpoint)
         write_json(root / "result.json", result)
         if result["shutdown"] != {"coordinator_observed": ["native-a"],
                                   "exit_codes": {"native-a": 0, "native-b": 0}}:
             raise RuntimeError(f"Native Worker shutdown failed: {result['shutdown']}")
         print(f"{result['native']['query_id']}: three stages, six Native Tasks and six Java-matched rows")
+        print(f"{len(result['limits'])} 条 LIMIT 和 {len(result['union_aggregations'])} 条 UNION ALL 与 Java 一致")
+        print(f"{len(result['set_operations'])} 条集合运算与 Java 一致")
         if queries and outcomes["PASS"] != len(queries):
             raise RuntimeError(f"TPC-H comparison failed: {dict(outcomes)}")
+        verified = True
     finally:
         try:
             subprocess.run([*compose, "down", "--volumes"], env=env, check=True, timeout=90)
+        except (OSError, subprocess.SubprocessError) as error:
+            # 查询已经失败时，保留原异常并记录清理失败，便于按项目恢复。
+            print(f"{project}: Compose down --volumes 失败 ({type(error).__name__})", file=sys.stderr)
+            if verified:
+                raise
         finally:
             s3_config.unlink()
 

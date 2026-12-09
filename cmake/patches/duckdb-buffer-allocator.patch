@@ -1,0 +1,33 @@
+--- a/src/storage/standard_buffer_manager.cpp
++++ b/src/storage/standard_buffer_manager.cpp
+@@ -800 +800,2 @@
+-	// We rely on manual tracking of this one. :(
++	auto result = BlockAllocator::Get(data.manager.db).AllocateData(size);
++	// 分配成功后由 BufferAllocatorFree 归还；底层失败时由 reservation 回滚。
+@@ -802 +803 @@
+-	return BlockAllocator::Get(data.manager.db).AllocateData(size);
++	return result;
+@@ -814,0 +816,3 @@
++	if (!pointer) {
++		return nullptr;
++	}
+@@ -819,5 +823,14 @@
+-	BufferPoolReservation r(MemoryTag::ALLOCATOR, data.manager.GetBufferPool());
+-	r.size = old_size;
+-	r.Resize(size);
+-	r.size = 0;
+-	return BlockAllocator::Get(data.manager.db).ReallocateData(pointer, old_size, size);
++	auto &allocator = BlockAllocator::Get(data.manager.db);
++	if (size > old_size) {
++		const auto growth = size - old_size;
++		auto reservation = data.manager.EvictBlocksOrThrow(QueryContext(), MemoryTag::ALLOCATOR, growth, nullptr,
++		                                                   "failed to grow data by %s%s",
++		                                                   StringUtil::BytesToHumanReadableString(growth));
++		auto result = allocator.ReallocateData(pointer, old_size, size);
++		reservation.size = 0;
++		return result;
++	}
++	auto result = allocator.ReallocateData(pointer, old_size, size);
++	// 缩容成功后才归还差额。
++	data.manager.GetBufferPool().UpdateUsedMemory(MemoryTag::ALLOCATOR, -UnsafeNumericCast<int64_t>(old_size - size));
++	return result;

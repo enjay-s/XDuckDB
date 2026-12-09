@@ -1,4 +1,5 @@
 #include "engine/temporary_table.hpp"
+#include "engine/duckdb_error.hpp"
 
 #include "task/resource_limit.hpp"
 
@@ -14,12 +15,16 @@ using namespace protocol;
 // Appender 的暂存分配独立于 DuckDB Buffer Manager，按批提交。
 constexpr std::size_t batch_bytes = 1024 * 1024;
 
-[[noreturn]] void duckdb_failure(duckdb_error_type type, const char* operation)
+[[noreturn]] void result_failure(duckdb_result& result, const char* phase)
 {
-    if (type == DUCKDB_ERROR_OUT_OF_MEMORY) {
-        throw task::ResourceLimitExceeded("DuckDB exhausted its shared memory or spill budget");
+    try {
+        check_duckdb_resource_error(duckdb_result_error_type(&result), duckdb_result_error(&result), phase);
+    } catch (...) {
+        duckdb_destroy_result(&result);
+        throw;
     }
-    throw std::runtime_error(operation);
+    duckdb_destroy_result(&result);
+    throw std::runtime_error(std::string("DuckDB ") + phase + " failed");
 }
 
 struct StorageType {
@@ -84,11 +89,10 @@ TemporaryTable::TemporaryTable(duckdb_connection connection, const std::string& 
     sql += ')';
     duckdb_result result{};
     const auto status = duckdb_query(connection, sql.c_str(), &result);
-    const auto error = duckdb_result_error_type(&result);
-    duckdb_destroy_result(&result);
     if (status != DuckDBSuccess) {
-        duckdb_failure(error, "Could not create a DuckDB temporary input table");
+        result_failure(result, "temporary table creation");
     }
+    duckdb_destroy_result(&result);
     std::vector<duckdb_logical_type> types;
     types.reserve(layout_.size());
     for (const auto type : layout_) {
@@ -146,7 +150,7 @@ void TemporaryTable::append(const ProjectionPage& page)
         }
         write_projection_chunk(chunk, page, start, count);
         if (duckdb_append_data_chunk(appender_, chunk) != DuckDBSuccess) {
-            fail("Could not append a DuckDB temporary input chunk");
+            fail("temporary input append");
         }
         start += count;
     }
@@ -155,7 +159,7 @@ void TemporaryTable::append(const ProjectionPage& page)
 void TemporaryTable::flush()
 {
     if (duckdb_appender_flush(appender_) != DuckDBSuccess) {
-        fail("Could not flush DuckDB temporary input");
+        fail("temporary input flush");
     }
     pending_bytes_ = 0;
 }
@@ -171,9 +175,14 @@ void TemporaryTable::finish()
 void TemporaryTable::fail(const char* operation)
 {
     auto error = duckdb_appender_error_data(appender_);
-    const auto type = duckdb_error_data_error_type(error);
+    try {
+        check_duckdb_resource_error(duckdb_error_data_error_type(error), duckdb_error_data_message(error), operation);
+    } catch (...) {
+        duckdb_destroy_error_data(&error);
+        throw;
+    }
     duckdb_destroy_error_data(&error);
-    duckdb_failure(type, operation);
+    throw std::runtime_error(std::string("DuckDB ") + operation + " failed");
 }
 
 ProjectionStream::ProjectionStream(duckdb_connection connection, const std::string& sql,
@@ -181,15 +190,20 @@ ProjectionStream::ProjectionStream(duckdb_connection connection, const std::stri
     : layout_(std::move(layout))
 {
     duckdb_prepared_statement prepared = nullptr;
-    auto status = duckdb_prepare(connection, sql.c_str(), &prepared);
-    if (status == DuckDBSuccess) {
-        status = duckdb_execute_prepared_streaming(prepared, &result_);
+    if (duckdb_prepare(connection, sql.c_str(), &prepared) != DuckDBSuccess) {
+        try {
+            check_duckdb_prepare_resource_error(prepared, "local operator preparation");
+        } catch (...) {
+            duckdb_destroy_prepare(&prepared);
+            throw;
+        }
+        duckdb_destroy_prepare(&prepared);
+        throw std::runtime_error("DuckDB local operator preparation failed");
     }
+    const auto status = duckdb_execute_prepared_streaming(prepared, &result_);
     duckdb_destroy_prepare(&prepared);
     if (status != DuckDBSuccess) {
-        const auto error = duckdb_result_error_type(&result_);
-        duckdb_destroy_result(&result_);
-        duckdb_failure(error, "DuckDB could not execute the local operator");
+        result_failure(result_, "local operator execution");
     }
 }
 
@@ -204,8 +218,9 @@ std::optional<iceberg::ProjectedRows> ProjectionStream::next()
     duckdb_destroy_data_chunk(&chunk_.handle);
     chunk_.handle = duckdb_fetch_chunk(result_);
     if (!chunk_.handle) {
-        if (duckdb_result_error(&result_)) {
-            duckdb_failure(duckdb_result_error_type(&result_), "DuckDB operator failed while fetching a chunk");
+        if (const auto error = duckdb_result_error(&result_)) {
+            check_duckdb_resource_error(duckdb_result_error_type(&result_), error, "local operator read");
+            throw std::runtime_error("DuckDB local operator read failed");
         }
         return std::nullopt;
     }

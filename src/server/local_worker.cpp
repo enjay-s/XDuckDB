@@ -3,6 +3,7 @@
 
 #include "duckdb.h"
 #include "httplib.hpp"
+#include "engine/duckdb_memory.hpp"
 #include "exchange/direct_exchange_client.hpp"
 #include "protocol/bigint_page.hpp"
 #include "protocol/result_http.hpp"
@@ -26,6 +27,8 @@
 #include <stdexcept>
 #include <thread>
 #include <unordered_map>
+#include <utility>
+#include <vector>
 
 namespace xduckdb::server {
 namespace {
@@ -107,7 +110,8 @@ public:
         response.set_header("X-XDuckDB-Unavailable-Reason", names_[reason]);
     }
 
-    void send(Response& response) const
+    void send(Response& response, std::uint64_t prefetch_inflight_bytes,
+              const engine::DuckDBMemoryBudget* allocation) const
     {
         std::ostringstream body;
         body << R"({"task_http_503":{)";
@@ -115,7 +119,12 @@ public:
             if (index != 0) body << ',';
             body << std::quoted(names_[index]) << ':' << counts_[index].load(std::memory_order_relaxed);
         }
-        body << "}}";
+        body << "},\"exchange_prefetch_inflight_bytes\":" << prefetch_inflight_bytes;
+        if (allocation) {
+            body << ",\"duckdb_allocation_limit_bytes\":" << allocation->limit()
+                 << ",\"duckdb_allocation_reserved_bytes\":" << allocation->reserved();
+        }
+        body << '}';
         response.set_content(body.str(), "application/json");
     }
 
@@ -125,18 +134,12 @@ private:
     std::array<std::atomic<std::uint64_t>, names_.size()> counts_;
 };
 
-bool terminal(ScanState state)
-{
-    return state == ScanState::finished || state == ScanState::canceled || state == ScanState::failed;
-}
-
 const char* state_name(ScanState state)
 {
     switch (state) {
         case ScanState::waiting_for_input:
         case ScanState::running:
         case ScanState::ready_for_remote:
-        case ScanState::waiting_for_remote:
         case ScanState::waiting_for_scan:
         case ScanState::blocked_on_output:
             return "RUNNING";
@@ -146,6 +149,8 @@ const char* state_name(ScanState state)
             return "FINISHED";
         case ScanState::canceled:
             return "CANCELED";
+        case ScanState::aborted:
+            return "ABORTED";
         case ScanState::failed:
             return "FAILED";
     }
@@ -208,17 +213,29 @@ struct TaskWire {
     std::string id;
     std::uint64_t version = 0;
     std::uint64_t buffer_version = 0;
+    std::size_t page_memory = 0;
+    std::size_t peak_page_memory = 0;
     WallClock::time_point created = WallClock::now();
     Clock::time_point admitted = Clock::now();
     std::optional<Clock::time_point> first_start;
     std::optional<Clock::time_point> end;
     Nanoseconds scheduled{0};
     Nanoseconds cpu{0};
+    Nanoseconds output_blocked{0};
+    std::optional<Clock::time_point> output_blocked_since;
 
     // 用同一时间锚点生成 Task 的 UTC 时间，持续时间用单调时钟计算。
     std::string timestamp(Clock::time_point time) const
     {
         return instant(created + std::chrono::duration_cast<WallClock::duration>(time - admitted));
+    }
+
+    void resume_output(Clock::time_point now)
+    {
+        if (output_blocked_since) {
+            output_blocked += std::chrono::duration_cast<Nanoseconds>(now - *output_blocked_since);
+            output_blocked_since.reset();
+        }
     }
 };
 
@@ -232,6 +249,7 @@ struct TaskReadback {
     std::size_t pipeline_aggregations;
     bool join_aggregation;
     bool join_input_aggregation;
+    std::string timing;
 
     static void set_engine_headers(Response& response, std::uint64_t splits, bool final, std::size_t joins,
                                    std::size_t aggregations, bool join_aggregation, bool join_input_aggregation)
@@ -248,12 +266,14 @@ struct TaskReadback {
     {
         set_engine_headers(response, scan_aggregation_splits, final_aggregation, pipeline_joins, pipeline_aggregations,
                            join_aggregation, join_input_aggregation);
+        if (!status_only) response.set_header("X-XDuckDB-Task-Timing", timing);
         response.set_content(status_only ? status : info, "application/json");
     }
 };
 
 class Connection {
 public:
+    Connection() = default;
     explicit Connection(duckdb_database database)
     {
         if (duckdb_connect(database, &handle) != DuckDBSuccess) {
@@ -267,28 +287,101 @@ public:
     duckdb_connection handle = nullptr;
 };
 
+struct QueryPageMemory {
+    explicit QueryPageMemory(std::uint64_t bytes) : limit(bytes) {}
+    const std::uint64_t limit;
+    std::uint64_t reserved = 0;
+    std::uint64_t receiving = 0;
+};
+
+struct NodePageMemory {
+    explicit NodePageMemory(std::uint64_t bytes) : limit(bytes) {}
+    const std::uint64_t limit;
+    // 节点、查询及 Task 余额在同一把锁下记账。禁止持锁执行算子或清理。
+    std::mutex mutex;
+    std::uint64_t reserved = 0;
+    std::uint64_t receiving = 0;
+};
+
 struct TaskEntry {
     TaskEntry(duckdb_database database, const std::string& catalog_id, const std::filesystem::path& warehouse,
               std::string_view request, std::string id, std::uint64_t buffer_version, std::int64_t instance,
               task::FetchRemote fetch, const std::string& s3_prefix, bool scan_aggregation, bool final_aggregation,
-              bool join_pipeline, const TrinoNode* node, int port)
+              bool join_pipeline, const TrinoNode* node, int port, std::size_t hash_output_buffer_bytes,
+              NodePageMemory& node_memory, std::shared_ptr<QueryPageMemory> query_memory, bool exchange_prefetch)
         : connection(database), scan(connection.handle, catalog_id, warehouse, request, protocol::result_buffer_bytes,
-                                     id, std::move(fetch), s3_prefix, database, scan_aggregation, final_aggregation, join_pipeline),
+                                     id, std::move(fetch), s3_prefix, database, scan_aggregation, final_aggregation,
+                                     join_pipeline, hash_output_buffer_bytes, exchange_prefetch),
           wire{std::move(id), 1, buffer_version}, instance_id(std::to_string(instance)),
           node_id(node ? std::string_view(node->id()) : std::string_view{}),
-          worker_uri(node ? node->uri(port) : std::string{}) {}
+          worker_uri(node ? node->uri(port) : std::string{}), query_memory(std::move(query_memory)),
+          node_memory_(node_memory) {}
 
-    void changed()
+    TaskEntry(std::string id, std::int64_t instance, const TrinoNode& node, int port, NodePageMemory& node_memory,
+              bool abort)
+        : scan(abort ? ScanState::aborted : ScanState::canceled),
+          wire{std::move(id), 1, 0}, instance_id(std::to_string(instance)), node_id(node.id()),
+          worker_uri(node.uri(port)), node_memory_(node_memory)
     {
+        wire.end = wire.admitted;
+        finished_at.store(wire.end->time_since_epoch().count());
+        publish_readback();
+    }
+
+    ~TaskEntry()
+    {
+        if (receiving_) release_prefetch();
+        if (query_memory && wire.page_memory != 0) reserve_page_memory(0);
+    }
+
+    bool reserve_prefetch()
+    {
+        const std::lock_guard<std::mutex> lock(node_memory_.mutex);
+        constexpr auto bytes = protocol::max_result_response_bytes;
+        // 给按需拉取和结果输出保留空间。空间不足时仍可按旧路径推进。
+        constexpr auto headroom = 2 * bytes;
+        if (!query_memory || receiving_ ||
+            node_memory_.limit - node_memory_.reserved - node_memory_.receiving < headroom ||
+            query_memory->limit - query_memory->reserved - query_memory->receiving < headroom) return false;
+        query_memory->receiving += bytes;
+        node_memory_.receiving += bytes;
+        receiving_ = true;
+        return true;
+    }
+
+    void finish_prefetch()
+    {
+        if (ended()) {
+            release_prefetch();
+            return;
+        }
+        changed(true);
+    }
+
+    void changed(bool received = false)
+    {
+        refresh_page_memory(received);
+        const auto now = Clock::now();
+        if (scan.state() == ScanState::blocked_on_output) {
+            if (!wire.output_blocked_since) wire.output_blocked_since = now;
+        } else {
+            wire.resume_output(now);
+        }
         if (terminal(scan.state()) && !ended()) {
             connection.close();
             wire.end = Clock::now();
             finished_at.store(wire.end->time_since_epoch().count());
         }
-        ++wire.version;
-        updated.notify_all();
+        advance_version();
     }
 
+    void pages_changed()
+    {
+        if (refresh_page_memory()) advance_version();
+    }
+
+    // 调用方持有节点额度锁，读取时不获取 Task 锁。
+    std::size_t page_memory() const { return wire.page_memory; }
     bool ended() const { return finished_at.load() != 0; }
 
     TaskReadback make_readback() const;
@@ -300,21 +393,87 @@ struct TaskEntry {
     std::string instance_id;
     const std::string_view node_id;
     const std::string worker_uri;
+    const std::shared_ptr<QueryPageMemory> query_memory;
     Clock::time_point last_readback{};
     std::shared_ptr<const TaskReadback> readback;
     std::mutex mutex;
     std::condition_variable updated;
     std::atomic<Clock::duration::rep> finished_at{0};
     bool scheduled = false;
+    bool prefetch_scheduled = false;
+
+private:
+    enum class PageQuota { available, query, node };
+
+    void release_prefetch_locked()
+    {
+        query_memory->receiving -= protocol::max_result_response_bytes;
+        node_memory_.receiving -= protocol::max_result_response_bytes;
+        receiving_ = false;
+    }
+
+    void release_prefetch()
+    {
+        const std::lock_guard<std::mutex> lock(node_memory_.mutex);
+        release_prefetch_locked();
+    }
+
+    PageQuota reserve_page_memory(std::size_t bytes, bool received = false)
+    {
+        const std::lock_guard<std::mutex> lock(node_memory_.mutex);
+        if (query_memory) {
+            if (received) release_prefetch_locked();
+            const auto in_query = query_memory->reserved - wire.page_memory;
+            const auto on_node = node_memory_.reserved - wire.page_memory;
+            if (bytes > query_memory->limit - in_query - query_memory->receiving) return PageQuota::query;
+            if (bytes > node_memory_.limit - on_node - node_memory_.receiving) return PageQuota::node;
+            query_memory->reserved = in_query + bytes;
+            node_memory_.reserved = on_node + bytes;
+        }
+        wire.page_memory = bytes;
+        wire.peak_page_memory = std::max(wire.peak_page_memory, bytes);
+        return PageQuota::available;
+    }
+
+    bool refresh_page_memory(bool received = false)
+    {
+        const auto bytes = scan.retained_page_bytes();
+        if (bytes == wire.page_memory && !received) return false;
+        const auto quota = reserve_page_memory(bytes, received);
+        if (quota != PageQuota::available) {
+            // 算子和取页均在释放 Task 锁前结算，超限的页不会发布到 HTTP 响应。
+            scan.fail_resource(quota == PageQuota::query
+                ? "Query exceeded its per-node memory limit of " + std::to_string(query_memory->limit) +
+                    " bytes for retained Exchange pages"
+                : "Worker exceeded its Exchange memory limit of " + std::to_string(node_memory_.limit) + " bytes");
+            reserve_page_memory(0);
+        }
+        return true;
+    }
+
+    void advance_version()
+    {
+        ++wire.version;
+        updated.notify_all();
+    }
+
+    NodePageMemory& node_memory_;
+    bool receiving_ = false;
 };
 
 class TaskScheduler {
 public:
+    explicit TaskScheduler(bool enable_prefetch)
+    {
+        if (enable_prefetch) prefetch_.emplace(2);
+    }
+
     void stop()
     {
         // 首先拒绝新的计算作业，再回收所有可能唤醒计算的 I/O 作业。
         compute_.stop();
         exchange_.stop();
+        if (prefetch_) prefetch_->stop();
     }
 
     // 调用方持有 Task 锁，同一 Task 最多登记一个作业。
@@ -325,6 +484,7 @@ public:
             return;
         }
         const bool fetch = state == ScanState::ready_for_remote;
+        if (fetch) delay = std::max(delay, task->scan.remote_retry_delay());
         (fetch ? exchange_ : compute_).submit([this, task, fetch] {
             std::unique_lock<std::mutex> lock(task->mutex);
             const auto current = task->scan.state();
@@ -336,6 +496,7 @@ public:
                 task->scan.fetch_remote_page(lock);
             } else {
                 const auto started = Clock::now();
+                task->wire.resume_output(started);
                 if (!task->wire.first_start) {
                     task->wire.first_start = started;
                 }
@@ -364,18 +525,33 @@ public:
             }
             if (next == ScanState::running || next == ScanState::ready_for_remote) {
                 schedule(task);
-            } else if (next == ScanState::waiting_for_remote) {
-                schedule(task, std::chrono::milliseconds(25));
             } else if (next == ScanState::waiting_for_scan) {
                 schedule(task, std::chrono::milliseconds(2));
             }
         }, delay);
         task->scheduled = true;
+        if (fetch && prefetch_ && !task->prefetch_scheduled && task->scan.can_prefetch()) {
+            task->prefetch_scheduled = true;
+            prefetch_->submit([this, task] {
+                std::unique_lock<std::mutex> lock(task->mutex);
+                const auto state = task->scan.state();
+                if (!terminal(state) && state != ScanState::draining && task->scan.can_prefetch() &&
+                    task->reserve_prefetch()) {
+                    task->scan.prefetch_remote_page(lock);
+                    const bool ended = task->ended();
+                    task->finish_prefetch();
+                    if (!ended && task->ended()) task->publish_readback();
+                }
+                task->prefetch_scheduled = false;
+                if (task->scan.state() == ScanState::waiting_for_input) schedule(task);
+            }, std::chrono::milliseconds(0));
+        }
     }
 
 private:
     task::Executor compute_{2};
     task::Executor exchange_{4};
+    std::optional<task::Executor> prefetch_;
 };
 
 std::string task_status(const task::ScanTask& scan, const TaskWire& wire, std::string_view node,
@@ -398,7 +574,13 @@ std::string task_status(const task::ScanTask& scan, const TaskWire& wire, std::s
     } else if (!scan.resource_failure().empty()) {
         // 消息由执行器的固定资源错误产生，不包含输入数据或存储地址。
         json << R"([{"type":"XDuckDBResourceLimit","message":)" << std::quoted(scan.resource_failure())
-             << R"(,"suppressed":[],"stack":[],"errorCode":{"code":131079,"name":"EXCEEDED_LOCAL_MEMORY_LIMIT","type":"INSUFFICIENT_RESOURCES"}}])";
+             << R"(,"suppressed":[],"stack":[],"errorCode":)";
+        if (scan.resource_failure_kind() == task::ResourceLimitExceeded::Kind::duckdb_spill ||
+            scan.resource_failure_kind() == task::ResourceLimitExceeded::Kind::upstream_spill) {
+            json << R"({"code":131078,"name":"EXCEEDED_SPILL_LIMIT","type":"INSUFFICIENT_RESOURCES"}}])";
+        } else {
+            json << R"({"code":131079,"name":"EXCEEDED_LOCAL_MEMORY_LIMIT","type":"INSUFFICIENT_RESOURCES"}}])";
+        }
     } else if (scan.state() == ScanState::failed) {
         json << R"([{"type":"XDuckDBScanFailure","message":"Native Iceberg scan failed","suppressed":[],"stack":[]}])";
     } else {
@@ -411,8 +593,9 @@ std::string task_status(const task::ScanTask& scan, const TaskWire& wire, std::s
          << wire.buffer_version << R"(,"overutilized":)"
          << (output_blocked ? "true" : "false")
          << R"(,"exchangeSinkInstanceHandleUpdateRequired":false},"outputDataSize":")" << scan.output_bytes()
-         << R"(B","writerInputDataSize":"0B","physicalWrittenDataSize":"0B","memoryReservation":"0B",)"
-         << R"("peakMemoryReservation":"0B","revocableMemoryReservation":"0B","fullGcCount":0,"fullGcTime":"0s",)"
+         << R"(B","writerInputDataSize":"0B","physicalWrittenDataSize":"0B","memoryReservation":")" << wire.page_memory
+         << R"(B","peakMemoryReservation":")" << wire.peak_page_memory
+         << R"(B","revocableMemoryReservation":"0B","fullGcCount":0,"fullGcTime":"0s",)"
          << R"("dynamicFiltersVersion":0,"queuedPartitionedSplitsWeight":0,"runningPartitionedSplitsWeight":0})";
     return json.str();
 }
@@ -426,11 +609,11 @@ std::string task_info(const task::ScanTask& scan, const TaskWire& wire, std::str
     const char* buffer_state = can_add_buffers ? "OPEN" : "NO_MORE_BUFFERS";
     if (state == ScanState::draining) {
         buffer_state = can_add_buffers ? "NO_MORE_PAGES" : "FLUSHING";
-    } else if (state == ScanState::finished) {
+    } else if (state == ScanState::finished || state == ScanState::canceled) {
         buffer_state = "FINISHED";
     } else if (state == ScanState::failed) {
         buffer_state = "FAILED";
-    } else if (state == ScanState::canceled) {
+    } else if (state == ScanState::aborted) {
         buffer_state = "ABORTED";
     }
     std::ostringstream json;
@@ -463,8 +646,9 @@ std::string task_info(const task::ScanTask& scan, const TaskWire& wire, std::str
     }
     json << ",\"elapsedTime\":\"" << elapsed.count() << "ns\",\"queuedTime\":\"" << queued.count()
          << "ns\",\"totalScheduledTime\":\"" << wire.scheduled.count() << "ns\",\"totalCpuTime\":\"" << wire.cpu.count()
-         << R"(ns","userMemoryReservation":"0B","peakUserMemoryReservation":"0B",)"
-         << R"("revocableMemoryReservation":"0B","spilledDataSize":"0B",)"
+         << R"(ns","userMemoryReservation":")" << wire.page_memory
+         << R"(B","peakUserMemoryReservation":")" << wire.peak_page_memory
+         << R"(B","revocableMemoryReservation":"0B","spilledDataSize":"0B",)"
          << R"("totalBlockedTime":"0s","blockedReasons":[],"physicalInputDataSize":"0B","physicalInputReadTime":"0s",)"
          << R"("internalNetworkInputDataSize":")" << scan.remote_bytes()
          << R"(B","processedInputDataSize":"0B","inputBlockedTime":"0s","outputDataSize":")"
@@ -474,13 +658,70 @@ std::string task_info(const task::ScanTask& scan, const TaskWire& wire, std::str
     return json.str();
 }
 
+std::string task_timing(const task::ScanTiming& timing, const TaskWire& wire)
+{
+    const auto until = wire.end.value_or(Clock::now());
+    const auto interval = [&](std::optional<Clock::time_point> start) {
+        return start ? std::chrono::duration_cast<Nanoseconds>(until - *start) : Nanoseconds::zero();
+    };
+    const auto stamp = [&](std::optional<Clock::time_point> time) {
+        return time ? std::to_string(std::chrono::duration_cast<Nanoseconds>(*time - wire.admitted).count()) : "null";
+    };
+    std::ostringstream json;
+    json << "{\"scan_ns\":" << timing.parquet.count()
+         << ",\"partition_encode_ns\":" << timing.partition_encode.count()
+         << ",\"output_blocked_ns\":" << (wire.output_blocked + interval(wire.output_blocked_since)).count()
+         << ",\"fetch_ns\":" << (timing.fetch + interval(timing.fetch_started) + interval(timing.prefetch_started)).count()
+         << ",\"fetch_attempts\":" << timing.fetch_attempts
+         << ",\"fetch_empty\":" << timing.fetch_empty << ",\"fetch_retries\":" << timing.fetch_retries
+         << ",\"input_first_ns\":" << stamp(timing.first_input) << ",\"input_last_ns\":" << stamp(timing.last_input) << '}';
+    return json.str();
+}
+
+std::string exchange_timing(const task::ScanTiming& timing, const TaskWire& wire, std::string_view node)
+{
+    const auto stamp = [&](const task::TaskTime& time) {
+        return time ? std::to_string(std::chrono::duration_cast<Nanoseconds>(*time - wire.admitted).count()) : "null";
+    };
+    std::ostringstream json;
+    json << "{\"task_id\":" << std::quoted(wire.id) << ",\"node_id\":" << std::quoted(node)
+         << ",\"first_output_ns\":" << stamp(timing.first_output) << ",\"partition_first_output_ns\":[";
+    const char* separator = "";
+    for (const auto& first_output : timing.partition_first_output) {
+        json << separator << stamp(first_output);
+        separator = ",";
+    }
+    json << "],\"partition_acknowledgements\":[";
+    separator = "";
+    for (const auto& ack : timing.partition_acknowledgements) {
+        json << separator << "{\"bytes\":" << ack.bytes
+             << ",\"first_ns\":" << stamp(ack.first) << ",\"last_ns\":" << stamp(ack.last) << '}';
+        separator = ",";
+    }
+    json << "],\"inputs_truncated\":" << (timing.inputs_truncated ? "true" : "false") << ",\"inputs\":[";
+    separator = "";
+    for (const auto& input : timing.inputs) {
+        json << separator << "{\"producer\":" << std::quoted(input.producer) << ",\"buffer\":" << input.buffer
+             << ",\"available_ns\":" << stamp(input.available) << ",\"first_request_ns\":" << stamp(input.first_request)
+             << ",\"first_response_ns\":" << stamp(input.first_response) << ",\"first_input_ns\":" << stamp(input.first_input)
+             << ",\"last_input_ns\":" << stamp(input.last_input) << ",\"eos_ns\":" << stamp(input.eos)
+             << ",\"accepted_bytes\":" << input.accepted_bytes << ",\"accepted_pages\":" << input.accepted_pages << '}';
+        separator = ",";
+    }
+    const auto& work = timing.remote_page_work;
+    json << "],\"duckdb_work\":{\"remote_pages_decoded\":" << work.pages << ",\"input_rows\":" << work.rows
+         << ",\"page_framing_ns\":" << work.framing.count() << ",\"page_decode_ns\":" << work.decode.count()
+         << ",\"input_chunk_ns\":" << work.chunk.count() << ",\"join_step_ns\":" << timing.join_step.count() << "}}";
+    return json.str();
+}
+
 TaskReadback TaskEntry::make_readback() const
 {
     auto status = task_status(scan, wire, node_id, worker_uri, instance_id);
     auto info = task_info(scan, wire, status);
     return {std::move(status), std::move(info), wire.version, scan.scan_aggregation_splits(),
             scan.final_aggregation_finished(), scan.pipeline_joins(), scan.pipeline_aggregations(),
-            scan.join_aggregation_finished(), scan.join_input_aggregation_finished()};
+            scan.join_aggregation_finished(), scan.join_input_aggregation_finished(), task_timing(scan.timing(), wire)};
 }
 
 void TaskEntry::publish_readback()
@@ -491,9 +732,57 @@ void TaskEntry::publish_readback()
 
 void validate_task_id(std::string_view id)
 {
-    if (id.empty() || id.size() > 150 || id.find_first_not_of("0123456789abcdefghijklmnopqrstuvwxyz_-.") != std::string_view::npos) {
+    auto end = id.find('.');
+    if (id.size() > 150 || end == 0 || end == std::string_view::npos ||
+        id.substr(0, end).find_first_not_of("0123456789abcdefghijklmnopqrstuvwxyz_") != std::string_view::npos) {
         throw std::invalid_argument("Invalid Trino task ID");
     }
+    for (int part = 0; part < 3; ++part) {
+        const auto start = end + 1;
+        end = id.find('.', start);
+        const auto number = id.substr(start, end - start);
+        std::uint32_t value = 0;
+        const auto result = std::from_chars(number.data(), number.data() + number.size(), value);
+        if ((end == std::string_view::npos) != (part == 2) || result.ec != std::errc{} ||
+            result.ptr != number.data() + number.size() || value > INT32_MAX) {
+            throw std::invalid_argument("Invalid Trino task ID");
+        }
+    }
+}
+
+std::string memory_info(NodePageMemory& node_memory,
+                        const std::unordered_map<std::string, std::shared_ptr<TaskEntry>>& tasks)
+{
+    std::vector<std::pair<std::string_view, std::size_t>> reservations;
+    reservations.reserve(tasks.size());
+    std::uint64_t reserved;
+    {
+        const std::lock_guard<std::mutex> lock(node_memory.mutex);
+        for (const auto& [id, task] : tasks) {
+            const auto bytes = task->page_memory();
+            if (bytes != 0) reservations.emplace_back(id, bytes);
+        }
+        reserved = node_memory.reserved;
+    }
+    std::unordered_map<std::string_view, std::uint64_t> queries;
+    std::ostringstream by_task, by_query;
+    const char* separator = "";
+    for (const auto& [id, bytes] : reservations) {
+        queries[id.substr(0, id.find('.'))] += bytes;
+        by_task << separator << std::quoted(id) << ':' << bytes;
+        separator = ",";
+    }
+    separator = "";
+    for (const auto& [query, bytes] : queries) {
+        by_query << separator << std::quoted(query) << ':' << bytes;
+        separator = ",";
+    }
+    std::ostringstream body;
+    body << R"({"availableProcessors":1,"systemCpuLoad":0,"pool":{"maxBytes":)" << node_memory.limit
+         << R"(,"reservedBytes":)" << reserved << R"(,"reservedRevocableBytes":0,"queryMemoryReservations":{)"
+         << by_query.str() << R"(},"queryMemoryAllocations":{},"taskMemoryReservations":{)" << by_task.str()
+         << R"(},"taskMemoryRevocableReservations":{}}})";
+    return body.str();
 }
 
 void set_result_headers(Response& response, const std::string& instance, std::uint64_t token,
@@ -525,14 +814,16 @@ std::optional<std::uint64_t> current_version(const Request& request)
 
 int serve_local(duckdb_database database, std::string catalog_id,
                 std::filesystem::path warehouse, int port, const TrinoNode* node, const std::string& s3_prefix,
-                std::uint64_t memory_bytes, std::size_t active_task_limit, std::size_t exchange_request_bytes,
-                const ShutdownConfig& shutdown,
-                bool scan_aggregation, bool final_aggregation, bool join_pipeline)
+                std::uint64_t exchange_memory_bytes, std::uint64_t query_memory_bytes,
+                std::size_t active_task_limit, std::size_t exchange_request_bytes,
+                std::size_t hash_output_buffer_bytes, const ShutdownConfig& shutdown,
+                const engine::DuckDBMemoryBudget* allocation,
+                bool scan_aggregation, bool final_aggregation, bool join_pipeline, bool exchange_prefetch)
 {
-    if (scan_aggregation || final_aggregation || join_pipeline) {
+    if (node || scan_aggregation || final_aggregation || join_pipeline) {
         Connection connection(database);
         if (scan_aggregation) task::register_scan_aggregation_functions(connection.handle);
-        if (final_aggregation || join_pipeline) engine::RemotePageStream::register_function(connection.handle);
+        if (node || final_aggregation || join_pipeline) engine::RemotePageStream::register_function(connection.handle);
         if (final_aggregation) task::FinalAggregationPlan::register_functions(connection.handle);
     }
     std::unique_ptr<Server> transport;
@@ -553,6 +844,7 @@ int serve_local(duckdb_database database, std::string catalog_id,
     server.new_task_queue = [] { return new ThreadPool(http_threads, http_threads, 32); };
     TaskHttpRejections rejections;
     std::atomic<std::size_t> blocking_requests{0};
+    NodePageMemory node_memory(exchange_memory_bytes);
     std::unordered_map<std::string, std::shared_ptr<TaskEntry>> tasks;
     struct PendingTask {
         std::int64_t instance;
@@ -563,7 +855,7 @@ int serve_local(duckdb_database database, std::string catalog_id,
     std::atomic<bool> shutting_down{false};
     std::mt19937_64 random(std::random_device{}());
     const auto new_instance = [&] { return std::uniform_int_distribution<std::int64_t>(1)(random); };
-    TaskScheduler scheduler;
+    TaskScheduler scheduler(exchange_prefetch);
     task::FetchRemote fetch;
     if (node) {
         fetch = [node, exchange_request_bytes](const protocol::RemoteSplit& split, std::uint64_t token,
@@ -581,6 +873,18 @@ int serve_local(duckdb_database database, std::string catalog_id,
         const std::lock_guard<std::mutex> lock(registry_mutex);
         const auto task = tasks.find(id);
         return task == tasks.end() ? nullptr : task->second;
+    };
+    // 必须持有登记锁。终态与正在执行的 Task 共用保留上限和过期规则。
+    const auto prune_finished_tasks = [&] {
+        const auto deadline = (Clock::now() - std::chrono::minutes(5)).time_since_epoch().count();
+        for (auto entry = tasks.begin(); entry != tasks.end();) {
+            const auto end = entry->second->finished_at.load();
+            if (end != 0 && end < deadline) {
+                entry = tasks.erase(entry);
+            } else {
+                ++entry;
+            }
+        }
     };
     const auto respond = [&](TaskEntry& task, Response& response, bool status_only) {
         if (!node) {
@@ -604,15 +908,16 @@ int serve_local(duckdb_database database, std::string catalog_id,
             response.set_content(node->info(shutting_down.load()), "application/json");
         });
         server.Get("/v1/memory", [&](const Request&, Response& response) {
-            // 公告共享 DuckDB 池的配置容量。查询和 Task 实时内存统计待接通。
-            response.set_content(R"({"availableProcessors":1,"systemCpuLoad":0,"pool":{"maxBytes":)" +
-                                 std::to_string(memory_bytes) + "," +
-                                 R"("reservedBytes":0,"reservedRevocableBytes":0,"queryMemoryReservations":{},)"
-                                 R"("queryMemoryAllocations":{},"taskMemoryReservations":{},"taskMemoryRevocableReservations":{}}})",
-                                 "application/json");
+            const std::lock_guard<std::mutex> lock(registry_mutex);
+            response.set_content(memory_info(node_memory, tasks), "application/json");
         });
         server.Get("/v1/xduckdb/metrics", [&](const Request&, Response& response) {
-            rejections.send(response);
+            std::uint64_t receiving;
+            {
+                const std::lock_guard<std::mutex> lock(node_memory.mutex);
+                receiving = node_memory.receiving;
+            }
+            rejections.send(response, receiving, allocation);
         });
         server.set_logger([](const Request& request, const Response& response) {
             if (request.path.rfind("/v1/task/", 0) == 0 && response.status == 400) {
@@ -643,9 +948,9 @@ int serve_local(duckdb_database database, std::string catalog_id,
         }
     });
     server.Post(route, [&](const Request& request, Response& response) {
-        const auto buffer_version = protocol::decode_output_buffers(request.body).version;
         const auto id = task_id(request);
-        validate_task_id(id);
+        if (node) validate_task_id(id);
+        const auto query_id = std::string_view(id).substr(0, id.find('.'));
         std::shared_ptr<TaskEntry> task;
         bool created = false;
         {
@@ -658,15 +963,15 @@ int serve_local(duckdb_database database, std::string catalog_id,
                     rejections.reject(response, TaskHttpRejections::stopping);
                     return;
                 }
+                const auto buffer_version = protocol::decode_output_buffers(request.body).version;
+                prune_finished_tasks();
                 std::size_t active = 0;
-                const auto deadline = (Clock::now() - std::chrono::minutes(5)).time_since_epoch().count();
-                for (auto it = tasks.begin(); it != tasks.end();) {
-                    const auto finished_at = it->second->finished_at.load();
-                    if (finished_at != 0 && finished_at < deadline) {
-                        it = tasks.erase(it);
-                    } else {
-                        active += finished_at == 0;
-                        ++it;
+                std::shared_ptr<QueryPageMemory> query_memory;
+                for (const auto& [existing_id, entry] : tasks) {
+                    active += !entry->ended();
+                    if (!query_memory && node &&
+                        std::string_view(existing_id).substr(0, existing_id.find('.')) == query_id) {
+                        query_memory = entry->query_memory;
                     }
                 }
                 // 每次准入预留一份终态记录空间，活跃 Task 仍受独立上限约束。
@@ -677,9 +982,14 @@ int serve_local(duckdb_database database, std::string catalog_id,
                 }
                 const auto pending = pending_tasks.find(id);
                 const auto instance = pending == pending_tasks.end() ? new_instance() : pending->second.instance;
+                if (node && !query_memory) {
+                    query_memory = std::make_shared<QueryPageMemory>(
+                        protocol::decode_query_memory_limit(request.body, query_memory_bytes, exchange_memory_bytes));
+                }
                 task = std::make_shared<TaskEntry>(database, catalog_id, warehouse, request.body, id, buffer_version,
                                                   instance, fetch, s3_prefix, scan_aggregation, final_aggregation,
-                                                  join_pipeline, node, port);
+                                                  join_pipeline, node, port, hash_output_buffer_bytes, node_memory,
+                                                  std::move(query_memory), exchange_prefetch);
                 if (node) {
                     task->publish_readback();
                 }
@@ -698,6 +1008,7 @@ int serve_local(duckdb_database database, std::string catalog_id,
             return;
         }
         if (!created && !task->ended()) {
+            const auto buffer_version = protocol::decode_output_buffers(request.body).version;
             task->scan.update(request.body);
             task->wire.buffer_version = std::max(task->wire.buffer_version, buffer_version);
             task->changed();
@@ -746,6 +1057,21 @@ int serve_local(duckdb_database database, std::string catalog_id,
     server.Get(route + "/status", [&](const Request& request, Response& response) {
         get_task(request, response, true);
     });
+    if (node) {
+        server.Get(route + "/exchange-timing", [&](const Request& request, Response& response) {
+            const auto task = lookup(request);
+            if (!task) {
+                response.status = 404;
+                return;
+            }
+            if (!task->ended()) {
+                response.status = 409;
+                return;
+            }
+            const std::lock_guard<std::mutex> lock(task->mutex);
+            response.set_content(exchange_timing(task->scan.timing(), task->wire, task->node_id), "application/json");
+        });
+    }
     server.Get(route + "/results/:buffer/:token", [&](const Request& request, Response& response) {
         const auto maximum = response_limit(request);
         const auto buffer = protocol::page_token(request.path_params.at("buffer"));
@@ -808,19 +1134,22 @@ int serve_local(duckdb_database database, std::string catalog_id,
             return;
         }
         auto result = task->scan.results(buffer, token, maximum);
+        task->pages_changed();
         if (task->scan.state() == ScanState::blocked_on_output) {
             scheduler.schedule(task);
         }
         if (result.pages.empty() && !result.complete && result.token == token && wait.acquire()) {
             task->updated.wait_for(lock, std::chrono::milliseconds(200), [&] {
                 result = task->scan.results(buffer, token, maximum);
+                task->pages_changed();
                 return !result.pages.empty() || result.complete || task->ended();
             });
         }
         const auto state = task->scan.state();
         lock.unlock();
-        set_result_headers(response, task->instance_id, result.token, result.next_token, result.complete,
-                           state == ScanState::failed || state == ScanState::canceled);
+        set_result_headers(response, task->instance_id, result.token, result.next_token,
+                           result.complete && state != ScanState::aborted,
+                           state == ScanState::failed || state == ScanState::aborted);
         response.status = result.pages.empty() ? 204 : 200;
         if (!result.pages.empty()) {
             response.set_content(protocol::frame_serialized_pages(result.pages), "application/x-trino-pages");
@@ -844,6 +1173,7 @@ int serve_local(duckdb_database database, std::string catalog_id,
             return;
         }
         task->scan.acknowledge(buffer, protocol::page_token(request.path_params.at("token")));
+        task->pages_changed();
         if (task->scan.state() == ScanState::blocked_on_output) {
             scheduler.schedule(task);
         }
@@ -867,7 +1197,30 @@ int serve_local(duckdb_database database, std::string catalog_id,
         response.status = 204;
     });
     server.Delete(route, [&](const Request& request, Response& response) {
-        const auto task = lookup(request);
+        const bool abort = node && request.get_param_value("abort") != "false";
+        auto task = lookup(request);
+        if (!task && node) {
+            const auto id = task_id(request);
+            validate_task_id(id);
+            const std::lock_guard<std::mutex> lock(registry_mutex);
+            if (const auto registered = tasks.find(id); registered != tasks.end()) {
+                task = registered->second;
+            } else {
+                prune_finished_tasks();
+                if (tasks.size() >= retained_task_limit) {
+                    rejections.reject(response, TaskHttpRejections::retained_tasks);
+                    return;
+                }
+                // 与首个 POST 串行登记，保留预取已看到的实例 ID，迟到的更新只读取终态。
+                const auto pending = pending_tasks.find(id);
+                const auto instance = pending == pending_tasks.end() ? new_instance() : pending->second.instance;
+                task = std::make_shared<TaskEntry>(id, instance, *node, port, node_memory, abort);
+                tasks.emplace(id, task);
+                if (pending != pending_tasks.end()) pending_tasks.erase(pending);
+                respond(*task, response, false);
+                return;
+            }
+        }
         if (!task) {
             response.status = 404;
             return;
@@ -878,8 +1231,10 @@ int serve_local(duckdb_database database, std::string catalog_id,
             rejections.reject(response, TaskHttpRejections::lock_wait);
             return;
         }
-        task->scan.cancel();
-        task->changed();
+        if (!task->ended()) {
+            task->scan.cancel(abort);
+            task->changed();
+        }
         respond(*task, response, false);
     });
 

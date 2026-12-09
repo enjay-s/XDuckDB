@@ -2,7 +2,7 @@
 
 #include "iceberg/projection.hpp"
 #include "iceberg/split.hpp"
-#include "plan/expression.hpp"
+#include "plan/expression/model.hpp"
 #include "protocol/bigint_page.hpp"
 
 #include <unordered_map>
@@ -23,14 +23,15 @@ struct JoinInput {
 };
 
 struct BigintJoinPlan {
+    enum class Kind { inner, left, right, full };
+
     JoinInput left;
     JoinInput right;
     // 输出通道依次指向拼接后的左右输入。
     std::vector<std::size_t> projection;
-    bool left_outer = false;
+    Kind kind = Kind::inner;
     std::optional<ScalarExpression> filter;
     bool null_aware_anti = false;
-    bool right_outer = false;
     std::optional<ScalarExpression> match_filter;
     bool previous_output_on_right = false;
 };
@@ -88,9 +89,28 @@ struct GroupedAggregationPlan {
     bool raw_input = false;
 };
 
+struct GroupedRemoteInput {
+    struct LocalAggregation {
+        GroupedAggregationPlan final;
+        GroupedAggregationPlan partial;
+    };
+    std::string node;
+    std::vector<std::string> fragments;
+    protocol::PageProjection projection;
+    std::optional<LocalAggregation> aggregation;
+};
+
 struct ProjectionBinding {
     BlockType type;
     std::optional<ScalarExpression> expression;
+};
+
+struct WindowPlan {
+    std::string sql;
+    std::vector<BlockType> input_layout;
+    std::vector<BlockType> layout;
+    std::vector<ProjectionBinding> output;
+    std::optional<ScalarExpression> filter;
 };
 
 struct BigintScanPlan {
@@ -112,6 +132,7 @@ struct BigintScanPlan {
     std::optional<RemoteProjectionPlan> remote_projection;
     bool round_robin = false;
     std::optional<GroupedAggregationPlan> grouped_aggregation;
+    std::vector<GroupedRemoteInput> grouped_remote_inputs;
     bool broadcast = false;
     std::optional<iceberg::LikePredicate> like;
     std::optional<GroupedAggregationPlan> upstream_aggregation;
@@ -126,11 +147,17 @@ struct BigintScanPlan {
     std::vector<ProjectionBinding> scan_projection;
     std::optional<GroupedAggregationPlan> intermediate_aggregation;
     std::optional<GroupedAggregationPlan> finalize_local_aggregation;
+    std::optional<WindowPlan> window;
+    std::optional<std::uint64_t> row_limit;
 };
 
 using PartitionValues = std::unordered_map<std::int32_t, Scalar>;
+
+// 用 Fragment 中该 spec 的字段顺序将 split 的单值 Block 绑定到 Iceberg 字段 ID。
+// spec、Block 布局或固定分区约束不匹配时，拒绝读取该 split。
 PartitionValues bind_partition_values(const BigintScanPlan& plan, const iceberg::Split& split);
 
+// 绑定根算子、输入节点、输出布局与分区。未支持的布局或算子形态在创建 Task 时失败。
 BigintScanPlan decode_bigint_scan_plan(std::string_view fragment, std::string_view catalog_id);
 
 }

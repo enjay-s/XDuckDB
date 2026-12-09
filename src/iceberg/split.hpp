@@ -39,6 +39,8 @@ struct RowGroup {
     std::uint64_t start;
 };
 
+// 选择起始偏移落在 [start, start + length) 的行组。校验 split 边界、
+// 行组序号和偏移排序，使相邻 split 可按相同规则拼接。
 std::vector<std::uint64_t> select_row_groups(
     const Split& split, const std::vector<RowGroup>& row_groups);
 

@@ -37,7 +37,8 @@ std::string match_sql(const ScalarExpression& expression, std::size_t left_width
 }
 
 std::string join_sql(const BigintJoinPlan& plan, const std::string& left_relation, const std::string& right_relation,
-                     const std::vector<std::size_t>& channels, bool rename_columns, const std::string& residual = {})
+                     const std::vector<std::size_t>& channels, bool rename_columns, const std::string& residual = {},
+                     bool right_semi = false)
 {
     const auto column = [&](std::size_t channel) {
         return channel < plan.left.width ? "l." + column_name(channel) : "r." + column_name(channel - plan.left.width);
@@ -58,7 +59,16 @@ std::string join_sql(const BigintJoinPlan& plan, const std::string& left_relatio
         if (!residual.empty()) sql += " WHERE " + residual;
         return sql;
     }
-    sql += plan.left_outer ? " LEFT JOIN " : plan.right_outer ? " RIGHT JOIN " : " INNER JOIN ";
+    if (right_semi) {
+        sql += " JOIN BY (TYPE RIGHT_SEMI) ";
+    } else {
+        switch (plan.kind) {
+            case BigintJoinPlan::Kind::inner: sql += " INNER JOIN "; break;
+            case BigintJoinPlan::Kind::left: sql += " LEFT JOIN "; break;
+            case BigintJoinPlan::Kind::right: sql += " RIGHT JOIN "; break;
+            case BigintJoinPlan::Kind::full: sql += " FULL OUTER JOIN "; break;
+        }
+    }
     sql += right_relation + " r ON ";
     for (std::size_t i = 0; i < plan.left.keys.size(); ++i) {
         if (i != 0) sql += " AND ";
@@ -67,7 +77,7 @@ std::string join_sql(const BigintJoinPlan& plan, const std::string& left_relatio
     if (plan.match_filter) {
         sql += " AND (" + match_sql(*plan.match_filter, plan.left.width, plan.right.width) + ')';
     }
-    if (!residual.empty()) sql += " WHERE " + residual;
+    if (!residual.empty()) sql += (right_semi ? " AND (" + residual + ')' : " WHERE " + residual);
     return sql;
 }
 
@@ -141,13 +151,14 @@ bool direct_group_keys(const GroupedAggregationPlan& group)
            std::none_of(group.key_expressions.begin(), group.key_expressions.end(), [](const auto& key) { return key; });
 }
 
-std::optional<std::string> distinct_projection(const GroupedAggregationPlan& group, const std::vector<BlockType>& output)
+std::optional<std::string> distinct_projection(const GroupedAggregationPlan& group, const std::vector<BlockType>& output,
+                                               bool deduplicate = true)
 {
     if (!direct_group_keys(group) || group.raw_input || group.filter || group.output_filter || !group.constraints.empty() ||
         !group.aggregates.empty() || group.key_channels.empty() || output.empty() || output.size() != group.outputs.size()) {
         return std::nullopt;
     }
-    std::string sql = "SELECT DISTINCT ";
+    std::string sql = deduplicate ? "SELECT DISTINCT " : "SELECT ";
     std::vector<bool> used(group.key_channels.size());
     for (std::size_t index = 0; index < group.outputs.size(); ++index) {
         const auto& binding = group.outputs[index];
@@ -161,6 +172,41 @@ std::optional<std::string> distinct_projection(const GroupedAggregationPlan& gro
     // 移除未输出的键会错误合并不同的组。
     if (std::find(used.begin(), used.end(), false) != used.end()) return std::nullopt;
     return sql;
+}
+
+std::optional<std::vector<std::size_t>> right_semi_projection(const BigintScanPlan& plan)
+{
+    if (plan.joins.size() != 1 || !plan.upstream_aggregation || !plan.grouped_aggregation || plan.aggregate_join_right ||
+        plan.intermediate_aggregation || plan.finalize_local_aggregation || plan.top_n_after_aggregation ||
+        !plan.constant_rows.empty()) return std::nullopt;
+    const auto& join = plan.joins.front();
+    const auto& before = *plan.upstream_aggregation;
+    const auto& after = *plan.grouped_aggregation;
+    if (!join.left.fragment.empty() || join.left.distinct || !join.right.broadcast ||
+        join.kind != BigintJoinPlan::Kind::inner || join.null_aware_anti || join.previous_output_on_right || join.match_filter ||
+        join.left.keys.empty() || !before.partial || !after.partial) return std::nullopt;
+    if (!distinct_projection(before, join.left.layout)) return std::nullopt;
+
+    auto projection = join.projection;
+    std::vector<BlockType> input;
+    for (auto& channel : projection) {
+        if (channel < join.left.width) {
+            const auto key = std::find(join.left.keys.begin(), join.left.keys.end(), channel);
+            if (key == join.left.keys.end()) return std::nullopt;
+            const auto right = join.right.keys.at(key - join.left.keys.begin());
+            if (join.left.layout.at(channel) != BlockType::long_array ||
+                join.right.layout.at(right) != BlockType::long_array) return std::nullopt;
+            channel = join.left.width + right;
+        }
+        input.push_back(join.right.layout.at(channel - join.left.width));
+    }
+    if (after.input_layout != input) return std::nullopt;
+    std::vector<BlockType> output;
+    for (const auto& binding : after.outputs) output.push_back(binding.type);
+    if (!distinct_projection(after, output)) return std::nullopt;
+
+    // 匹配后的左键等于对应右键。最终去重消除左侧匹配次数的影响，因此只需判断是否存在一次匹配。
+    return projection;
 }
 
 void append_item(std::string& list, const std::string& value)
@@ -365,9 +411,9 @@ void bind_partial_aggregation(JoinPipelinePlan& plan, const GroupedAggregationPl
 struct BigintJoin::State {
     State(duckdb_connection connection, const plan::BigintJoinPlan& input) : connection(connection), plan(input)
     {
-        if ((plan.left.keys.empty() && (plan.left_outer || plan.right_outer)) ||
-            (plan.left_outer && plan.right_outer) || plan.left.keys.size() != plan.right.keys.size() ||
-            (plan.null_aware_anti && (plan.left.keys.size() != 1 || plan.left_outer || plan.right_outer || plan.filter ||
+        const bool outer = plan.kind != BigintJoinPlan::Kind::inner;
+        if ((plan.left.keys.empty() && outer) || plan.left.keys.size() != plan.right.keys.size() ||
+            (plan.null_aware_anti && (plan.left.keys.size() != 1 || outer || plan.filter ||
                 std::any_of(plan.projection.begin(), plan.projection.end(), [&](auto key) { return key >= plan.left.width; }))) ||
             std::any_of(plan.left.keys.begin(), plan.left.keys.end(), [&](auto key) { return key >= plan.left.width; }) ||
             std::any_of(plan.right.keys.begin(), plan.right.keys.end(), [&](auto key) { return key >= plan.right.width; })) {
@@ -472,6 +518,7 @@ std::optional<JoinPipelinePlan> JoinPipelinePlan::bind(const BigintScanPlan& pla
 {
     if (plan.joins.empty()) return std::nullopt;
     JoinPipelinePlan result;
+    const auto semi_projection = partial_aggregation ? right_semi_projection(plan) : std::nullopt;
     // 同一 Fragment 的 Task 可能先消费不同的广播。先接收所有广播可解除彼此的确认依赖。
     result.materialize_broadcasts = std::count_if(plan.joins.begin(), plan.joins.end(),
         [](const auto& join) { return join.right.broadcast; }) > 1 ||
@@ -496,7 +543,7 @@ std::optional<JoinPipelinePlan> JoinPipelinePlan::bind(const BigintScanPlan& pla
         first.width = first.layout.size();
         if (partial_aggregation && upstream.partial && first.fragment.empty()) {
             const auto relation = source(first);
-            if (const auto select = distinct_projection(upstream, output_layout)) {
+            if (const auto select = distinct_projection(upstream, output_layout, !semi_projection)) {
                 preceding = '(' + *select + " FROM " + relation + ')';
             } else if (const auto aggregate = bind_partial_scan_input(upstream, plan.columns, output_layout, relation)) {
                 preceding = *aggregate;
@@ -523,14 +570,19 @@ std::optional<JoinPipelinePlan> JoinPipelinePlan::bind(const BigintScanPlan& pla
         std::string incoming;
         if (index == 0 && plan.upstream_aggregation && plan.aggregate_join_right) {
             const auto& group = *plan.upstream_aggregation;
-            if (!partial_aggregation || group.partial || join.previous_output_on_right || join.right.fragment.empty() ||
+            const bool project_input = !plan.join_input_projection.empty();
+            if (!(project_input ? partial_aggregation : final_aggregation) ||
+                group.partial || join.previous_output_on_right || join.right.fragment.empty() ||
                 !plan.output_projection.empty()) {
                 return std::nullopt;
             }
             auto remote = join.right;
             remote.layout = group.input_layout;
             remote.width = remote.layout.size();
-            auto right = distinct_join_input(group, plan.join_input_projection, join.right.layout, unique_id_base, source(remote));
+            const auto relation = source(remote);
+            auto right = project_input
+                ? distinct_join_input(group, plan.join_input_projection, join.right.layout, unique_id_base, relation)
+                : final_join_input(group, join.right.layout, relation);
             if (!right) return std::nullopt;
             incoming = std::move(*right);
             result.aggregate_input = true;
@@ -540,7 +592,8 @@ std::optional<JoinPipelinePlan> JoinPipelinePlan::bind(const BigintScanPlan& pla
         }
         const auto& left = join.previous_output_on_right ? incoming : preceding;
         const auto& right = join.previous_output_on_right ? preceding : incoming;
-        result.sql = join_sql(join, left, right, join.projection, true, *residual);
+        result.sql = join_sql(join, left, right, semi_projection ? *semi_projection : join.projection, true,
+                              *residual, semi_projection.has_value());
         preceding = '(' + result.sql + ')';
     }
     const auto& last = plan.joins.back();
@@ -576,6 +629,24 @@ JoinPipeline::JoinPipeline(duckdb_connection connection, const JoinPipelinePlan&
         }
     }
     pipeline_.emplace(connection, plan.sql, engine::QueryPipeline::Planning::preserve_join_order);
+}
+
+std::size_t JoinPipeline::retained_page_bytes() const
+{
+    std::size_t bytes = 0;
+    for (const auto& source : sources_) {
+        if (source) bytes += source->retained_page_bytes();
+    }
+    return bytes;
+}
+
+engine::RemotePageWork JoinPipeline::input_work() const
+{
+    engine::RemotePageWork work;
+    for (const auto& source : sources_) {
+        if (source) work += source->work();
+    }
+    return work;
 }
 
 bool JoinPipeline::waiting() const

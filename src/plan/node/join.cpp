@@ -1,4 +1,8 @@
-#include "plan/parser_internal.hpp"
+#include "plan/node/binding.hpp"
+
+#include "plan/expression/parser.hpp"
+#include "plan/function/scalar.hpp"
+#include "plan/type/mapping.hpp"
 
 namespace xduckdb::plan::detail {
 
@@ -69,17 +73,25 @@ BigintJoinPlan decode_join(yyjson_val* join, const std::vector<ScanSymbol>& outp
     const bool local_left = left_input != nullptr;
     require_empty_object(join, "dynamicFilters");
     const auto type = string_field(join, "type");
+    using Kind = BigintJoinPlan::Kind;
+    Kind kind;
+    if (type == "INNER") kind = Kind::inner;
+    else if (type == "LEFT") kind = Kind::left;
+    else if (type == "RIGHT") kind = Kind::right;
+    else if (type == "FULL") kind = Kind::full;
+    else throw std::invalid_argument("Unsupported Trino join type");
+
     const bool replicated = local_left && !partitioned_local_input;
-    if ((type != "INNER" && type != "LEFT" && type != "RIGHT") ||
-        string_field(join, "distributionType") != (replicated ? "REPLICATED" : "PARTITIONED") ||
-        (type == "RIGHT" && replicated) ||
+    // 保留右侧未匹配行的 Join 必须分区，避免每个消费者重复输出广播侧的行。
+    if (string_field(join, "distributionType") != (replicated ? "REPLICATED" : "PARTITIONED") ||
+        (replicated && (kind == Kind::right || kind == Kind::full)) ||
         present(join, "leftHashSymbol") || present(join, "rightHashSymbol") ||
         !yyjson_is_bool(property(join, "maySkipOutputDuplicates"))) {
         throw std::invalid_argument("Unsupported Trino equi-join distribution or filter");
     }
     const auto criteria = array_field(join, "criteria");
     const auto key_count = yyjson_arr_size(criteria);
-    if (key_count > max_bigint_channels || (key_count == 0 && (!replicated || type != "INNER"))) {
+    if (key_count > max_bigint_channels || (key_count == 0 && (!replicated || kind != Kind::inner))) {
         throw std::invalid_argument("Unsupported Trino equi-join key count");
     }
     std::vector<ScanSymbol> left_keys, right_keys;
@@ -127,15 +139,14 @@ BigintJoinPlan decode_join(yyjson_val* join, const std::vector<ScanSymbol>& outp
         return result;
     };
     BigintJoinPlan result{input(left, left_layout, left_keys, local_left),
-        input(right, right_layout, right_keys, !right_input_layout.empty()), {}, type == "LEFT"};
+        input(right, right_layout, right_keys, !right_input_layout.empty()), {}, kind};
     result.right.broadcast = replicated && right_input_layout.empty();
     if (result.left.node.empty() || result.right.node.empty() || result.left.node == result.right.node ||
         (!local_left && result.left.fragment.empty()) || (right_input_layout.empty() && result.right.fragment.empty())) {
         throw std::invalid_argument("Expected two distinct join source nodes and valid fragments");
     }
     result.left.distinct = !distinct_keys.empty();
-    result.right_outer = type == "RIGHT";
-    if (present(join, "filter") && type == "INNER") {
+    if (present(join, "filter") && kind == Kind::inner) {
         if (residual) {
             throw std::invalid_argument("Unsupported combined Trino join predicates");
         }
@@ -145,7 +156,7 @@ BigintJoinPlan decode_join(yyjson_val* join, const std::vector<ScanSymbol>& outp
         auto inputs = left_layout;
         inputs.insert(inputs.end(), right_layout.begin(), right_layout.end());
         if (residual) result.filter = decode_expression(residual, "boolean", inputs);
-        if (type != "INNER" && present(join, "filter")) {
+        if (kind != Kind::inner && present(join, "filter")) {
             result.match_filter = decode_expression(property(join, "filter"), "boolean", inputs);
         }
     }

@@ -1,0 +1,73 @@
+# XDuckDB 兼容性
+
+XDuckDB 在原版 Trino 484 的专用只读集群中替换计算 Worker。客户端仍连接 Trino Coordinator，SQL 解析、访问控制、计划优化、Iceberg 快照选择和 Task 派发由 Coordinator 负责。
+
+## 已发布基线
+
+下表以 [XDuckDB `8ba8dfc`](https://github.com/enjay-s/XDuckDB/commit/8ba8dfcddce6c42e4e61316607bdc3a20cc696db) 为准。它固定 [Trino 484](https://github.com/trinodb/trino/releases/tag/484) 和 DuckDB `d54cbbe3df17e8e5ce68312f483b4155836112aa`。变更 Trino 版本或 DuckDB gitlink 时，须重新核对任务协议、Block 编解码和真实 Stage 路由。
+
+| 维度 | 已验收的范围 |
+|---|---|
+| 拓扑 | 原版 Trino Coordinator 与两台 XDuckDB，Java Worker 单独运行作对照。Compose 使用 Linux x86-64。 |
+| 表与文件 | Iceberg v2、Parquet，支持本地文件和固定 S3 前缀。以 Parquet 顶层字段 ID 和 split 范围选列及行组。 |
+| 删除与演进 | 覆盖 Parquet 位置删除、顶层字段改名、新增无初始默认值的可空列，以及 BIGINT/VARCHAR identity 分区。 |
+| 类型 | Iceberg 物理扫描覆盖 `INTEGER`、`BIGINT`、`VARCHAR`、`DATE`、`DECIMAL`。表达式投影及交换还覆盖 `BOOLEAN`。`VARBINARY` 在特定 Trino 中间状态中使用。 |
+| 计划 | 已对账的 TPC-H 形态包括扫描、Filter/Project、广播及分区 Join、分阶段聚合、DISTINCT、有序归并、排序和 TopN。同一 SQL 在配置、Catalog 或版本变化后可能生成不同 Fragment。 |
+| 交换 | Direct Exchange 通过 HTTP 或 HTTPS 按 token 读取未加密、未压缩的 Trino Page。管线输出覆盖 `PARTITIONED`、`ARBITRARY` 和 `BROADCAST`。 |
+| 恢复 | `retry-policy=NONE` 时，Worker 掉线可使在途查询失败。替代 Worker 注册后，新查询可恢复。 |
+| 验证层级 | 官方 Java Page 字节对照、Iceberg 差分、单机双 Worker SF1/SF10 和双 Worker Compose SF1。跨物理主机与生产长稳待验收。 |
+
+在 [仓内 Compose 配置](../deploy/native-iceberg/config/native.properties) 中，Coordinator 自身不调度数据 Task，关闭动态过滤、交换压缩、spooling 和内部 HTTP/2。等值删除、Iceberg v3 deletion vectors、其他数据文件格式、其他 Connector 及 DDL/DML 超出当前发布合同。无法绑定的 Fragment 会在 Task 创建时被拒绝。同一查询不会自动改派 Java Worker。
+
+## 主要 HTTP 合同
+
+下表使用注册模式的路径。回环回放模式把 Task 路径固定为 `/v1/task/local`，调用者和配置见[回放说明](../README.md#回放原版-taskupdate)。
+
+| 方向 | 请求 | 合同 |
+|---|---|---|
+| Worker → Coordinator | `POST /v1/announce` | 携带内部认证，通告 Worker 地址。节点版本固定为 484。 |
+| Trino → Worker | `GET /v1/info` | 读取节点身份和 `ACTIVE`、`SHUTTING_DOWN`。此路由供节点发现读取。 |
+| Trino → Worker | `GET /v1/memory` | `8ba8dfc` 通告 DuckDB 池配置值，占用与 Query/Task 分项仍是占位。 |
+| Trino → Worker | `POST /v1/task/{taskId}` | 首包绑定 `PlanFragment`，后续包复用计划，应用 `splitAssignments`、`noMoreSplits` 和版本化 `outputIds`。成功返回 TaskInfo。 |
+| Trino → Worker | `GET /v1/task/{taskId}` 和 `/status` | 分别读取 TaskInfo 和 TaskStatus。轮询可使用 `X-Trino-Current-Version`，忙时可收到此前发布的快照。 |
+| 消费者 → 生产者 | `GET /v1/task/{taskId}/results/{buffer}/{token}` | `200` 携带 Page，`204` 为空。`X-Trino-Buffer-Complete` 区分仍待输出与 EOS，`X-Trino-Task-Failed` 传递失败。 |
+| 消费者 → 生产者 | `GET .../results/{buffer}/{token}/acknowledge` | 确认 token 之前的页。下一次取页请求也会确认已消费的前缀。 |
+| 消费者 → 生产者 | `DELETE .../results/{buffer}` | 关闭结果缓冲，成功返回 `204`。 |
+| Trino → Worker | `DELETE /v1/task/{taskId}` | 取消 Task 并返回状态。 |
+| 运维 → Worker | `GET /v1/xduckdb/metrics` | 使用内部认证，读取 `task_http_503` 的分类累计计数。 |
+
+每个 Task 实例的结果页 token 从 0 开始。注册模式可能先收到取页再收到 TaskUpdate。Worker 可以先用稳定实例身份返回未完成空页，首包创建时沿用该身份。下游仅在消费成功后推进 token，读取 EOS 后关闭上游缓冲。HTTP 认证、路由及响应实现见 [local_worker.cpp](../src/server/local_worker.cpp) 和 [direct_exchange_client.cpp](../src/exchange/direct_exchange_client.cpp)。
+
+## 计划类型与交换编码
+
+一个逻辑类型能否在指定算子中使用，由该算子的输入和输出绑定决定。`scan_type()` 校验 Iceberg 物理列，`block_type()` 校验 Page 表示。DECIMAL 还保留精度和刻度，分阶段聚合以函数签名确定状态类型。[扫描列绑定](../src/plan/node/scan.cpp) · [类型映射](../src/plan/type/mapping.cpp) · [聚合状态类型](../src/plan/function/aggregate.cpp)
+
+| Trino 逻辑类型 | Page Block | Iceberg 物理扫描 | 绑定要点 |
+|---|---|---|---|
+| `BIGINT` | `LONG_ARRAY` | 支持 | 用于受支持的表达式和交换输入。 |
+| `INTEGER`、`DATE` | `INT_ARRAY` | 支持 | 共享物理编码，按各自逻辑类型绑定 Parquet、比较和转换。 |
+| `DECIMAL(p,s)` | `p ≤ 18` 使用 `LONG_ARRAY`，其余使用 `INT128_ARRAY` | 支持 `1 ≤ p ≤ 38`、`0 ≤ s ≤ p` | 扫描和计算保留 `p` 与 `s`。`SUM`、`AVG` 的 PARTIAL 状态使用 `VARBINARY`。 |
+| `VARCHAR` | `VARIABLE_WIDTH` | 支持 | 按绑定的物理列和表达式处理。 |
+| `BOOLEAN` | `BIT_ARRAY` | 本地候选支持顶层 Parquet BOOLEAN | 区分 TRUE、FALSE 和 NULL。已对照物理列投影、筛选、分组、HASH 交换和 COUNT。identity 分区类型仍为 BIGINT、VARCHAR。 |
+| `VARBINARY` | `VARIABLE_WIDTH` | 拒绝 | 用于指定的 Trino 中间状态，例如 DECIMAL 部分聚合。 |
+
+## 本地开发候选
+
+发布身份以 Git commit 及制品校验和为准。开发候选扩展了节点与 Query 的 Exchange 页记账、分区 Join 预取、排名窗口、普通 LIMIT、`UNION ALL` 聚合，以及 Trino 484 将 `INTERSECT ALL` 和 `EXCEPT ALL` 规划为多路 Exchange、整分区计数窗口和重数过滤的执行形态。读取候选结果时核对 binary 与实际载入的 DuckDB 库 SHA256、运行开关和实际 Fragment。[源码定位与回归矩阵](../CONTRIBUTING.md)
+
+候选通过内部认证的 `GET /v1/task/{taskId}/exchange-timing` 提供终态交换计时。已登记但未到终态的 Task 返回 `409`，记录不存在时返回 `404`。[终态回读](../src/server/local_worker.cpp)
+
+### 本地候选的计划形态
+
+Worker 根据 Trino 484 发来的 Fragment 决定是否能执行。评估新查询时，先看 `EXPLAIN (TYPE DISTRIBUTED)` 里的输入来源、分区方式、表达式和聚合阶段，再回读实际 Task 路由与结果。
+
+| 形态 | 当前绑定条件 |
+|---|---|
+| 扫描、Filter、Project | 只读 Iceberg v2 `DATA` 表，匹配 Catalog、`partitionedSources` 和顶层字段 ID。扫描投影按上表物理类型绑定，过滤和输出表达式各自校验输入类型。布尔范围端点使用与常量相同的 BIT_ARRAY 类型校验。[扫描](../src/plan/node/scan.cpp) · [表达式](../src/plan/expression/parser.cpp) |
+| 普通 `LIMIT` | 扫描侧可在 `PARTIAL` 处限制行数。最终远端 `LIMIT` 在单 Task 上接收无序 `GATHER`，可经过保持列序的本地 `GATHER`。`WITH TIES` 及要求预排序的 `LIMIT` 会被拒绝。[排序与 LIMIT](../src/plan/node/ordering.cpp) |
+| Join | 覆盖受支持的分区 `INNER`、`LEFT`、`RIGHT`、`FULL` 和广播 `INNER`、`LEFT` 形态。键类型相同，远端输入需匹配分区方式。分区 `FULL` 已用双远端 Iceberg 输入验证，保留两侧未匹配行和重复匹配。零等值键只接受指定的广播 `INNER` 形态。外连接的匹配谓词按 `ON` 语义绑定，已验证跨输入列比较。`NOT IN` 只覆盖当前识别的广播 SemiJoin 加 `NOT` 形态。[Join](../src/plan/node/join.cpp) · [对照用例](../deploy/java-reference/verify_projection_suite.py) |
+| 分阶段聚合与去重 | 支持指定的 `COUNT`、BIGINT `SUM`、DECIMAL `SUM`/`AVG`、`BOOL_OR` 及固定宽度 `MIN`/`MAX`。聚合节点校验分组、输入布局和阶段，函数绑定校验 `functionId`、参数与状态。聚合调用上的 `DISTINCT`、`FILTER`、mask 或 `ORDER BY` 会被拒绝。由分组键实现的去重走独立路径。[聚合节点](../src/plan/node/aggregation.cpp) · [聚合函数](../src/plan/function/aggregate.cpp) |
+| 排名窗口 | `row_number()`、`rank()`、`dense_rank()` 要求当前 Task 收到完整分区。全局窗口使用 SINGLE/GATHER，分区窗口使用与窗口键匹配的 HASH。接受 `RANGE UNBOUNDED PRECEDING … CURRENT ROW`，`row_number()` 还可绑定整分区的 `ROWS` 帧。`lag()` 及有偏移量的 frame 会被拒绝。[窗口](../src/plan/node/window.cpp) |
+| 集合运算 | `UNION ALL` 的多路输入按显式列映射合并。已对账的 `UNION DISTINCT`、`INTERSECT DISTINCT`、`EXCEPT DISTINCT` 使用聚合形态。`INTERSECT ALL` 与 `EXCEPT ALL` 使用多路 HASH 输入、`row_number()` 和整分区 `count(boolean)`，再按重数谓词过滤。五行 Iceberg 样本覆盖了 NULL 和重复行。[窗口](../src/plan/node/window.cpp) · [差分用例](../deploy/java-reference/verify_projection_suite.py) |
+
+标量函数按完整签名绑定。例如 `least` 和 `greatest` 的现有路径只接受 BIGINT 参数。比较和算术同样由 `call` 进入标量函数入口，再交给运算符绑定校验 `$operator$…` 标识及类型。`CAST` 的现有路径覆盖 INTEGER 到 BIGINT，以及整数或 DECIMAL 到 DECIMAL。表达式或节点绑定失败时，Task 创建返回 HTTP `400`。排查顺序见[用 TaskUpdate 定位拒绝原因](../CONTRIBUTING.md#用-taskupdate-定位拒绝原因)。[标量函数](../src/plan/function/scalar.cpp) · [二元运算符](../src/plan/operator/binary.cpp) · [表达式](../src/plan/expression/parser.cpp)

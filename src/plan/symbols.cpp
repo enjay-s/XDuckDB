@@ -1,6 +1,14 @@
-#include "plan/parser_internal.hpp"
+#include "plan/symbols.hpp"
+
+#include "plan/type/mapping.hpp"
+#include "protocol/task_update.hpp"
+
+#include <algorithm>
 
 namespace xduckdb::plan::detail {
+
+using namespace protocol::json;
+using protocol::max_bigint_channels;
 
 std::string_view bigint_symbol(yyjson_val* value)
 {

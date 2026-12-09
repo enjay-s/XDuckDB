@@ -5,6 +5,7 @@
 #include "duckdb/main/capi/capi_internal.hpp"
 #include "duckdb/parser/parsed_data/create_aggregate_function_info.hpp"
 #include "task/decimal_sum.hpp"
+#include "task/scan_aggregation_pipeline.hpp"
 
 #include <algorithm>
 
@@ -117,6 +118,39 @@ void append_item(std::string& list, const std::string& item)
     list += item;
 }
 
+std::optional<std::string> bind_having(const ScalarExpression& expression, const std::vector<BlockType>& layout,
+                                       std::size_t key_count)
+{
+    const auto op = expression.operation;
+    if (expression.arguments.size() != 2 || (op != Op::equal && op != Op::less && op != Op::less_equal)) {
+        return std::nullopt;
+    }
+    const auto& left = expression.arguments[0];
+    const auto& right = expression.arguments[1];
+    const auto uses_aggregate = [key_count](const ScalarExpression& value) {
+        return value.operation == Op::input && value.channel >= key_count;
+    };
+    if (!uses_aggregate(left) && !uses_aggregate(right)) return std::nullopt;
+
+    const auto operand = [&](const ScalarExpression& value) -> std::optional<std::string> {
+        if (value.operation == Op::constant) {
+            const auto number = bind_unscaled_sql(value, {});
+            return number ? std::optional<std::string>(number->sql) : std::nullopt;
+        }
+        if (value.operation == Op::input && value.channel < layout.size()) {
+            const auto block = layout[value.channel];
+            if (block == BlockType::long_array || block == BlockType::int_array || block == BlockType::int128_array) {
+                return "a" + std::to_string(value.channel);
+            }
+        }
+        return std::nullopt;
+    };
+    const auto lhs = operand(left);
+    const auto rhs = operand(right);
+    if (!lhs || !rhs) return std::nullopt;
+    return *lhs + (op == Op::equal ? " = " : op == Op::less ? " < " : " <= ") + *rhs;
+}
+
 }
 
 void FinalAggregationPlan::register_functions(duckdb_connection connection)
@@ -137,7 +171,8 @@ void FinalAggregationPlan::register_functions(duckdb_connection connection)
 
 std::optional<FinalAggregationPlan> FinalAggregationPlan::bind(const BigintScanPlan& plan)
 {
-    if (plan.remote_fragment.empty() || !plan.grouped_aggregation || plan.remote_projection ||
+    if ((plan.remote_fragment.empty() && plan.grouped_remote_inputs.empty()) ||
+        !plan.grouped_aggregation || plan.remote_projection ||
         !plan.joins.empty() || plan.upstream_aggregation || plan.intermediate_aggregation ||
         plan.top_n_after_aggregation) {
         return std::nullopt;
@@ -149,7 +184,7 @@ std::optional<FinalAggregationPlan> FinalAggregationPlan::bind_group(const Group
                                                                      const std::string& relation)
 {
     if (group.partial || group.raw_input || group.keys.empty() || group.aggregates.empty() ||
-        group.filter || group.output_filter || !group.constraints.empty() ||
+        group.filter || !group.constraints.empty() ||
         std::any_of(group.key_expressions.begin(), group.key_expressions.end(), [](const auto& key) { return key.has_value(); })) {
         return std::nullopt;
     }
@@ -183,15 +218,17 @@ std::optional<FinalAggregationPlan> FinalAggregationPlan::bind_group(const Group
         result.intermediate.push_back(aggregate.result_block);
     }
     result.sql = "SELECT " + select + " FROM " + relation + " GROUP BY " + keys;
+    if (group.output_filter) {
+        const auto predicate = bind_having(*group.output_filter, result.intermediate, group.keys.size());
+        if (!predicate) return std::nullopt;
+        // 以已合并的 Trino 整数状态比较，再由调用方投影选定的通道。
+        result.sql = "SELECT * FROM (" + result.sql + ") finalized WHERE " + *predicate;
+    }
     for (const auto& output : group.outputs) {
         auto expression = output.expression.value_or(ScalarExpression{Op::input, output.channel});
         result.output.push_back({output.type, std::move(expression)});
     }
     return result;
 }
-
-FinalAggregationPipeline::FinalAggregationPipeline(duckdb_connection connection, const FinalAggregationPlan& plan,
-                                                   const std::vector<BlockType>& input_layout)
-    : plan_(plan), input_(connection, input_layout), pipeline_(connection, plan.sql) {}
 
 }

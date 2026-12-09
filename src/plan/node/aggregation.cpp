@@ -1,4 +1,10 @@
-#include "plan/parser_internal.hpp"
+#include "plan/node/binding.hpp"
+
+#include "plan/expression/parser.hpp"
+#include "plan/function/aggregate.hpp"
+#include "plan/type/mapping.hpp"
+
+#include <unordered_set>
 
 namespace xduckdb::plan::detail {
 
@@ -52,6 +58,123 @@ ScanSymbol aggregate_symbol(yyjson_val* key, std::string_view type)
     return {wire_key.substr(prefix.size()), type};
 }
 
+}
+
+std::vector<ScanSymbol> bind_multi_source_exchange(BigintScanPlan& plan, yyjson_val* root, yyjson_val* exchange,
+                                             const std::vector<ScanSymbol>& keys, std::string_view catalog_id,
+                                             bool allow_nested)
+{
+    auto scheme = property(exchange, "partitioningScheme");
+    const auto layout = scan_symbols(scheme, "outputLayout");
+    if (keys.empty() && yyjson_arr_size(array_field(exchange, "sources")) == 1) {
+        const auto channels = only_element(exchange, "inputs");
+        const auto partition = property(scheme, "partitioning");
+        const auto system = property(property(partition, "handle"), "connectorHandle");
+        if (string_field(exchange, "scope") != "LOCAL" || string_field(exchange, "type") != "GATHER" ||
+            string_field(system, "function") != "SINGLE" || present(exchange, "orderingScheme") ||
+            !output_buckets(scheme).empty() || !yyjson_is_arr(channels) || yyjson_arr_size(channels) != layout.size()) {
+            throw std::invalid_argument("Expected an unordered local GATHER over Trino FINAL exchange");
+        }
+        for (std::size_t index = 0; index < layout.size(); ++index) {
+            if (!(read_symbol(yyjson_arr_get(channels, index)) == layout[index])) {
+                throw std::invalid_argument("Trino FINAL exchange GATHER changes output channels");
+            }
+        }
+        exchange = only_element(exchange, "sources");
+        scheme = property(exchange, "partitioningScheme");
+        if (scan_symbols(scheme, "outputLayout") != layout) {
+            throw std::invalid_argument("Trino FINAL exchange differs from its GATHER output");
+        }
+    }
+    const auto partitioning = property(scheme, "partitioning");
+    const auto system = property(property(partitioning, "handle"), "connectorHandle");
+    const auto distribution = keys.empty() ? "GATHER" : "REPARTITION";
+    const auto round_robin = keys.empty() && string_field(exchange, "type") == "REPARTITION" &&
+        string_field(system, "function") == "ROUND_ROBIN";
+    const auto sources = array_field(exchange, "sources");
+    const auto inputs = array_field(exchange, "inputs");
+    const auto count = yyjson_arr_size(sources);
+    if (string_field(exchange, "@type") != "exchange" || string_field(exchange, "scope") != "LOCAL" ||
+        (!round_robin && (string_field(exchange, "type") != distribution ||
+                         string_field(system, "function") != (keys.empty() ? "SINGLE" : "HASH"))) ||
+        present(exchange, "orderingScheme") || !output_buckets(scheme).empty() ||
+        count < 2 || count > max_output_partitions || yyjson_arr_size(inputs) != count ||
+        yyjson_arr_size(array_field(root, "partitionedSources")) != 0) {
+        throw std::invalid_argument("Unsupported multi-input Trino local exchange");
+    }
+    if (!keys.empty()) {
+        std::vector<std::size_t> expected;
+        for (const auto key : keys) expected.push_back(numeric_channel(layout, key));
+        const auto actual = hash_channels(partitioning, layout);
+        if (actual.size() != expected.size() || !std::is_permutation(actual.begin(), actual.end(), expected.begin())) {
+            throw std::invalid_argument("Trino local exchange does not hash on the partition keys");
+        }
+    }
+
+    std::unordered_set<std::string> nodes;
+    std::unordered_set<std::string> fragments;
+    for (std::size_t index = 0; index < count; ++index) {
+        auto source = yyjson_arr_get(sources, index);
+        yyjson_val* assignments = nullptr;
+        if (string_field(source, "@type") == "project") {
+            assignments = property(property(source, "assignments"), "assignments");
+            source = property(source, "source");
+        }
+        const auto channels = yyjson_arr_get(inputs, index);
+        if (!yyjson_is_arr(channels) || yyjson_arr_size(channels) != layout.size()) {
+            throw std::invalid_argument("Trino exchange input width differs from its output");
+        }
+        std::vector<ScanSymbol> references;
+        for (std::size_t channel = 0; channel < layout.size(); ++channel) {
+            auto symbol = read_symbol(yyjson_arr_get(channels, channel));
+            if (assignments) {
+                const auto reference = property(assignments, symbol_key(symbol).c_str());
+                if (string_field(reference, "@type") != "reference" || string_field(reference, "type") != symbol.type) {
+                    throw std::invalid_argument("Trino exchange requires a type-preserving input projection");
+                }
+                symbol = read_symbol(reference);
+            }
+            if (symbol.type != layout[channel].type) {
+                throw std::invalid_argument("Trino exchange input type differs from its output");
+            }
+            references.push_back(symbol);
+        }
+        GroupedRemoteInput binding;
+        if (string_field(source, "@type") == "remoteSource" &&
+            string_field(source, "exchangeType") == distribution && !present(source, "orderingScheme")) {
+            auto remote = remote_projection(source, references);
+            binding.node = string_field(source, "id");
+            binding.fragments = std::move(remote->fragments);
+            binding.projection = {std::move(remote->layout), std::move(remote->output_channels)};
+        } else if (allow_nested && keys.empty() && string_field(source, "@type") == "aggregation" &&
+                   string_field(source, "step") == "PARTIAL" &&
+                   string_field(property(source, "source"), "@type") == "aggregation") {
+            auto branch = decode_grouped_aggregation(root, source, references, catalog_id, true, false, true);
+            if (!branch || branch->remote_fragment.empty() || !branch->upstream_aggregation ||
+                !branch->grouped_aggregation || !branch->upstream_aggregation->keys.empty() ||
+                !branch->grouped_aggregation->keys.empty()) {
+                throw std::invalid_argument("Expected a global FINAL and PARTIAL in the Trino exchange branch");
+            }
+            binding.node = std::move(branch->source);
+            binding.fragments.push_back(std::move(branch->remote_fragment));
+            binding.aggregation.emplace(GroupedRemoteInput::LocalAggregation{
+                std::move(*branch->upstream_aggregation), std::move(*branch->grouped_aggregation)});
+        } else {
+            throw std::invalid_argument("Unsupported Trino local exchange branch");
+        }
+        if (binding.node.empty() || binding.node.find_first_not_of("0123456789") != std::string::npos ||
+            !nodes.insert(binding.node).second) {
+            throw std::invalid_argument("Invalid or repeated Trino exchange source node");
+        }
+        for (const auto& fragment : binding.fragments) {
+            if (fragment.empty() || fragment.find_first_not_of("0123456789") != std::string::npos ||
+                !fragments.insert(fragment).second) {
+                throw std::invalid_argument("Repeated producer fragment in a Trino local exchange");
+            }
+        }
+        plan.grouped_remote_inputs.push_back(std::move(binding));
+    }
+    return layout;
 }
 
 std::vector<ScanSymbol> aggregate_outputs(yyjson_val* node, bool partial)
@@ -111,7 +234,16 @@ std::optional<BigintScanPlan> decode_grouped_aggregation(yyjson_val* root, yyjso
     const bool intermediate_only = step == "INTERMEDIATE";
     const bool raw_input = partial || single || (intermediate_only && yyjson_obj_size(entries) == 0);
     auto source = property(node, "source");
-    if (!force_grouped && yyjson_obj_size(entries) == 0 && group_count == 1 && outputs.size() == 1 && outputs.front().type == "bigint" &&
+    bool multi_exchange = false;
+    if (step == "FINAL" && !scan_only && string_field(source, "@type") == "exchange") {
+        const auto children = array_field(source, "sources");
+        const auto first = yyjson_arr_get_first(children);
+        multi_exchange = yyjson_arr_size(children) > 1 ||
+            (group_count == 0 && yyjson_arr_size(children) == 1 && string_field(first, "@type") == "exchange" &&
+             yyjson_arr_size(array_field(first, "sources")) > 1);
+    }
+    if (!force_grouped && !multi_exchange && yyjson_obj_size(entries) == 0 && group_count == 1 &&
+        outputs.size() == 1 && outputs.front().type == "bigint" &&
         !project && !output_filter && !output_exchange) {
         const auto wire = property(root, "outputPartitioningScheme");
         const auto output = property(property(property(wire, "partitioning"), "handle"), "connectorHandle");
@@ -128,7 +260,7 @@ std::optional<BigintScanPlan> decode_grouped_aggregation(yyjson_val* root, yyjso
         std::all_of(outputs.begin(), outputs.end(), [](const auto& output) { return output.type == "bigint"; }) &&
         (group_count == 0 || (group_count == 1 &&
             string_field(yyjson_arr_get_first(array_field(grouping, "groupingKeys")), "type") == "bigint"));
-    if (!force_grouped && !single && legacy_bigint_layout && yyjson_obj_size(entries) == 1 &&
+    if (!force_grouped && !single && !multi_exchange && legacy_bigint_layout && yyjson_obj_size(entries) == 1 &&
         !project && !output_filter && !output_exchange) {
         yyjson_obj_iter iterator = yyjson_obj_iter_with(entries);
         const auto entry = yyjson_obj_iter_get_val(yyjson_obj_iter_next(&iterator));
@@ -213,7 +345,7 @@ std::optional<BigintScanPlan> decode_grouped_aggregation(yyjson_val* root, yyjso
             predicate = nullptr;
         } else if (input_type == "aggregation" && allow_nested && string_field(source, "step") == "FINAL") {
             inputs = aggregate_outputs(source, false);
-            auto inner = decode_grouped_aggregation(root, source, inputs, catalog_id, false);
+            auto inner = decode_grouped_aggregation(root, source, inputs, catalog_id, false, false, force_grouped);
             if (!inner || (!inner->grouped_aggregation) || (inner->remote_fragment.empty() && inner->joins.empty())) {
                 throw std::invalid_argument("Expected a grouped FINAL below PARTIAL aggregation");
             }
@@ -239,6 +371,8 @@ std::optional<BigintScanPlan> decode_grouped_aggregation(yyjson_val* root, yyjso
             const auto* scope = before_filter < projection_count ? &projection_scopes[before_filter] : nullptr;
             grouped.filter = decode_expression(predicate, "boolean", inputs, 0, scope);
         }
+    } else if (multi_exchange) {
+        inputs = bind_multi_source_exchange(plan, root, source, keys, catalog_id, allow_nested);
     } else {
         auto exchange = source;
         if (string_field(source, "@type") == "exchange") source = only_element(source, "sources");

@@ -16,7 +16,10 @@ public:
     TemporaryTable(duckdb_connection connection, const std::string& name,
                    const std::vector<protocol::BlockType>& layout);
     ~TemporaryTable();
+    // 把输入复制到内部批次，调用方可在返回后立即释放本批的列数据。
     void append(const protocol::ProjectionPage& rows);
+
+    // 提交最后一批并关闭 Appender。调用方在成功返回后读取临时表。
     void finish();
 
 private:

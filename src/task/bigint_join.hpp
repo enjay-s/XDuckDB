@@ -48,6 +48,8 @@ public:
 
     engine::RemotePageStream& source(std::size_t channel) { return *sources_.at(channel); }
     bool waiting() const;
+    std::size_t retained_page_bytes() const;
+    engine::RemotePageWork input_work() const;
     engine::QueryPipeline::Status step() { return pipeline_->step(); }
     iceberg::ProjectedRows output() const { return pipeline_->output(plan_.output); }
 

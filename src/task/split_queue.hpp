@@ -18,8 +18,14 @@ class SplitQueue {
 public:
     // 由已验证的 Fragment 提供允许输入的节点集合。一个队列对应一个 Task 实例。
     explicit SplitQueue(std::unordered_set<std::string> sources);
+
+    // 整批校验后应用。跨更新重复提交相同 sequence 和内容只登记一次。
+    // 首包必须带 Fragment，已封口节点仍接受同一 split 的重放。
     void apply(const protocol::TaskUpdate& update);
     std::optional<WorkItem> try_pop();
+
+    // 所有输入节点封口且待处理队列为空，或队列已被取消。
+    // 已取出 split 的执行进度和远端 EOS 由 Task 单独跟踪。
     bool input_complete() const;
     bool source_sealed(const std::string& node) const;
     void cancel();

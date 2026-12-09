@@ -1,6 +1,7 @@
 #include "iceberg/parquet_query.hpp"
 
 #include "engine/bigint_chunk.hpp"
+#include "engine/duckdb_error.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -24,8 +25,11 @@ duckdb_prepared_statement prepare(duckdb_connection connection, const std::strin
                                   const std::string& path, duckdb_value positions = nullptr)
 {
     Prepared statement;
-    if (duckdb_prepare(connection, sql.c_str(), &statement.handle) != DuckDBSuccess ||
-        duckdb_bind_varchar_length(statement.handle, 1, path.data(), path.size()) != DuckDBSuccess ||
+    if (duckdb_prepare(connection, sql.c_str(), &statement.handle) != DuckDBSuccess) {
+        engine::check_duckdb_prepare_resource_error(statement.handle, "Parquet preparation");
+        throw std::runtime_error("Could not prepare DuckDB Parquet query");
+    }
+    if (duckdb_bind_varchar_length(statement.handle, 1, path.data(), path.size()) != DuckDBSuccess ||
         (positions && duckdb_bind_value(statement.handle, 2, positions) != DuckDBSuccess)) {
         throw std::runtime_error("Could not prepare DuckDB Parquet query");
     }
@@ -43,6 +47,13 @@ public:
         const auto executed = stream ? duckdb_execute_prepared_streaming(prepared, &value)
                                      : duckdb_execute_prepared(prepared, &value);
         if (executed != DuckDBSuccess) {
+            try {
+                engine::check_duckdb_resource_error(duckdb_result_error_type(&value), duckdb_result_error(&value),
+                                                    "Parquet execution");
+            } catch (...) {
+                duckdb_destroy_result(&value);
+                throw;
+            }
             duckdb_destroy_result(&value);
             throw std::runtime_error("Could not execute DuckDB Parquet query");
         }
@@ -74,6 +85,7 @@ std::string logical_type(const ColumnProjection& column)
         case ColumnType::varchar: return "VARCHAR";
         case ColumnType::integer: return "INTEGER";
         case ColumnType::date: return "DATE";
+        case ColumnType::boolean: return "BOOLEAN";
         case ColumnType::decimal:
             if (column.precision == 0 || column.precision > 38 || column.scale > column.precision) {
                 throw std::invalid_argument("Invalid Iceberg decimal precision or scale");
@@ -189,7 +201,8 @@ std::unordered_map<std::int32_t, std::string> field_expressions(
         const auto physical = text(3, row);
         const bool physical_matches = column.type == ColumnType::decimal ||
             physical == (column.type == ColumnType::varchar ? "BYTE_ARRAY" :
-                         column.type == ColumnType::bigint ? "INT64" : "INT32");
+                         column.type == ColumnType::bigint ? "INT64" :
+                         column.type == ColumnType::boolean ? "BOOLEAN" : "INT32");
         if (duckdb_value_int64(&schema.value, 2, row) != 0 || text(5, row) == "REPEATED" ||
             !physical_matches || text(4, row) != expected) {
             throw std::invalid_argument("Parquet field ID has an incompatible physical or logical type");
@@ -287,7 +300,11 @@ struct DeletePositions {
                     }
                 }
             }
-            if (duckdb_result_error(&rows.value) || seen != file.record_count) {
+            if (const auto error = duckdb_result_error(&rows.value)) {
+                engine::check_duckdb_resource_error(duckdb_result_error_type(&rows.value), error, "Parquet delete read");
+                throw std::runtime_error("Iceberg position delete scan returned an error");
+            }
+            if (seen != file.record_count) {
                 throw std::runtime_error("Iceberg position delete scan did not read all declared rows");
             }
         }
@@ -415,6 +432,7 @@ ParquetScan::ParquetScan(duckdb_connection connection, const Split& split, const
                 case ColumnType::integer: return DUCKDB_TYPE_INTEGER;
                 case ColumnType::date: return DUCKDB_TYPE_DATE;
                 case ColumnType::decimal: return DUCKDB_TYPE_DECIMAL;
+                case ColumnType::boolean: return DUCKDB_TYPE_BOOLEAN;
             }
             return DUCKDB_TYPE_INVALID;
         }();
@@ -436,7 +454,8 @@ std::optional<protocol::BigintPage> ParquetScan::next()
     }
     const engine::DataChunk chunk(duckdb_fetch_chunk(state_->result.value));
     if (!chunk.handle) {
-        if (duckdb_result_error(&state_->result.value)) {
+        if (const auto error = duckdb_result_error(&state_->result.value)) {
+            engine::check_duckdb_resource_error(duckdb_result_error_type(&state_->result.value), error, "Parquet read");
             throw std::runtime_error("DuckDB Parquet scan failed while fetching a chunk");
         }
         state_.reset();
@@ -456,7 +475,8 @@ std::optional<ProjectedRows> ParquetScan::next_columns(std::size_t byte_limit)
         chunk = duckdb_fetch_chunk(state_->result.value);
         state_->next_row = 0;
         if (!chunk) {
-            if (duckdb_result_error(&state_->result.value)) {
+            if (const auto error = duckdb_result_error(&state_->result.value)) {
+                engine::check_duckdb_resource_error(duckdb_result_error_type(&state_->result.value), error, "Parquet read");
                 throw std::runtime_error("DuckDB Parquet scan failed while fetching a chunk");
             }
             state_.reset();
@@ -479,6 +499,7 @@ std::optional<ProjectedRows> ParquetScan::next_columns(std::size_t byte_limit)
         channels.push_back({duckdb_vector_get_data(vector), duckdb_vector_get_validity(vector), storage});
         switch (storage) {
             case DUCKDB_TYPE_VARCHAR: output.emplace_back(protocol::VarcharColumn{}); break;
+            case DUCKDB_TYPE_BOOLEAN: output.emplace_back(protocol::BooleanColumn{}); break;
             case DUCKDB_TYPE_INTEGER:
                 if (kind == DUCKDB_TYPE_DECIMAL) output.emplace_back(protocol::BigintColumn{});
                 else output.emplace_back(protocol::Int32Column{});
@@ -527,6 +548,8 @@ std::optional<ProjectedRows> ParquetScan::next_columns(std::size_t byte_limit)
                 } else if constexpr (std::is_same_v<Column, protocol::Int128Column>) {
                     const auto value = static_cast<duckdb_hugeint*>(channel.data)[row];
                     column.emplace_back(protocol::Int128{value.upper, value.lower});
+                } else if constexpr (std::is_same_v<Column, protocol::BooleanColumn>) {
+                    column.emplace_back(static_cast<bool*>(channel.data)[row]);
                 } else if constexpr (std::is_same_v<Column, protocol::Int32Column>) {
                     if (channel.storage == DUCKDB_TYPE_DATE) {
                         column.emplace_back(static_cast<duckdb_date*>(channel.data)[row].days);

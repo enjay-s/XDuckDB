@@ -1,6 +1,7 @@
 """在同一 Iceberg 快照上对照扫描、聚合及双路 HASH 交换的分区 Join。"""
 
 import argparse
+from collections import Counter
 import ipaddress
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
@@ -14,9 +15,10 @@ import ssl
 import time
 from urllib.error import HTTPError
 from urllib.parse import urlsplit
+from urllib.request import Request, urlopen
 
 from verify import execute, fetch
-from verify_native_scan import run_expected_failure, run_query, start_worker
+from verify_native_scan import run_expected_failure, run_query, start_worker, worker_task_token
 
 
 def verify_tls_listener(endpoint, address, ca):
@@ -55,6 +57,223 @@ def query_tasks(query):
             for task in stage["tasks"]]
 
 
+def limit_stages(query):
+    stages = []
+    for stage in (query.get("stages") or {}).get("stages", []):
+        if stage["coordinatorOnly"]:
+            continue
+        pending = [stage["plan"]["root"]]
+        nodes = []
+        while pending:
+            node = pending.pop()
+            entry = {"type": node["@type"]}
+            if node["@type"] == "limit":
+                entry.update(count=node["count"], partial=node["partial"])
+            nodes.append(entry)
+            pending.extend(reversed(node.get("sources", [])))
+            if "source" in node:
+                pending.append(node["source"])
+        stages.append({"state": stage["state"], "plan": nodes, "tasks": [
+            {"id": task["taskStatus"]["taskId"], "node": task["taskStatus"]["nodeId"],
+             "state": task["taskStatus"]["state"], "output_rows": task["stats"]["outputPositions"],
+             "endpoint": task["taskStatus"]["self"]}
+            for task in stage["tasks"]]})
+    return stages
+
+
+def verify_limits(java, native, snapshot, worker_endpoints):
+    cases = [
+        ("bounded", "", 2, [[1, 10], [2, None], [3, 7], [4, 5], [5, 5]]),
+        ("filtered", " WHERE amount >= 5", 3, [[1, 10], [3, 7], [4, 5], [5, 5]]),
+        ("short_input", "", 9, [[1, 10], [2, None], [3, 7], [4, 5], [5, 5]]),
+    ]
+    results = []
+    for name, where, count, eligible in cases:
+        sql = f"SELECT id, amount FROM {snapshot}{where} LIMIT {count}"
+        candidates = Counter(map(tuple, eligible))
+        java_id, java_rows = execute(java, sql)
+        java_stages = limit_stages(fetch(f"{java}/v1/query/{java_id}"))
+        if len(java_rows) != min(count, len(eligible)) or Counter(map(tuple, java_rows)) - candidates:
+            raise RuntimeError(f"{name}: unexpected Java LIMIT result {java_id}: {java_rows}")
+        try:
+            native_id, native_rows = execute(native, sql)
+        except RuntimeError as error:
+            raise RuntimeError(f"{name}: Java {java_id} planned {java_stages}. XDuckDB failed: {error}") from error
+        if len(native_rows) != len(java_rows) or Counter(map(tuple, native_rows)) - candidates:
+            raise RuntimeError(f"{name}: unexpected XDuckDB LIMIT result {native_id}: {native_rows}")
+        query = fetch(f"{native}/v1/query/{native_id}")
+        stages = limit_stages(query)
+        if (query["state"] != "FINISHED" or not query["finalQueryInfo"] or len(stages) != 2 or
+                any(stage["state"] != "FINISHED" or not stage["tasks"] for stage in stages)):
+            raise RuntimeError(f"{name}: missing final LIMIT stages for {native_id}")
+        tasks = [task for stage in stages for task in stage["tasks"]]
+        if any(task["node"] not in worker_endpoints or task["state"] not in ("FINISHED", "CANCELED", "ABORTED") or
+               task["endpoint"] != f"{worker_endpoints[task['node']]}/v1/task/{task['id']}"
+               for task in tasks):
+            raise RuntimeError(f"{name}: incorrect LIMIT route or terminal state {tasks}")
+        final = [stage for stage in stages if any(node["type"] == "limit" and not node["partial"]
+                                                  for node in stage["plan"])]
+        if (len(final) != 1 or [(task["state"], task["output_rows"]) for task in final[0]["tasks"]] !=
+                [("FINISHED", len(native_rows))]):
+            raise RuntimeError(f"{name}: LIMIT final stage did not emit the expected number of rows")
+        leaf = next(stage for stage in stages if stage is not final[0])
+        if (not any(node == {"type": "limit", "count": count, "partial": True} for node in leaf["plan"]) or
+                any(task["output_rows"] > count for task in leaf["tasks"]) or
+                (name == "short_input" and any(task["state"] != "FINISHED" for task in leaf["tasks"]))):
+            raise RuntimeError(f"{name}: LIMIT leaf Tasks did not observe their row bound and EOF contract")
+        results.append({"name": name, "sql": sql, "query_id": native_id, "java_query_id": java_id,
+                        "java_rows": java_rows, "eligible_rows": eligible, "rows": native_rows,
+                        "java_stages": java_stages, "stages": stages})
+    return results
+
+
+def verify_union_aggregations(java, native, snapshot, worker_endpoints):
+    union = (f"SELECT id, amount FROM {snapshot} WHERE id <= 3 "
+             f"UNION ALL SELECT id, amount FROM {snapshot} WHERE id >= 3")
+    cases = (
+        ("union_all", union, [[1, 10], [2, None], [3, 7], [3, 7], [4, 5], [5, 5]], None),
+        ("grouped_union_all", f"SELECT id, count(*) FROM ({union}) GROUP BY id",
+         [[1, 1], [2, 1], [3, 2], [4, 1], [5, 1]], "aggregation"),
+        ("grouped_union_null", f"SELECT amount, count(*) FROM ({union}) GROUP BY amount",
+         [[None, 1], [5, 2], [7, 2], [10, 1]], "aggregation"),
+        ("union_of_global_aggregates",
+         f"SELECT sum(total) FROM (SELECT sum(id) AS total FROM {snapshot} "
+         f"UNION ALL SELECT sum(amount) AS total FROM {snapshot})", [[42]], "aggregation"),
+    )
+    return verify_set_operation_cases(java, native, worker_endpoints, cases)
+
+
+def verify_set_operations(java, native, snapshot, worker_endpoints):
+    lhs = f"SELECT amount FROM {snapshot} WHERE id >= 2"
+    rhs = f"SELECT amount FROM {snapshot} WHERE id <> 3"
+    cases = (
+        ("union_distinct", f"{lhs} UNION DISTINCT {rhs}", [[None], [5], [7], [10]], "aggregation"),
+        ("intersect_distinct", f"{lhs} INTERSECT DISTINCT {rhs}", [[None], [5]], "aggregation"),
+        ("intersect_all", f"{lhs} INTERSECT ALL {rhs}", [[None], [5], [5]], "window"),
+        ("except_distinct", f"{lhs} EXCEPT DISTINCT {rhs}", [[7]], "aggregation"),
+        ("except_all", f"{lhs} EXCEPT ALL {rhs}", [[7]], "window"),
+        ("except_all_left_duplicates", f"{lhs} EXCEPT ALL SELECT amount FROM {snapshot} WHERE id <= 1",
+         [[None], [7], [5], [5]], "window"),
+    )
+    return verify_set_operation_cases(java, native, worker_endpoints, cases)
+
+
+def verify_iceberg_boolean(java, native, catalog_schema, table_name, worker_endpoints):
+    name = f"{table_name}_boolean"
+    table = f"{catalog_schema}.{name}"
+    execute(java, f"CREATE TABLE {table} (id BIGINT, active BOOLEAN) WITH (format_version=2, format='PARQUET')")
+    for rows in ("(1, TRUE), (2, FALSE), (3, NULL)", "(4, FALSE), (5, NULL), (6, TRUE)"):
+        execute(java, f"INSERT INTO {table} VALUES {rows}")
+    snapshots = f'SELECT snapshot_id FROM {catalog_schema}."{name}$snapshots" ORDER BY committed_at DESC LIMIT 1'
+    _, snapshot = execute(java, snapshots)
+    _, files = execute(java, f'SELECT count(*) FROM {catalog_schema}."{name}$files" WHERE content = 0')
+    if files != [[2]] or len(snapshot) != 1:
+        raise RuntimeError(f"{name}: expected two Parquet files and one current snapshot")
+    source = f"{table} FOR VERSION AS OF {snapshot[0][0]}"
+    cases = (
+        ("boolean_projection", f"SELECT id, active FROM {source}", ("bigint", "boolean"),
+         [[1, True], [2, False], [3, None], [4, False], [5, None], [6, True]]),
+        ("boolean_true", f"SELECT id, active FROM {source} WHERE active", ("bigint", "boolean"),
+         [[1, True], [6, True]]),
+        ("boolean_false", f"SELECT id, active FROM {source} WHERE NOT active", ("bigint", "boolean"),
+         [[2, False], [4, False]]),
+        ("boolean_null", f"SELECT id, active FROM {source} WHERE active IS NULL", ("bigint", "boolean"),
+         [[3, None], [5, None]]),
+        ("boolean_group", f"SELECT active, count(active), count(*) FROM {source} GROUP BY active",
+         ("boolean", "bigint", "bigint"), [[True, 2, 2], [False, 2, 2], [None, 0, 2]]),
+    )
+    results = []
+    for case, sql, types, expected in cases:
+        java_id, java_rows = execute(java, sql)
+        try:
+            result = run_query(native, sql)
+        except RuntimeError as error:
+            raise RuntimeError(f"{case}: Java {java_id} returned {java_rows}. XDuckDB failed: {error}") from error
+        native_id = result["query_id"]
+        # JSON 区分布尔值和整数。Python 的 True == 1 会掩盖跨协议类型偏差。
+        oracle = Counter(map(json.dumps, expected))
+        if Counter(map(json.dumps, java_rows)) != oracle or Counter(map(json.dumps, result["rows"])) != oracle:
+            raise RuntimeError(f"{case}: typed rows differ from the fixture for Java {java_id}, XDuckDB {native_id}")
+        java_query = fetch(f"{java}/v1/query/{java_id}")
+        query = fetch(f"{native}/v1/query/{native_id}")
+        for compared in (java_query, query):
+            stage_tree = compared["stages"]
+            output = next(stage["plan"]["root"] for stage in stage_tree["stages"]
+                          if stage["stageId"] == stage_tree["outputStageId"])
+            if tuple(column["type"] for column in output["outputs"]) != types:
+                raise RuntimeError(f"{case}: unexpected output types for {compared['queryId']}")
+        stages = [stage for stage in query["stages"]["stages"] if not stage["coordinatorOnly"]]
+        partitions = [stage["plan"]["outputPartitioningScheme"]["partitioning"] for stage in stages]
+        boolean_hash = any(partition["handle"]["connectorHandle"]["function"] == "HASH" and
+                           [arg["expression"]["type"] for arg in partition["arguments"]] == ["boolean"]
+                           for partition in partitions)
+        placed = {task[2] for task in result["tasks"]}
+        if (not query["finalQueryInfo"] or placed != set(worker_endpoints) or
+                any(stage["state"] != "FINISHED" or not stage["tasks"] for stage in stages) or
+                any(state != "FINISHED" or result["task_endpoints"][task] != f"{worker_endpoints[node]}/v1/task/{task}"
+                    for _, task, node, state in result["tasks"])):
+            raise RuntimeError(f"{case}: incomplete data Stage route for {native_id}")
+        if case == "boolean_group" and (not boolean_hash or not result["exchange_consumers"]):
+            raise RuntimeError(f"{case}: expected Boolean HASH and remote pages for {native_id}")
+        results.append({"name": case, "sql": sql, "java_query_id": java_id, "types": types,
+                        "expected": expected, "data_stages": len(stages), "hash_output": boolean_hash, **result})
+    _, after = execute(java, snapshots)
+    if after != snapshot:
+        raise RuntimeError(f"{name}: changed Iceberg snapshot")
+    return {"snapshot_id": snapshot[0][0], "data_files": files[0][0], "queries": results}
+
+
+def verify_set_operation_cases(java, native, worker_endpoints, cases):
+    results = []
+    for name, sql, expected, operator in cases:
+        java_id, java_rows = execute(java, sql)
+        baseline = fetch(f"{java}/v1/query/{java_id}")
+        try:
+            result = run_query(native, sql)
+        except RuntimeError as error:
+            raise RuntimeError(f"{name}: Java {java_id} returned {java_rows}. XDuckDB failed: {error}") from error
+        native_id = result["query_id"]
+        query = fetch(f"{native}/v1/query/{native_id}")
+        stages = [stage for stage in query["stages"]["stages"] if not stage["coordinatorOnly"]]
+        if (Counter(map(tuple, java_rows)) != Counter(map(tuple, expected)) or
+                Counter(map(tuple, result["rows"])) != Counter(map(tuple, expected))):
+            raise RuntimeError(f"{name}: Java {java_id} returned {java_rows}, XDuckDB {native_id} "
+                               f"returned {result['rows']}, expected {expected}")
+        if not query["finalQueryInfo"] or len(stages) != 3:
+            raise RuntimeError(f"{name}: missing final data stages for {native_id}")
+        for stage in stages:
+            if stage["state"] != "FINISHED" or not stage["tasks"]:
+                raise RuntimeError(f"{name}: incomplete Stage {stage['stageId']} for {native_id}")
+            for item in stage["tasks"]:
+                task = item["taskStatus"]
+                node = task["nodeId"]
+                if (node not in worker_endpoints or task["state"] != "FINISHED" or
+                        task["self"] != f"{worker_endpoints[node]}/v1/task/{task['taskId']}"):
+                    raise RuntimeError(f"{name}: unexpected data Task {task['taskId']} at {node}")
+        output = next(stage["plan"]["root"] for stage in stages if stage["stageId"] == result["output_stage"])
+        java_output = next(stage["plan"]["root"] for stage in baseline["stages"]["stages"]
+                           if stage["stageId"] == baseline["stages"]["outputStageId"])
+        if [column["type"] for column in output["outputs"]] != [column["type"] for column in java_output["outputs"]]:
+            raise RuntimeError(f"{name}: output types differ from Java {java_id}")
+        pending = [output]
+        local_multi_input = False
+        node_types = set()
+        while pending:
+            node = pending.pop()
+            node_types.add(node["@type"])
+            sources = node.get("sources", [])
+            if node["@type"] == "exchange" and node["scope"] == "LOCAL" and len(sources) > 1:
+                local_multi_input = True
+            pending.extend(sources)
+            if "source" in node:
+                pending.append(node["source"])
+        if local_multi_input != (operator is not None) or (operator is not None and operator not in node_types):
+            raise RuntimeError(f"{name}: target multi-input plan changed for {native_id}")
+        results.append({"name": name, "sql": sql, "java_query_id": java_id,
+                        "expected": expected, "output_plan": output, **result})
+    return results
+
+
 def wait_for_worker_nodes(endpoint, expected, timeout=50, settle=0):
     deadline = time.monotonic() + timeout
     stable_since = None
@@ -72,7 +291,7 @@ def wait_for_worker_nodes(endpoint, expected, timeout=50, settle=0):
     raise TimeoutError(f"Active Worker membership did not settle on {sorted(expected)}")
 
 
-def fail_query_on_worker_loss(endpoint, worker, victim, survivor, join_sql, session, coordinator_log):
+def fail_query_on_worker_loss(endpoint, worker, victim, survivor, join_sql, session, coordinator_log, expected_exits):
     # 暂停本次 runner 启动的进程，使样本查询等到故障注入。
     worker.send_signal(signal.SIGSTOP)
     try:
@@ -98,6 +317,7 @@ def fail_query_on_worker_loss(endpoint, worker, victim, survivor, join_sql, sess
         worker.kill()
         if worker.wait(timeout=5) != -signal.SIGKILL:
             raise RuntimeError(f"{victim} did not exit from fixture SIGKILL")
+        expected_exits[worker.pid] = worker.returncode
     finally:
         # 在注入前出错时解除暂停，交回 ExitStack 的标准清理。
         if worker.poll() is None:
@@ -152,6 +372,10 @@ def main():
     parser.add_argument("--identity-partitions", action="store_true", help="在样本 schema 新建 identity 分区表并对账")
     parser.add_argument("--ascii-partition-paths", action="store_true", help="使用非空 ASCII 分区目录名，适配对象存储测试")
     parser.add_argument("--verify-read-only", action="store_true", help="验证只读 Coordinator 拒绝写入和 DDL")
+    parser.add_argument("--ranking-window", action="store_true", help="在标准五行样本验证窗口函数与数据 Stage 路由")
+    parser.add_argument("--plain-limit", action="store_true", help="核对五行 Iceberg 样本的无序 LIMIT 和终态路由")
+    parser.add_argument("--union-aggregation", action="store_true", help="核对 UNION ALL、多路聚合状态和实际数据 Stage")
+    parser.add_argument("--iceberg-boolean", action="store_true", help="验证 Iceberg BOOLEAN 列和跨 Stage 聚合")
     parser.add_argument("--worker-loss-log", type=Path, help="验证掉线时用于关联 Task URI 的本次 Coordinator 日志")
     parser.add_argument("--s3-prefix", help="验证样本数据文件位于此 S3 前缀")
     parser.add_argument("--output", type=Path, required=True)
@@ -211,10 +435,23 @@ def main():
         ("global_sum", f"SELECT sum(id) FROM {snapshot}", 2, 1),
         ("partitioned_join", f"SELECT a.id, b.id FROM {snapshot} a JOIN {snapshot} b ON a.amount = b.amount", 3, 2),
     ]
+    full_join = f"SELECT a.id, b.id FROM {snapshot} a FULL OUTER JOIN {snapshot} b ON a.amount = b.amount"
+    full_join_rows = {
+        "full_outer_join": [[1, 1], [2, None], [None, 2], [3, 3], [4, 4], [4, 5], [5, 4], [5, 5]],
+        "full_outer_join_residual": [[1, None], [None, 1], [2, None], [None, 2], [3, None], [None, 3],
+                                     [4, 5], [5, None], [None, 4]],
+    }
+    cases.extend((
+        ("full_outer_join", full_join, 3, 2),
+        ("full_outer_join_residual", full_join + " AND a.id < b.id", 3, 2),
+    ))
     if args.varchar_column:
         cases.append(("varchar_projection", f"SELECT {args.varchar_column}, id FROM {snapshot}", 1, 0))
-    sessions = {"partitioned_join": "join_distribution_type=PARTITIONED"}
+    sessions = dict.fromkeys(("partitioned_join", *full_join_rows), "join_distribution_type=PARTITIONED")
     baseline = {name: execute(java, sql, sessions.get(name)) for name, sql, _, _ in cases}
+    for name, expected in full_join_rows.items():
+        if Counter(map(tuple, baseline[name][1])) != Counter(map(tuple, expected)):
+            raise RuntimeError(f"{name}: unexpected Java rows for {baseline[name][0]}")
 
     nodes = ("native-a", "native-b")
     with ExitStack() as stack:
@@ -222,8 +459,10 @@ def main():
         endpoints = {}
         processes = {}
         tls_checks = {}
+        expected_exits = {}
         for node, (host, port), pid in zip(nodes, worker_addresses, args.worker_netns_pids or [None, None]):
-            process, bound_port = start_worker(stack, args, node, host, port, peers, pid)
+            process, bound_port = start_worker(stack, args, node, host, port, peers, pid,
+                                               expected_exits=expected_exits)
             processes[node] = process
             endpoints[node] = f"{scheme}://{host}:{bound_port}"
             if args.tls_fixture:
@@ -265,7 +504,7 @@ def main():
                 raise RuntimeError(f"{name}: unexpected stage or exchange consumer count")
             if consumers and {producer[1] for producer in result["exchange_producers"]} != set(nodes):
                 raise RuntimeError(f"{name}: both leaf processes must produce rows")
-            if name == "partitioned_join":
+            if name == "partitioned_join" or name in full_join_rows:
                 output_stage = result["output_stage"]
                 expected_producers = {
                     (task[1], task[2]) for task in tasks if task[0] != output_stage
@@ -275,16 +514,97 @@ def main():
                 actual_consumers = {(task[0], task[1]) for task in result["exchange_consumers"]}
                 if len(tasks) != 6 or actual_producers != expected_producers or actual_consumers != expected_consumers:
                     raise RuntimeError(f"{name}: expected both workers on all stages with two producing branches: {result}")
+            if name in full_join_rows:
+                query = fetch(f"{native}/v1/query/{result['query_id']}")
+                (stage,) = (stage for stage in query["stages"]["stages"] if stage["stageId"] == result["output_stage"])
+                join = stage["plan"]["root"]
+                if join["@type"] == "output":
+                    join = join["source"]
+                if (not query["finalQueryInfo"] or join.get("@type") != "join" or join.get("type") != "FULL" or
+                        join.get("distributionType") != "PARTITIONED" or
+                        (join.get("filter") is not None) != (name == "full_outer_join_residual")):
+                    raise RuntimeError(f"{name}: missing expected FULL Join in {result['query_id']}")
+                token = worker_task_token()
+                context = ssl.create_default_context(cafile=args.tls_fixture / "ca.pem") if args.tls_fixture else None
+                pipeline_joins = {}
+                for stage_id, task_id, node, _ in tasks:
+                    if stage_id != stage["stageId"]:
+                        continue
+                    if not re.fullmatch(r"[a-z0-9_.-]+", task_id):
+                        raise RuntimeError(f"{name}: invalid Task ID")
+                    request = Request(f"{endpoints[node]}/v1/task/{task_id}",
+                                      headers={"X-Trino-Internal-Bearer": token})
+                    with urlopen(request, timeout=5, context=context) as response:
+                        pipeline_joins[task_id] = int(response.headers["X-XDuckDB-Pipeline-Joins"])
+                expected_joins = int(os.environ.get("XDUCKDB_JOIN_PIPELINE") == "true")
+                if len(pipeline_joins) != 2 or set(pipeline_joins.values()) != {expected_joins}:
+                    raise RuntimeError(f"{name}: unexpected DuckDB Join pipeline counts {pipeline_joins}")
+                result.update(join_type=join["type"], distribution=join["distributionType"],
+                              match_filter=join.get("filter") is not None, pipeline_joins=pipeline_joins)
             return {"name": name, "sql": sql, "java_query_id": java_query, "expected": expected, **result}
 
         with ThreadPoolExecutor(max_workers=2) as pool:
             results = list(pool.map(run, cases))
+        windows = []
+        window_cases = (
+            ("partitioned_row_number",
+             f"SELECT id, row_number() OVER (PARTITION BY amount ORDER BY id) FROM {snapshot} ORDER BY id",
+             [[1, 1], [2, 1], [3, 1], [4, 1], [5, 2]]),
+            ("global_rank",
+             f"SELECT id, rank() OVER (ORDER BY amount ASC NULLS FIRST), "
+             f"dense_rank() OVER (ORDER BY amount ASC NULLS FIRST) FROM {snapshot} ORDER BY id",
+             [[1, 5, 4], [2, 1, 1], [3, 4, 3], [4, 2, 2], [5, 2, 2]]),
+        )
+        for name, sql, expected in window_cases if args.ranking_window else ():
+            java_query, java_rows = execute(java, sql)
+            result = run_query(native, sql)
+            if result["rows"] != java_rows or java_rows != expected:
+                raise RuntimeError(f"{name}: Java {java_query} returned {java_rows}, Native {result['query_id']} "
+                                   f"returned {result['rows']}, fixture expects {expected}")
+            query = fetch(f"{native}/v1/query/{result['query_id']}")
+            data_stages = [stage for stage in query["stages"]["stages"] if not stage["coordinatorOnly"]]
+            window_stages = []
+            for stage in data_stages:
+                root = stage["plan"]["root"]
+                while True:
+                    if root["@type"] in ("output", "project"):
+                        root = root["source"]
+                    elif root["@type"] == "exchange" and root["scope"] == "LOCAL" and len(root["sources"]) == 1:
+                        root = root["sources"][0]
+                    else:
+                        break
+                if root["@type"] == "window":
+                    window_stages.append(stage["stageId"])
+                if stage["state"] != "FINISHED" or not stage["tasks"] or any(
+                        task["taskStatus"]["nodeId"] not in nodes or task["taskStatus"]["state"] != "FINISHED"
+                        for task in stage["tasks"]):
+                    raise RuntimeError(f"{name}: unexpected route for data Stage {stage['stageId']}")
+            if not query["finalQueryInfo"] or len(window_stages) != 1:
+                raise RuntimeError(f"{name}: missing terminal Window Stage for {result['query_id']}")
+            window_nodes = {task[2] for task in result["tasks"] if task[0] == window_stages[0]}
+            if (name == "partitioned_row_number" and window_nodes != set(nodes)) or (
+                    name == "global_rank" and len(window_nodes) != 1):
+                raise RuntimeError(f"{name}: incorrect Window Stage placement {window_nodes}")
+            windows.append({"name": name, "sql": sql, "java_query_id": java_query, "expected": expected,
+                            "window_stage": window_stages[0], **result})
+        if args.ranking_window:
+            unsupported_window = (
+                f"SELECT id, lag(amount) OVER (PARTITION BY amount ORDER BY id) FROM {snapshot} ORDER BY id")
+            unsupported_java, unsupported_rows = execute(java, unsupported_window)
+            if unsupported_rows != [[1, None], [2, None], [3, None], [4, None], [5, 5]]:
+                raise RuntimeError(f"Unexpected Java LAG baseline: {unsupported_java}")
+            window_rejection = {"sql": unsupported_window, "java_query_id": unsupported_java,
+                                **run_expected_failure(native, unsupported_window, "REMOTE_TASK_ERROR")}
+        limits = verify_limits(java, native, snapshot, endpoints) if args.plain_limit else []
+        unions = verify_union_aggregations(java, native, snapshot, endpoints) if args.union_aggregation else []
+        sets = verify_set_operations(java, native, snapshot, endpoints) if args.union_aggregation else []
+        booleans = verify_iceberg_boolean(java, native, catalog_schema, table_name, endpoints) if args.iceberg_boolean else None
         worker_loss = None
         if args.worker_loss_log:
             join = next(case for case in cases if case[0] == "partitioned_join")
             victim, survivor = nodes
             worker_loss = fail_query_on_worker_loss(native, processes[victim], victim, survivor, join[1], sessions[join[0]],
-                                                     args.worker_loss_log)
+                                                     args.worker_loss_log, expected_exits)
             wait_for_worker_nodes(native, {survivor})
             worker_loss["active_nodes_before_restart"] = [survivor]
             host, port = worker_addresses[0]
@@ -411,6 +731,15 @@ def main():
                 partitioned["queries"].append(run((name, sql, stages, consumers), single_partition))
     with args.output.open("x") as output:
         report = {"snapshot_id": snapshot_id, "worker_endpoints": endpoints, "queries": results}
+        if args.ranking_window:
+            report.update(windows=windows, window_rejection=window_rejection)
+        if limits:
+            report["limits"] = limits
+        if unions:
+            report["union_aggregations"] = unions
+            report["set_operations"] = sets
+        if booleans:
+            report["iceberg_boolean"] = booleans
         if namespaces:
             report["network_namespaces"] = namespaces
         if tls_checks:
@@ -429,8 +758,10 @@ def main():
             report["identity_partitions"] = partitioned
         json.dump(report, output, indent=2)
         output.write("\n")
-    for result in results:
+    for result in (*results, *windows, *limits, *unions):
         print(f"{result['name']}: {result['query_id']}, {len(result['rows'])} rows")
+    if args.ranking_window:
+        print(f"window_lag_rejection: {window_rejection['query_id']}, {window_rejection['error']}")
     if worker_loss:
         print(f"worker_loss: {worker_loss['query_id']} failed with {worker_loss['error']}, "
               f"{worker_loss['recovered_query']['query_id']} recovered")
@@ -443,6 +774,9 @@ def main():
     if partitioned:
         for result in partitioned["queries"]:
             print(f"identity_partitions/{result['name']}: {result['query_id']}, {len(result['rows'])} rows")
+    if booleans:
+        for result in booleans["queries"]:
+            print(f"iceberg_boolean/{result['name']}: {result['query_id']}, {len(result['rows'])} rows")
 
 
 if __name__ == "__main__":

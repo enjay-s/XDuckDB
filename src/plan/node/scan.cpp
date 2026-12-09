@@ -1,4 +1,9 @@
-#include "plan/parser_internal.hpp"
+#include "plan/node/binding.hpp"
+
+#include "plan/expression/parser.hpp"
+#include "plan/function/scalar.hpp"
+#include "plan/operator/binary.hpp"
+#include "plan/type/mapping.hpp"
 
 namespace xduckdb::plan::detail {
 
@@ -6,14 +11,19 @@ using protocol::decode_scalar_block;
 using protocol::decode_variable_block;
 using protocol::require_empty_scalar_block;
 
-yyjson_val* read_only_iceberg_handle(yyjson_val* scan, std::string_view catalog_id)
+yyjson_val* read_only_iceberg_handle(yyjson_val* scan, std::string_view catalog_id,
+                                     std::optional<std::uint64_t> row_limit)
 {
     const auto table = property(scan, "table");
     const auto handle = property(table, "connectorHandle");
     if (string_field(table, "catalogHandle") != catalog_id ||
         string_field(handle, "tableType") != "DATA" || uint_field(handle, "formatVersion") != 2 ||
-        present(handle, "limit") || present(handle, "nameMappingJson")) {
-        throw std::invalid_argument("Expected an Iceberg v2 data table without pushed limit or name mapping");
+        present(handle, "nameMappingJson")) {
+        throw std::invalid_argument("Expected an Iceberg v2 data table without name mapping");
+    }
+    // Iceberg 484 仅用此提示裁剪 split 规划。显式 LimitNode 仍负责输出行数。
+    if (present(handle, "limit") && (!row_limit || uint_field(handle, "limit") != *row_limit)) {
+        throw std::invalid_argument("Iceberg pushed limit does not match the bound LimitNode");
     }
     const auto storage = yyjson_obj_get(handle, "storageProperties");
     if (storage && !yyjson_is_null(storage) &&
@@ -103,16 +113,21 @@ std::vector<ScanSymbol> bind_aggregate_scan(BigintScanPlan& plan, yyjson_val* ro
     }
     const auto handle = read_only_iceberg_handle(scan, catalog_id);
     const auto specs = property(handle, "partitionSpecJsons");
-    const auto spec_id = uint_field(handle, "specId");
     if (yyjson_arr_size(array_field(property(handle, "enforcedPredicate"), "columnDomains")) != 0 ||
-        !yyjson_is_obj(specs) || yyjson_obj_size(specs) != 1 || spec_id > INT32_MAX) {
+        !yyjson_is_obj(specs) || yyjson_obj_size(specs) != 1) {
         throw std::invalid_argument("Expected one unpartitioned Iceberg spec for aggregation");
     }
-    const auto text = string_field(specs, std::to_string(spec_id).c_str());
+    auto iterator = yyjson_obj_iter_with(specs);
+    const auto key = yyjson_obj_iter_next(&iterator);
+    const auto text = value_string(yyjson_obj_iter_get_val(key), "partitionSpecJsons");
     std::unique_ptr<yyjson_doc, decltype(&yyjson_doc_free)> spec(
         yyjson_read(text.data(), text.size(), YYJSON_READ_NOFLAG), yyjson_doc_free);
     const auto spec_root = spec ? yyjson_doc_get_root(spec.get()) : nullptr;
-    if (uint_field(spec_root, "spec-id") != spec_id || yyjson_arr_size(array_field(spec_root, "fields")) != 0) {
+    // 时间旅行的表句柄可以省略 specId。仍按唯一的 spec 校验每个实际 split。
+    const auto spec_id = uint_field(spec_root, "spec-id");
+    if (spec_id > INT32_MAX || value_string(key, "specId") != std::to_string(spec_id) ||
+        (present(handle, "specId") && uint_field(handle, "specId") != spec_id) ||
+        yyjson_arr_size(array_field(spec_root, "fields")) != 0) {
         throw std::invalid_argument("Expected an unpartitioned Iceberg aggregate scan");
     }
     plan.source = string_field(scan, "id");
@@ -200,7 +215,7 @@ BigintScanPlan bind_scan(BigintScanPlan plan, yyjson_val* root, yyjson_val* scan
     if (node.empty() || value_string(only_element(root, "partitionedSources"), "partitionedSources") != node) {
         throw std::invalid_argument("Trino Fragment does not declare the scan source");
     }
-    const auto iceberg = read_only_iceberg_handle(scan, catalog_id);
+    const auto iceberg = read_only_iceberg_handle(scan, catalog_id, plan.row_limit);
     const auto constraints = array_field(property(iceberg, "unenforcedPredicate"), "columnDomains");
     const auto assignments = property(scan, "assignments");
     const auto declared = scan_symbols(scan, "outputSymbols");
