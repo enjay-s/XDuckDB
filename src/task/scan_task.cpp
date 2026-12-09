@@ -1508,7 +1508,7 @@ exchange::ReadResult ScanTask::results(std::uint32_t partition, std::uint64_t to
         const auto first = closed_tokens_.at(partition);
         // 终态仍沿用已销毁缓冲区的 token 和重复读取合同。
         return token < first ? exchange::ReadResult{token, token, false, {}}
-                             : exchange::ReadResult{first, first, true, {}};
+                             : exchange::ReadResult{token, token, true, {}};
     }
     auto& output = *results_.at(partition);
     auto result = output.buffer.read(token, max_bytes);

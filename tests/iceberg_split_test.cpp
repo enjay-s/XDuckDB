@@ -173,6 +173,15 @@ void result_buffer()
             "Destroyed buffers must release all payloads and complete later reads");
 }
 
+void terminal_task_results()
+{
+    xduckdb::task::ScanTask failed(xduckdb::task::ScanState::failed);
+    require(failed.has_buffer(0), "A terminal Task must retain its output buffer identity");
+    const auto eos = failed.results(0, 7, 1024);
+    require(eos.complete && eos.token == 7 && eos.next_token == 7 && eos.pages.empty(),
+            "A terminal Task must preserve the requested result token at EOS");
+}
+
 void identity_partitions()
 {
     using xduckdb::iceberg::ColumnType;
@@ -2071,6 +2080,7 @@ int main(int argc, char** argv)
         protocol();
         direct_exchange_location();
         result_buffer();
+        terminal_task_results();
         identity_partitions();
         task_splits();
         require(duckdb_open(nullptr, &database) == DuckDBSuccess, "DuckDB startup failed");
