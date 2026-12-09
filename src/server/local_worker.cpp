@@ -531,6 +531,15 @@ public:
                 } catch (const exchange::UpstreamTaskFailure& error) {
                     task->scan.fail_upstream_task(error.what());
                     std::cerr << "Upstream Task failed: " << error.what() << '\n';
+                } catch (const task::ResourceLimitExceeded& error) {
+                    // ScanTask::step() 已写入资源类型和诊断，状态接口优先返回资源错误码。
+                    std::cerr << "Resource limit exceeded: " << error.what() << '\n';
+                } catch (const std::overflow_error& error) {
+                    // ScanTask 已设置数值溢出终态，避免通用消息覆盖专用错误分类。
+                    std::cerr << "Numeric overflow: " << error.what() << '\n';
+                } catch (const std::domain_error& error) {
+                    // ScanTask 已设置除零终态，保留 Trino 专用错误码。
+                    std::cerr << "Division by zero: " << error.what() << '\n';
                 } catch (const std::exception& error) {
                     // ScanTask 已释放资源并切换为 FAILED；保留可分类的诊断原因，
                     // 避免 Coordinator 只能看到无 code 的固定扫描失败。
