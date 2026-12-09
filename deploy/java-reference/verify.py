@@ -9,14 +9,15 @@ from pathlib import Path
 from urllib import request
 
 
-def fetch(url, sql=None, session=None):
+def fetch(url, sql=None, session=None, *, timeout_seconds=15):
     request_headers = {"X-Trino-User": "xduckdb-fixture", "X-Trino-Source": "xduckdb-java-reference"}
     if session is not None:
         request_headers["X-Trino-Session"] = session
     body = sql.encode() if sql is not None else None
     ca = os.environ.get("XDUCKDB_FIXTURE_CA")
     context = ssl.create_default_context(cafile=ca) if ca and url.startswith("https://") else None
-    with request.urlopen(request.Request(url, body, headers=request_headers), timeout=15, context=context) as response:
+    with request.urlopen(request.Request(url, body, headers=request_headers), timeout=timeout_seconds,
+                         context=context) as response:
         return json.load(response)
 
 

@@ -93,12 +93,16 @@ def start_worker(stack, args, node_id, host="127.0.0.1", listen_port=0, peers=""
     stack.push(stop)
     if log_file is not None:
         if listen_port:
-            deadline = time.monotonic() + 10
+            # TLS 夹具中的 Worker 只监听 HTTPS；就绪探测必须使用同一协议和 CA，
+            # 否则明文请求会在 TLS 端口上失败并把已启动的 Worker 误判为未绑定。
+            scheme = "https" if getattr(args, "tls_fixture", None) else "http"
+            info_url = f"{scheme}://{host}:{listen_port}/v1/info"
+            deadline = time.monotonic() + 30
             while time.monotonic() < deadline:
                 if worker.poll() is not None:
                     raise RuntimeError(f"{node_id} exited early; see {log_path}")
                 try:
-                    fetch(f"http://{host}:{listen_port}/v1/info")
+                    fetch(info_url, timeout_seconds=2)
                     return worker, listen_port
                 except OSError:
                     time.sleep(0.1)
