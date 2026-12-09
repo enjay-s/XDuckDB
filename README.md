@@ -105,7 +105,7 @@ python3 deploy/java-reference/run_local_iceberg.py \
   --output-dir test/localrun/iceberg-demo
 ```
 
-脚本在尚未创建的输出目录内生成配置和 Iceberg 数据，启动两个回环 Coordinator、两个 Java Worker 和两个 Native Worker。它记录扫描、聚合、Join、排名窗口、普通 LIMIT 和集合运算的快照、结果和数据 Task，然后关闭本次启动的进程。窗口用例核对 NULL 排序、并列名次、分区和全局路由，以及 `lag()` 的显式拒绝。LIMIT 用例核对固定快照的行数、无序结果成员、各 Task 的输出上限和终态。集合运算核对 `UNION`、`INTERSECT`、`EXCEPT` 中的重复行和 NULL、分支内聚合、每个数据 Task 的实际落点和输出类型。Native Coordinator 启用 Trino 的 `read-only` 访问控制，脚本核对 INSERT、DELETE、ALTER TABLE 和 CREATE TABLE 返回 `PERMISSION_DENIED`，并检查快照未变化。输出中的 `native-differential.json` 记录路由与结果，`identity.json` 绑定本次 Worker 和结果文件。
+脚本在尚未创建的输出目录内生成配置和 Iceberg 数据，启动两个回环 Coordinator、两个 Java Worker 和两个 Native Worker。它记录扫描、聚合、Join、排名窗口、普通 LIMIT 和集合运算的快照、结果和数据 Task，然后关闭本次启动的进程。窗口用例核对 NULL 排序、并列名次、分区和全局路由，以及 `lag()` 的显式拒绝。`lag()` 在注册模式下登记为 `XDuckDBUnsupportedFragment` Task 失败，Coordinator 顶层错误固定为 `REMOTE_TASK_ERROR` / `65542`；本地回放仍通过 HTTP `400` 暴露绑定原因。LIMIT 用例核对固定快照的行数、无序结果成员、各 Task 的输出上限和终态。集合运算核对 `UNION`、`INTERSECT`、`EXCEPT` 中的重复行和 NULL、分支内聚合、每个数据 Task 的实际落点和输出类型。Native Coordinator 启用 Trino 的 `read-only` 访问控制，脚本核对 INSERT、DELETE、ALTER TABLE 和 CREATE TABLE 返回 `PERMISSION_DENIED`，并检查快照未变化。输出中的 `native-differential.json` 记录路由与结果，`identity.json` 绑定本次 Worker 和结果文件。
 
 加上 `--position-delete` 会由 Java Worker 在脚本生成的样本表上删除 `id=4`，检查 Iceberg 保留原有数据行并增加一份 Parquet 位置删除文件，再对照旧快照、删除后投影、过滤及 SUM。Worker 按原始数据文件路径及文件内绝对行号应用删除，每个 split 最多接受 64 个删除文件、合计 262144 条删除记录。等值删除与 v3 deletion vector 仍会显式拒绝。
 

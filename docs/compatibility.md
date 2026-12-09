@@ -17,7 +17,7 @@ XDuckDB 在原版 Trino 484 的专用只读集群中替换计算 Worker。客户
 | 恢复 | `retry-policy=NONE` 时，Worker 掉线可使在途查询失败。替代 Worker 注册后，新查询可恢复。 |
 | 验证层级 | 官方 Java Page 字节对照、Iceberg 差分、单机双 Worker SF1/SF10 和双 Worker Compose SF1。跨物理主机与生产长稳待验收。 |
 
-在 [仓内 Compose 配置](../deploy/native-iceberg/config/native.properties) 中，Coordinator 自身不调度数据 Task，关闭动态过滤、交换压缩、spooling 和内部 HTTP/2。等值删除、Iceberg v3 deletion vectors、其他数据文件格式、其他 Connector 及 DDL/DML 超出当前发布合同。无法绑定的 Fragment 会在 Task 创建时被拒绝。同一查询不会自动改派 Java Worker。
+在 [仓内 Compose 配置](../deploy/native-iceberg/config/native.properties) 中，Coordinator 自身不调度数据 Task，关闭动态过滤、交换压缩、spooling 和内部 HTTP/2。等值删除、Iceberg v3 deletion vectors、其他数据文件格式、其他 Connector 及 DDL/DML 超出当前发布合同。JSON 或请求合同错误会在 Task 创建时同步返回 `400`；已识别但当前语义未实现的 Fragment 在注册模式下登记为 `FAILED` Task，并返回 `REMOTE_TASK_ERROR` / `65542`。同一查询不会自动改派 Java Worker。
 
 ## 主要 HTTP 合同
 
