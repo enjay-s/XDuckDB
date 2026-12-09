@@ -67,6 +67,12 @@ ScanSymbol aggregate_symbol(yyjson_val* key, std::string_view type)
 }
 
 // 绑定聚合链中的多输入 LOCAL exchange，递归解析子 Fragment 并登记 RemoteSource 投影。
+//
+// root、exchange 及其子节点都归属于本次 TaskUpdate 解码出的 yyjson 文档；调用方必须保证
+// 绑定期间文档仍然存活。catalog_id 是借用字符串，函数不会保存它或其中的 string_view。
+// 成功时返回与 exchange outputLayout 等长的符号布局，并把每个分支的 RemoteInput 追加到
+// plan.grouped_remote_inputs。无法识别为该聚合形态时抛 invalid_argument；嵌套聚合只接受
+// allow_nested 明确放行的 PARTIAL/FINAL 组合，重复 node/fragment 或递归布局不一致也 fail fast。
 std::vector<ScanSymbol> bind_multi_source_exchange(BigintScanPlan& plan, yyjson_val* root, yyjson_val* exchange,
                                              const std::vector<ScanSymbol>& keys, std::string_view catalog_id,
                                              bool allow_nested)
@@ -196,6 +202,13 @@ std::vector<ScanSymbol> aggregate_outputs(yyjson_val* node, bool partial)
     return outputs;
 }
 
+// 将 Trino AggregationNode 绑定为 DuckDB 分组聚合计划。
+//
+// 返回 nullopt 表示节点属于另一条旧布局或调用方应先尝试其他解码器；一旦识别为当前分组聚合
+// 合同但字段、类型、递归子节点或输出投影不满足要求，就抛出 invalid_argument/
+// UnsupportedFragment，避免把不完整计划带入执行。root/node 仅在调用期间借用，返回的计划持有
+// 独立字符串、表达式和投影。force_grouped 会关闭旧单键 SUM 快速路径；allow_nested 控制是否
+// 允许递归绑定 PARTIAL/FINAL 聚合，递归过程中移动内层 plan 到当前 plan。
 std::optional<BigintScanPlan> decode_grouped_aggregation(yyjson_val* root, yyjson_val* node,
                                                         const std::vector<ScanSymbol>& outputs, std::string_view catalog_id,
                                                         bool allow_nested, bool scan_only, bool force_grouped)

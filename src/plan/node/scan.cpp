@@ -148,6 +148,13 @@ std::vector<ScanSymbol> bind_aggregate_scan(BigintScanPlan& plan, yyjson_val* ro
     return inputs;
 }
 
+// 把 TableScan 及其上方有限层 Project/Filter 绑定为不可变扫描计划。
+//
+// plan 按值传入以保留上层 Fragment 已确定的 operation、row_limit 和分桶信息；本函数只修改
+// 并返回该副本。root/scan 指向本次 TaskUpdate 的 yyjson 文档，函数内创建的 Iceberg schema 与
+// partition spec 文档由 unique_ptr 持有并在返回前释放，列身份、类型和约束则复制到 plan。
+// layout/output 是上层声明的符号合同；输出宽度、字段 ID、schema 类型、分区 spec 和过滤域任一
+// 不一致都会抛 invalid_argument。投影最多穿透 4 层，超过深度或出现非引用计算投影时改走表达式绑定。
 BigintScanPlan bind_scan(BigintScanPlan plan, yyjson_val* root, yyjson_val* scan,
                          const std::vector<ScanSymbol>& layout, const std::vector<std::string_view>& output,
                          std::string_view catalog_id)

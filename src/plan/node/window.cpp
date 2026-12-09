@@ -92,6 +92,13 @@ std::string window_function(yyjson_val* entry, const std::vector<ScanSymbol>& in
 
 }
 
+// 绑定 Window 节点及其前置换算 Exchange。
+//
+// 返回 nullopt 仅用于调用方需要尝试其他节点形态的情况；识别到 window 后，布局、分区完整性、
+// 帧、函数和输出符号不合法时直接抛 invalid_argument 或 UnsupportedFragment。fragment/node 都在
+// TaskUpdate JSON 生命周期内借用，生成的 WindowPlan 只包含已复制的列类型、通道、SQL 表达式和
+// 投影，不持有 yyjson 指针。多输入分支会写入 result.grouped_remote_inputs，单输入分支则生成
+// remote_projection；调用方应把返回的计划作为执行期唯一绑定结果。
 std::optional<BigintScanPlan> bind_window(yyjson_val* fragment, yyjson_val* node, const std::vector<ScanSymbol>& layout)
 {
     auto window = node;

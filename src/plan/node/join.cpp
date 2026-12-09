@@ -72,6 +72,11 @@ std::vector<ScanSymbol> join_outputs(yyjson_val* join)
 }
 
 // 解码 Join 类型、分布、等值条件、非等值 residual 和可选输入布局。
+//
+// 所有 yyjson 指针都只在当前 TaskUpdate 文档存活期间使用，函数会把 node id、fragment id、
+// 类型和表达式复制进 BigintJoinPlan。local_left/right_input_layout 非空时表示调用方已经完成
+// 局部子树绑定，本函数不再重复解析对应 RemoteSource。residual 仅借用 JSON 节点；当左右都存在
+// filter 时，INNER 拒绝合并两个 residual，外连接则分别保留为 residual 与 match_filter。
 BigintJoinPlan decode_join(yyjson_val* join, const std::vector<ScanSymbol>& output,
                           yyjson_val* left_input = nullptr, const std::vector<ScanSymbol>& left_input_layout = {},
                           yyjson_val* residual = nullptr, bool partitioned_local_input = false,
@@ -183,6 +188,12 @@ BigintJoinPlan decode_join(yyjson_val* join, const std::vector<ScanSymbol>& outp
     return result;
 }
 
+// 递归绑定 Join 管线并把当前 Join 追加到 plan.joins。
+//
+// depth 从 0 开始，达到 7 即拒绝，防止畸形或过深的嵌套 Join 消耗递归栈。该函数会按实际
+// Trino 形态处理右输入上的嵌套 Join、UniqueId、聚合、Project/Filter 和 TableScan；每一层都
+// 校验 source node 不重复，避免两个 Join 引用同一个 split source 后产生重复或错位输出。
+// residual 由父 Join 借用，只允许在当前递归调用期间解码。
 void bind_join(BigintScanPlan& plan, yyjson_val* root, yyjson_val* join,
                const std::vector<ScanSymbol>& outputs, std::string_view catalog_id, unsigned depth,
                yyjson_val* residual)
