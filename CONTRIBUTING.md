@@ -19,6 +19,7 @@
 | 执行与资源释放 | [task/scan_task.cpp](src/task/scan_task.cpp) 推进 Task，[engine/query_pipeline.cpp](src/engine/query_pipeline.cpp) 推进已提交的 DuckDB 查询。 |
 | split、文件范围、字段与位置删除 | [iceberg/split.cpp](src/iceberg/split.cpp)、[iceberg/parquet_scan.cpp](src/iceberg/parquet_scan.cpp) |
 | 输出分区、取页、确认和回收 | [exchange/bigint_partition.cpp](src/exchange/bigint_partition.cpp)、[exchange/direct_exchange_client.cpp](src/exchange/direct_exchange_client.cpp)、[exchange/result_buffer.cpp](src/exchange/result_buffer.cpp)、[exchange/broadcast_buffer.cpp](src/exchange/broadcast_buffer.cpp) |
+| 逐项能力边界 | [计划能力矩阵](docs/capability-matrix.md) 按类型、表达式、运算符、函数、窗口、节点和 Exchange 列出支持、条件支持与拒绝项。 |
 
 参考 `code/tls-search-6.11.2/src/Plan/Trino/Parser` 的分类方式，DuckWorker 不新建同名 Parser 目录，而是把 JSON 解码、计划绑定和执行 lowering 分层保留在现有 owner 中。
 
@@ -35,7 +36,7 @@
 
 Task 首包绑定 `PlanFragment`。后续更新复用绑定结果，以 `planNodeId` 和 split sequence 去重，使用 `noMoreSplits` 封口。`SplitQueue::input_complete()` 描述队列封口及待处理项是否已取空，已取出的 split 和远端 EOS 由 Task 跟踪。[ScanTask 构造与更新](src/task/scan_task.cpp) · [SplitQueue](src/task/split_queue.cpp)
 
-计划节点绑定行集的执行结构，例如 Join 输入和聚合阶段。表达式中的比较和算术以 Trino 484 的 `call` 形式进入标量函数绑定。入口检查内置函数身份和参数个数，再由运算符模块校验 `$operator$…` 标识与类型，由表达式解析递归绑定参数。布尔组合、`CAST`、`CASE` 和 `IN` 直接由表达式解析处理。扩展数据类型时分别检查逻辑类型、扫描表示和 Page 编码，例如 DATE 和 INTEGER 可以用同一个 Block。[具体绑定条件](docs/compatibility.md#计划形态)
+计划节点绑定行集的执行结构，例如 Join 输入和聚合阶段。表达式中的比较和算术以 Trino 484 的 `call` 形式进入标量函数绑定。入口检查内置函数身份和参数个数，再由运算符模块校验 `$operator$…` 标识与类型，由表达式解析递归绑定参数。布尔组合、`CAST`、`CASE` 和 `IN` 直接由表达式解析处理。扩展数据类型时分别检查逻辑类型、扫描表示和 Page 编码，例如 DATE 和 INTEGER 可以用同一个 Block。[逐项能力矩阵](docs/capability-matrix.md) · [兼容与验证边界](docs/compatibility.md#计划形态)
 
 ### TaskUpdate 调用链
 
