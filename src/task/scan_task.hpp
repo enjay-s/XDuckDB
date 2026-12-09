@@ -36,6 +36,8 @@ inline bool terminal(ScanState state)
            state == ScanState::aborted || state == ScanState::failed;
 }
 
+// 一次远端取页的协议结果。page 为空表示正常空轮询或可重试传输失败，不表示 EOS。
+// retry_reason 保存脱敏后的重试类别；retry_instance 非空时要求后续使用新的生产者实例。
 struct RemotePage {
     std::string instance;
     std::uint64_t next_token;
@@ -46,6 +48,7 @@ struct RemotePage {
 struct RemoteFetch {
     std::optional<RemotePage> page;
     std::string retry_reason;
+    // 可重试响应携带的新实例；空字符串表示继续使用当前实例和 token。
     std::string retry_instance{};
 };
 

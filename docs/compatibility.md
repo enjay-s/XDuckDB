@@ -73,3 +73,5 @@ Worker 根据 Trino 484 发来的 Fragment 决定是否能执行。评估新查�
 | 集合运算 | `UNION ALL` 的多路输入按显式列映射合并。已对账的 `UNION DISTINCT`、`INTERSECT DISTINCT`、`EXCEPT DISTINCT` 使用聚合形态。`INTERSECT ALL` 与 `EXCEPT ALL` 使用多路 HASH 输入、`row_number()` 和整分区 `count(boolean)`，再按重数谓词过滤。五行 Iceberg 样本覆盖了 NULL 和重复行。[窗口](../src/plan/node/window.cpp) · [差分用例](../deploy/java-reference/verify_projection_suite.py) |
 
 标量函数按完整签名绑定。例如 `least` 和 `greatest` 的现有路径只接受 BIGINT 参数。比较和算术同样由 `call` 进入标量函数入口，再交给运算符绑定校验 `$operator$…` 标识及类型。`CAST` 的现有路径覆盖 INTEGER 到 BIGINT，以及整数或 DECIMAL 到 DECIMAL。JSON 或请求合同错误在 Task 创建时返回 HTTP `400`；已识别但未实现的 Fragment 在注册模式下登记为 `REMOTE_TASK_ERROR` Task 失败。排查顺序见[用 TaskUpdate 定位拒绝原因](../CONTRIBUTING.md#用-taskupdate-定位拒绝原因)。[标量函数](../src/plan/function/scalar.cpp) · [二元运算符](../src/plan/operator/binary.cpp) · [表达式](../src/plan/expression/parser.cpp)
+
+表达式、运算符、标量函数、聚合函数、窗口、类型和计划节点的逐项白名单见[计划能力矩阵](capability-matrix.md)。该矩阵区分“支持”“条件支持”“中间状态”和“拒绝”，避免把 DuckDB 自带函数或 TPC-H 中出现过的形态误写成完整 Trino 兼容。
