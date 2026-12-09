@@ -46,6 +46,7 @@ SplitQueue::SplitQueue(std::unordered_set<std::string> sources)
 }
 
 // 原子应用一整批 TaskUpdate；先完成全部校验和 pending 构造，再提交队列和封口状态。
+// 该函数只修改队列元数据，不执行 split，也不处理已从 work_ 取出的工作项。
 void SplitQueue::apply(const protocol::TaskUpdate& update)
 {
     const std::lock_guard<std::mutex> lock(mutex_);
@@ -101,6 +102,7 @@ void SplitQueue::apply(const protocol::TaskUpdate& update)
 }
 
 // 取出队首待执行 split；调用方负责后续执行和失败重试，队列不再保留该工作项。
+// 返回的 WorkItem 拥有 split 存储；调用方需自行把它接入 ScanTask 的执行/重试状态。
 std::optional<WorkItem> SplitQueue::try_pop()
 {
     const std::lock_guard<std::mutex> lock(mutex_);

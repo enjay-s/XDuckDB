@@ -17,7 +17,8 @@ bool transient_page_status(int status)
     return status == 408 || status == 429 || status == 502 || status == 503 || status == 504;
 }
 
-// 把一次失败压缩成不含地址和响应正文的可观测原因；空响应对应连接层错误。
+// 把一次失败压缩成不含地址、query、实例或响应正文的可观测原因；空响应对应连接层错误。
+// 返回的 retry_reason 只进入 Task 脱敏诊断，不用于决定协议分支。
 task::RemoteFetch retry_request(const char* operation, const Result& response, std::string instance = {})
 {
     // 只保留固定的操作名和传输类别，避免把请求地址或响应正文带入 QueryInfo。
@@ -26,6 +27,7 @@ task::RemoteFetch retry_request(const char* operation, const Result& response, s
 }
 
 // 读取生产者状态并抽取已验证的错误分类，避免把上游完整失败报文透传到本节点日志。
+// Task ID、实例和终态必须同时匹配；未匹配或错误码未知时收敛为通用 producer failure。
 void report_producer_failure(std::string_view body, const std::string& producer, std::string_view instance)
 {
     using namespace duckdb_yyjson;
@@ -72,6 +74,7 @@ void report_producer_failure(std::string_view body, const std::string& producer,
 task::RemoteFetch fetch_remote(const server::TrinoNode& node, const protocol::RemoteSplit& split,
                                std::uint64_t token, std::string_view previous_instance, std::size_t request_bytes)
 {
+    // 本函数同步执行一次有界 GET，不持有 Task 状态锁。body 先限制累计大小，再交给调用方。
     if (!node.allows_exchange(split.host, split.port)) {
         throw std::invalid_argument("RemoteSource endpoint is outside the configured exchange peers");
     }
@@ -156,7 +159,8 @@ task::RemoteFetch fetch_remote(const server::TrinoNode& node, const protocol::Re
         (response->status == 204 && (!body.empty() || next != current))) {
         throw std::runtime_error("Trino RemoteSource status differs from the page response");
     }
-    // 下一次 GET 隐式确认已消费的前缀。读到 EOS 后释放上游缓冲。
+    // 下一次 GET 隐式确认已消费的前缀。读到 EOS 后尝试删除上游缓冲；503 按可重试处理，
+    // 因为上游可能仍在排空，不能把关闭失败误判成页数据错误。
     if (complete == "true") {
         const auto closed = producer.Delete(path, headers);
         if (!closed || closed->status == 503) {

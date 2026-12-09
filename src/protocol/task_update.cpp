@@ -50,6 +50,7 @@ std::uint64_t data_size(std::string_view text)
 }
 
 // 解码 Iceberg 物理 split，校验 catalog、planNode、文件边界、分区值和 position delete 预算。
+// 返回值持有路径、删除文件和分区块的独立字符串存储；yyjson 文档可在本函数返回后释放。
 IcebergSplit read_split(yyjson_val* scheduled, std::string_view node, std::string_view catalog)
 {
     const auto split = property(scheduled, "split");
@@ -113,6 +114,7 @@ IcebergSplit read_split(yyjson_val* scheduled, std::string_view node, std::strin
 }
 
 // 解码 Direct Exchange split，把上游 location 中的协议、主机和端口转换为 Worker 出站连接参数。
+// 这里只做协议形状和 IPv4/端口/buffer 校验；实际连接前还必须经过 TrinoNode 的 peer 白名单。
 RemoteSplit read_remote_split(yyjson_val* scheduled, std::string_view node)
 {
     const auto split = property(scheduled, "split");
@@ -157,6 +159,7 @@ RemoteSplit read_remote_split(yyjson_val* scheduled, std::string_view node)
 
 TaskUpdate decode_iceberg_task_update(std::string_view json, std::string_view catalog_id, bool static_s3)
 {
+    // JSON 视图只在本次解码期间有效。fragment 会复制为自有字符串，split 字段也全部转成 C++ 值。
     std::unique_ptr<yyjson_doc, decltype(&yyjson_doc_free)> doc(
         yyjson_read(json.data(), json.size(), YYJSON_READ_NOFLAG), yyjson_doc_free);
     if (!doc || catalog_id.empty()) {
@@ -180,8 +183,8 @@ TaskUpdate decode_iceberg_task_update(std::string_view json, std::string_view ca
         if (!yyjson_is_obj(properties) || (!static_s3 && yyjson_obj_size(properties) != 0)) {
             throw std::invalid_argument("Unsupported Trino field: fileIoProperties");
         }
-        // 与关闭 vended credentials 的 Trino REST connector 一样，读取采用部署配置。
-        // 不复制或解释 Coordinator 下发的 FileIO 属性及其中的 REST 凭据。
+        // static_s3 表示部署已提供对象存储身份。非静态模式拒绝 FileIO 属性，避免把
+        // Coordinator 下发的临时凭据或端点隐式带入本地读取路径。
     }
     require_empty_object(root, "dynamicFilterDomains");
     const auto speculative = property(root, "speculative");
@@ -230,6 +233,7 @@ TaskUpdate decode_iceberg_task_update(std::string_view json, std::string_view ca
 
 OutputBuffers decode_output_buffers(std::string_view json)
 {
+    // 输出缓冲描述必须是完整、封口且编号连续的 pipelined layout；广播允许按消费者配置。
     std::unique_ptr<yyjson_doc, decltype(&yyjson_doc_free)> doc(
         yyjson_read(json.data(), json.size(), YYJSON_READ_NOFLAG), yyjson_doc_free);
     if (!doc) {

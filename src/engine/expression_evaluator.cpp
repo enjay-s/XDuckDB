@@ -23,7 +23,7 @@ bool is_null(const ExpressionValue& value)
     return std::holds_alternative<std::monostate>(value);
 }
 
-// 将解析期常量转换为求值值；字符串常量以视图引用表达式模型中的持久字符串。
+// 将已绑定的常量模型转换为求值器可读取的标量值；字符串常量由表达式模型持有。
 ExpressionValue from_constant(const plan::ExpressionConstant& value)
 {
     if (const auto* text = std::get_if<std::string>(&value)) {
@@ -35,7 +35,7 @@ ExpressionValue from_constant(const plan::ExpressionConstant& value)
     return {};
 }
 
-// 从当前投影行读取物理列，VARCHAR 返回页内视图，数值列按 BLOCK 类型归一为 Int128。
+// 按行读取一个投影列。调用方保证 row 不超过该列当前批次长度，字符串返回视图而非复制。
 ExpressionValue read_value(const ProjectionColumn& column, std::size_t row)
 {
     if (const auto* values = std::get_if<protocol::VarcharColumn>(&column)) {
@@ -48,13 +48,13 @@ ExpressionValue read_value(const ProjectionColumn& column, std::size_t row)
     return {};
 }
 
-// Trino 布尔合同中只有非 NULL 且数值非零为 true。
+// 把三值逻辑中的 NULL 和非 true 值都视为假；调用方负责先执行 IS NULL 等显式谓词。
 bool is_true(const ExpressionValue& value)
 {
     return !is_null(value) && std::get<Int128>(value).low != 0;
 }
 
-// 比较两个同类型表达式值；调用方负责保证类型一致，DECIMAL 和 BIGINT 均按有符号 128 位比较。
+// 比较两个已解码标量并返回 -1/0/1。DECIMAL 必须已经归一到相同精度语义，字符串按字节序比较。
 int compare(const ExpressionValue& left, const ExpressionValue& right)
 {
     if (const auto* text = std::get_if<std::string_view>(&left)) {
@@ -104,7 +104,7 @@ std::string_view substring(std::string_view text, std::int64_t start, std::int64
     return text.substr(first, end - first);
 }
 
-// 迭代式 LIKE 匹配，支持 UTF-8 字符、%、_ 和转义符；返回视图匹配结果而不分配临时字符串。
+// 按 Trino LIKE 规则匹配文本；pattern 已完成编译和转义校验，escape 为空时不允许转义。
 bool matches_like(std::string_view value, std::string_view pattern, std::optional<char> escape)
 {
     std::size_t input = 0, token = 0;

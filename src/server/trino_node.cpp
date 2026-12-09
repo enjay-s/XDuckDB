@@ -50,6 +50,7 @@ std::string base64url(std::string_view raw)
 }
 
 // 严格解码 base64url，并重新编码校验规范形式，拒绝非标准填充或字符。
+// 返回空串同时表示输入非法或解码结果为空；JWT 解析方会继续要求非空 claims/sub。
 std::string decode_base64url(std::string_view value)
 {
     if (value.empty() || value.size() % 4 == 1) {
@@ -97,6 +98,7 @@ bool node_name(std::string_view name)
 }
 
 // 构造注册客户端并解析 Coordinator、Worker、TLS 和 Exchange 白名单；配置无效时拒绝启动。
+// 构造函数只保存配置和派生密钥，不发起网络请求；网络注册由 announce() 执行。
 TrinoNode::TrinoNode(int coordinator_port, std::string node_id, std::string environment,
                      std::string_view shared_secret, std::string coordinator_host, std::string worker_host,
                      std::string_view exchange_peers, TlsConfig tls)
@@ -154,6 +156,7 @@ std::string TrinoNode::token() const
 }
 
 // 校验入站 JWT 的签名、算法、过期时间和非空 sub；任何异常输入都返回 false。
+// 签名比较使用定长 CRYPTO_memcmp。解析失败不抛异常，HTTP 层统一映射为 401。
 bool TrinoNode::authenticate(std::string_view jwt) const
 {
     if (jwt.size() > 4096) {
