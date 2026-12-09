@@ -84,6 +84,9 @@ if(BUILD_TESTING)
     add_test(NAME local_worker_http COMMAND "${Python3_EXECUTABLE}"
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/local_worker_http.py"
         "$<TARGET_FILE:xduckdb-local-worker>" "$<TARGET_FILE:iceberg_split_test>")
+    add_test(NAME remote_source_token_gap COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/remote_source_token_gap_test.py"
+        "$<TARGET_FILE:xduckdb-local-worker>" "$<TARGET_FILE:iceberg_split_test>")
     add_test(NAME partitioned_join_prefetch COMMAND "${Python3_EXECUTABLE}"
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/partitioned_join_prefetch.py"
         "$<TARGET_FILE:xduckdb-local-worker>" "$<TARGET_FILE:iceberg_split_test>")

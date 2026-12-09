@@ -122,8 +122,14 @@ task::RemoteFetch fetch_remote(const server::TrinoNode& node, const protocol::Re
     const auto complete = response->get_header_value("X-Trino-Buffer-Complete");
     const auto failed = response->get_header_value("X-Trino-Task-Failed");
     if (instance.empty() || (!previous_instance.empty() && previous_instance != instance) ||
-        current != token || next < current || (complete != "true" && complete != "false") ||
+        next < current || (complete != "true" && complete != "false") ||
         (failed != "true" && failed != "false")) {
+        throw std::runtime_error("Invalid Trino RemoteSource response");
+    }
+    // Trino 484 的 HttpPageBufferClient 先处理 Task-Failed，再核对请求 token。生产者因资源
+    // 限制失败时可能已经释放 retained pages，响应水位停在隐式 ACK 到达前；此时请求 token
+    // 可以大于响应 current token。权威错误以随后的 TaskStatus 为准，不能让 token 校验覆盖它。
+    if (failed != "true" && current != token) {
         throw std::runtime_error("Invalid Trino RemoteSource response");
     }
     if (failed == "true") {
