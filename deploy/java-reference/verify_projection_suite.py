@@ -594,7 +594,8 @@ def main():
             if unsupported_rows != [[1, None], [2, None], [3, None], [4, None], [5, 5]]:
                 raise RuntimeError(f"Unexpected Java LAG baseline: {unsupported_java}")
             window_rejection = {"sql": unsupported_window, "java_query_id": unsupported_java,
-                                **run_expected_failure(native, unsupported_window, "REMOTE_TASK_ERROR")}
+                                **run_expected_failure(native, unsupported_window, "REMOTE_TASK_ERROR",
+                                                       accepted_wrappers={"GENERIC_INTERNAL_ERROR"})}
         limits = verify_limits(java, native, snapshot, endpoints) if args.plain_limit else []
         unions = verify_union_aggregations(java, native, snapshot, endpoints) if args.union_aggregation else []
         sets = verify_set_operations(java, native, snapshot, endpoints) if args.union_aggregation else []

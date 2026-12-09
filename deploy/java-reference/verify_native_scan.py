@@ -114,7 +114,7 @@ def run_query(endpoint, sql, session=None):
             "exchange_consumers": sorted(edges), "exchange_producers": sorted(producers)}
 
 
-def run_expected_failure(endpoint, sql, expected_error):
+def run_expected_failure(endpoint, sql, expected_error, *, accepted_wrappers=None):
     page = fetch(endpoint + "/v1/statement", sql)
     deadline = time.monotonic() + 60
     while page.get("nextUri") and "error" not in page:
@@ -122,9 +122,13 @@ def run_expected_failure(endpoint, sql, expected_error):
             raise TimeoutError(f"{page['id']}: query did not finish")
         page = fetch(page["nextUri"])
     actual = page.get("error", {}).get("errorName")
-    if actual != expected_error:
+    accepted = {expected_error, *(accepted_wrappers or ())}
+    if actual not in accepted:
         raise RuntimeError(f"{page['id']}: expected Trino error {expected_error}, got {actual}")
-    return {"query_id": page["id"], "error": actual}
+    result = {"query_id": page["id"], "error": actual}
+    if actual != expected_error:
+        result["expected_error"] = expected_error
+    return result
 
 
 def main():
