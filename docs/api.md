@@ -78,7 +78,8 @@ HTTP 入站请求体上限为 1 MiB。`invalid_argument` 和 token 越界映射�
 | `200`，`Content-Type: application/x-trino-pages` | 响应体包含一个或多个序列化 Trino Page。 |
 | `204` | 当前没有可返回页，不代表 EOS。下一次请求仍应使用相同 `token`。 |
 | `404` | Task 或 buffer 不存在，或 buffer 编号越界。 |
-| `503` | Task 锁繁忙等可重试情况。响应仍携带当前实例和 token，调用方不应推进 token。 |
+
+结果页 GET 即使未能立即取得 Task 锁，也返回 `204`，并携带当前实例、请求 token 和相同的 next token。该响应不推进 token、不确认页、不增加 `task_lock_wait_limit` 计数，目的是兼容 Trino Page 客户端只把 `200/204` 视为正常轮询响应。`503 task_lock_wait_limit` 用于 POST TaskUpdate、ACK、DELETE Task 等控制面路径，以及本地模式下无法降级为已发布快照的 TaskInfo 读取。
 
 关键响应头：
 

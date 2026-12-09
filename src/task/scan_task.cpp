@@ -312,6 +312,10 @@ BigintJoin& ScanTask::join_at(std::size_t index)
     return execution->join;
 }
 
+// TaskUpdate 必须先验证输出缓冲与当前 Fragment 的分区合同，再解码 Split。
+// RemoteSplit 的 producer query/stage 和 buffer 还要与消费者 partition 对齐；
+// 所有校验通过后才由 SplitQueue 原子提交，最后更新版本化 BroadcastBuffer。
+// 后续更新只追加 split 和缓冲配置，不会重新绑定已经建立的 Fragment。
 void ScanTask::update(std::string_view request)
 {
     const auto buffers = protocol::decode_output_buffers(request);
@@ -570,6 +574,9 @@ void ScanTask::prefetch_remote_page(std::unique_lock<std::mutex>& state_lock)
     }
 }
 
+// 消费一个已完成的远端页响应。空 204 和传输失败都保留原 token 后重新入队；
+// 传输失败时可切换到 retry instance，连续 30 秒无成功响应才转成 Exchange timeout。
+// 只有页已写入对应 stream/算子，或完成投影解码并进入本地输出后，才推进 token。
 ScanState ScanTask::consume_remote()
 {
     auto result = std::move(*remote_response_);
@@ -1138,6 +1145,9 @@ ScanState ScanTask::step()
     if (state_ == ScanState::draining || terminal(state_)) {
         return state_;
     }
+    // 正常路径按 pending output、远端响应、prefetch、split、扫描和算子状态推进。
+    // catch 中的资源超限、数值异常和通用异常都会先 release()，再标记 failed 并重新抛出；
+    // Scheduler 捕获后发布终态 readback，避免 Coordinator 的状态轮询一直等待。
     try {
         if (pending_) {
             return state_ = flush_pages() ? ScanState::running : ScanState::blocked_on_output;
@@ -1592,6 +1602,9 @@ std::size_t ScanTask::retained_page_bytes() const
     return bytes;
 }
 
+// 释放执行资源和结果缓冲。先中止 BroadcastBuffer、复位扫描/Pipeline/连接和远端响应，
+// 再汇总 timing/ACK 并记录各缓冲的 first_token，最后清空 results_。
+// 调用方必须持有 Task mutex，且该过程发生在 TaskEntry::Connection 关闭之前。
 void ScanTask::release()
 {
     if (broadcast_) {

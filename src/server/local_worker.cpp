@@ -282,6 +282,7 @@ public:
         }
     }
     ~Connection() { close(); }
+    // duckdb_disconnect 对空句柄和重复关闭安全，因此终态提前关闭后析构再次调用不会二次释放。
     void close() { duckdb_disconnect(&handle); }
     Connection(const Connection&) = delete;
     Connection& operator=(const Connection&) = delete;
@@ -369,6 +370,8 @@ struct TaskEntry {
             wire.resume_output(now);
         }
         if (terminal(scan.state()) && !ended()) {
+            // 终态 readback 发布前先关闭 DuckDB 连接。Connection::close 可重复调用，
+            // TaskEntry 析构时的再次关闭是 no-op，不会影响终态 JSON 中已经固化的信息。
             connection.close();
             wire.end = Clock::now();
             finished_at.store(wire.end->time_since_epoch().count());

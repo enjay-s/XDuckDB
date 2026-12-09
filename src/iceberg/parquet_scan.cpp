@@ -555,6 +555,8 @@ std::optional<ProjectedRows> ParquetScan::next_columns(std::size_t byte_limit)
                     column.emplace_back(std::nullopt);
                 } else if constexpr (std::is_same_v<Column, protocol::VarcharColumn>) {
                     auto* value = static_cast<duckdb_string_t*>(channel.data) + row;
+                    // 这里只保存指向当前 DuckDB chunk 的 string_view；
+                    // 调用方必须在下次 fetch_chunk、chunk 替换或 ParquetScan 析构前编码/复制。
                     column.emplace_back(std::string_view(duckdb_string_t_data(value), duckdb_string_t_length(*value)));
                 } else if constexpr (std::is_same_v<Column, protocol::Int128Column>) {
                     const auto value = static_cast<duckdb_hugeint*>(channel.data)[row];
