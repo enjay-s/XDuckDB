@@ -9,10 +9,12 @@ namespace xduckdb::task {
 
 class OrderedProjection {
 public:
+    // database 用于需要 DuckDB 临时排序能力的路径；为空时使用进程内有界归并。
+    // plan 决定输出通道、排序键、NULL 顺序和 TopN 上限，构造后不再修改。
     explicit OrderedProjection(const plan::RemoteProjectionPlan& plan, _duckdb_database* database = nullptr);
     ~OrderedProjection();
 
-    // 登记一个远端生产者；有序归并必须等待所有登记输入封口。
+    // 登记一个远端生产者。重复登记同一 producer 必须幂等；有序归并必须等待所有登记输入封口。
     void add_source(const std::string& producer);
     // 加入某生产者的一个 Trino Page；page 字符串在调用返回后可释放。
     void append(const std::string& producer, std::string_view page);

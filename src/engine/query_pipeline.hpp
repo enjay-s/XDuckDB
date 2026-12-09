@@ -21,10 +21,12 @@ public:
     QueryPipeline(const QueryPipeline&) = delete;
     QueryPipeline& operator=(const QueryPipeline&) = delete;
 
-    // 每次最多推进一个 DuckDB Task。waiting 让调用方暂时交还执行槽；资源和协议错误通过异常返回。
+    // 每次最多推进一个 DuckDB Task。waiting 表示输入或执行槽暂不可用，调用方应稍后重试，
+    // 不能把 waiting 当作完成。资源、协议或执行错误通过异常返回，由 Task 统一分类和终态化。
     Status step();
 
-    // 仅在 step 返回 output 后调用。返回的字符串视图可能引用当前 chunk，必须在下次 step 或销毁前消费。
+    // 仅在 step 返回 output 后调用。返回行中的字符串视图可能引用当前 DuckDB chunk，
+    // 必须在下次 step、销毁 pipeline 或 chunk 被回收前消费。
     iceberg::ProjectedRows output(const std::vector<protocol::BlockType>& layout) const;
 
 private:

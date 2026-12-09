@@ -130,15 +130,24 @@ public:
     exchange::ReadResult results(std::uint32_t partition, std::uint64_t token, std::size_t max_bytes);
     void acknowledge(std::uint32_t partition, std::uint64_t token);
     void finish_results(std::uint32_t partition);
+    // 读取 Task 状态快照；调用方需持有 Task 状态锁，HTTP 层只在锁内复制枚举和可发布字段。
     ScanState state() const { return state_; }
+    // 返回默认分区缓冲当前保留的未确认页字节数，不包含已 ACK 或已回收前缀。
     std::size_t buffered_bytes() const;
+    // 返回所有输出分区和广播消费者仍可能需要的页字节数，用于节点 Exchange 内存记账。
     std::size_t retained_page_bytes() const;
+    // 返回已发布输出页的累计序列化字节数，包含后续可能已被消费者确认的页。
     std::uint64_t output_bytes() const { return output_bytes_; }
+    // 返回已发布输出页的累计行数，统计口径与 Trino Page 行数一致。
     std::uint64_t output_rows() const { return output_rows_; }
+    // 返回计划中已绑定的输入节点 ID；字符串视图由 ScanTask 的计划存储持有，生命周期不超过 Task。
     std::vector<std::string_view> sources() const;
     bool input_complete() const { return splits_.input_complete(); }
+    // 返回已由扫描聚合 pipeline 完成的 split 数，供 Runner 核对实际执行路径。
     std::uint64_t scan_aggregation_splits() const { return scan_aggregation_splits_; }
+    // FINAL 聚合计划存在且远端输入管线已封口并完成。
     bool final_aggregation_finished() const { return final_aggregation_plan_ && remote_pipeline_finished_; }
+    // 返回已绑定到单条 DuckDB pipeline 的 Join 数量。
     std::size_t pipeline_joins() const { return pipeline_joins_; }
     std::size_t pipeline_aggregations() const
     {
@@ -152,17 +161,29 @@ public:
     {
         return pipeline_joins_ && join_pipeline_plan_ && join_pipeline_plan_->aggregate_input;
     }
+    // 返回已接受的远端 Page 响应体累计字节数，空响应和失败响应不计入。
     std::uint64_t remote_bytes() const { return remote_bytes_; }
+    // 读取诊断计时；该引用只在 Task 锁保护下使用，不能跨锁持有。
     const ScanTiming& timing() const { return timing_; }
+    // 标记本次执行是否已捕获数值溢出；该诊断位用于稳定错误分类。
     bool numeric_overflow() const { return numeric_overflow_; }
+    // 标记本次执行是否已捕获除零；该诊断位用于稳定错误分类。
     bool division_by_zero() const { return division_by_zero_; }
+    // 返回连续传输无进展超时的脱敏诊断文本；空字符串表示未发生该类超时。
     const std::string& exchange_timeout() const { return exchange_timeout_; }
+    // 返回资源失败的可诊断原因；空字符串表示没有资源失败。
     const std::string& resource_failure() const { return resource_failure_; }
+    // 返回资源失败类别，HTTP 层据此映射 Trino 错误码。
     ResourceLimitExceeded::Kind resource_failure_kind() const { return resource_failure_kind_; }
+    // 返回已识别但不支持的计划原因；该字段与普通请求合同错误分开保存。
     const std::string& plan_rejection() const { return plan_rejection_; }
+    // 返回 Task 执行失败的本地诊断摘要，不包含完整内部堆栈或凭据。
     const std::string& failure_message() const { return failure_message_; }
+    // 返回已经 Task ID 和实例匹配核验的上游失败原因。
     const std::string& upstream_failure() const { return upstream_failure_; }
+    // 返回输出缓冲类型的 Trino 线协议名称，供 TaskInfo 和诊断快照使用。
     const char* output_buffer_type() const;
+    // 广播缓冲是否仍可登记迟到的输出版本；分区缓冲由固定布局管理。
     bool can_add_buffers() const { return broadcast_ && broadcast_->can_add_buffers(); }
 
 private:

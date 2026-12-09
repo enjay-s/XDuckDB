@@ -14,6 +14,7 @@ inline constexpr std::size_t max_result_response_bytes = result_buffer_bytes + s
 inline constexpr std::size_t default_exchange_request_bytes = 64 * 1024;
 
 // 解析 Trino result token。token 是从 0 开始的非负整数，超过 int64 范围时按协议错误拒绝。
+// 调用方传入的 string_view 只需在解析期间有效；函数返回数值，不保存源字符串。
 inline std::uint64_t page_token(std::string_view source)
 {
     std::uint64_t value = 0;

@@ -17,13 +17,15 @@ struct AggregateCall {
     yyjson_val* argument;
 };
 
-// 参数和类型视图引用 Fragment。partial 区分原始参数和下游合并的状态列。
-// 调用前应确认 entry 是 AggregationFunction 的 functionCall；不支持的函数 ID、
-// 参数个数或签名会抛出解码错误。
+// 从 AggregationFunction 的 functionCall 中绑定聚合身份和参数类型。
+// 返回结构中的 string_view 引用 yyjson/Fragment 文档，文档释放后不得继续使用。
+// partial 区分原始参数和下游合并的状态列；调用前应确认 entry 的节点类型。
+// 不支持的函数 ID、参数个数或签名会抛出解码错误，调用方按请求合同或 Fragment 能力缺口分类。
 AggregateCall aggregate_call(yyjson_val* entry, bool partial);
 
-// DECIMAL SUM/AVG 在 PARTIAL 阶段输出 Trino VARBINARY 状态。
-// FINAL 阶段返回实际 DECIMAL 结果类型；其他函数按原始结果类型处理。
+// 返回聚合在指定阶段的 Trino 逻辑类型。DECIMAL SUM/AVG 在 PARTIAL 阶段输出
+// Trino VARBINARY 状态；FINAL 阶段返回实际 DECIMAL 结果类型；其他函数按原始结果类型处理。
+// 返回值是 Fragment 文档内的视图，只用于当前绑定过程中的类型比较和计划构造。
 std::string_view aggregate_output_type(const AggregateCall& call, bool partial);
 
 }
