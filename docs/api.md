@@ -49,11 +49,15 @@ HTTP 入站请求体上限为 1 MiB。`invalid_argument` 和 token 越界映射�
 | 结果 | 语义 |
 |---|---|
 | `200` | Task 已创建或更新，响应体为 Trino `TaskInfo` JSON。 |
-| `400` | Task ID、TaskUpdate、Fragment、输出缓冲或计划形态不合法。响应体是可诊断文本。 |
+| `400` | Task ID、TaskUpdate JSON、输出缓冲、凭据或请求合同不合法。响应体是可诊断文本。 |
 | `401` | 内部 JWT 缺失、过期或签名错误。 |
 | `503` | 活跃 Task、保留 Task、锁等待、待登记实例或停机准入触发限制。 |
 
 相同 `taskId` 的重复 POST 复用已登记 Task。重复发送 `fragment` 时，协议层要求内容一致。更新通过 Task 状态锁串行应用，随后调度器安排执行。
+
+已识别为 Trino Fragment、但当前 Worker 不具备执行语义的计划不在首包同步返回 `400`。注册模式会返回 `200 TaskInfo`，并把 Task 登记为 `FAILED`；`TaskStatus.failures[0].errorCode` 固定为 `REMOTE_TASK_ERROR` / `65542` / `INTERNAL_ERROR`，失败类型使用 `XDuckDBUnsupportedFragment`。这样 Coordinator 的状态轮询和重试看到的是同一个终态，不会把计划能力缺口误判成请求格式错误。本地 `/v1/task/local` 回放模式仍保留同步 `400`，方便开发时直接看到绑定异常。
+
+执行阶段若确认上游 Task 已返回 `REMOTE_TASK_ERROR`，下游 Task 保留同一错误码和首个上游原因，失败类型为 `XDuckDBUpstreamTaskFailure`。实例、Task ID 或状态不匹配、错误码无法核验时，下游按本地执行失败收敛为 `GENERIC_INTERNAL_ERROR` / `65536`，错误消息包含已分类的本地原因，但不复制上游完整报文。
 
 ### `GET /v1/task/{taskId}`
 

@@ -73,6 +73,7 @@ HTTP 线程完成新 Task 的登记或已有 Task 的输入更新，然后把 Ta
 2. 对首包 `400`，核对 `fragment.root.@type`、`outputPartitioningScheme.outputLayout` 和 Catalog ID。`ScanTask` 构造时调用 `decode_bigint_scan_plan()`，将相邻节点、符号通道、来源和输出分区绑定成 `BigintScanPlan`。表达式先看 `@type`，对 `call` 再查 `functionId` 和 `signature`。[Fragment 绑定](src/plan/fragment.cpp)
 3. 对增量 `400`，先确认重发的 `fragment` 与首包序列化结果一致，再从 `ScanTask::update()` 核对 `planNodeId`、split sequence、生产者 Fragment 和消费者分区。`SplitQueue::apply()` 在入队前校验整批。不同更新之间允许重发相同来源和 sequence 的同一 split，同批重复 sequence 或将 sequence 用于其他内容会被拒绝。`noMoreSplits` 封住该来源的新 split。RemoteSource 仍须等已登记生产者的页流到达 EOS。[Task 更新](src/task/scan_task.cpp) · [队列校验](src/task/split_queue.cpp)
 4. 对能接收的计划，继续核对输出缓冲、数据 Task 落点及结果。回放产物保存在私有运行目录。[回放原版 TaskUpdate](README.md#回放原版-taskupdate)
+5. 区分请求合同错误和能力缺口。JSON、字段类型、Task ID、输出缓冲和增量更新冲突由 HTTP 层同步返回 `400`。已识别的 `UnsupportedFragment` 在注册模式下必须登记为 `FAILED` Task，并通过 `TaskStatus` 返回 `REMOTE_TASK_ERROR` / `65542`；本地回放模式可继续以 `400` 暴露绑定异常。若下游 RemoteSource 读到该错误，应透传同一错误码，不要用普通 producer failure 覆盖首个根因。
 
 单列 Iceberg 扫描的 484 回放中，同一个 Task 收到以下两个请求。两次请求的 `outputIds` 都是版本 `2`、已封口的 `PARTITIONED` 输出，缓冲 `0` 对应分区 `0`。[Trino 484 TaskUpdateRequest](https://github.com/trinodb/trino/blob/484/core/trino-main/src/main/java/io/trino/server/TaskUpdateRequest.java) · [回放程序](tests/replay_trino_scan.py)
 

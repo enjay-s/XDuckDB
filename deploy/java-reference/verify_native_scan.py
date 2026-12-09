@@ -30,7 +30,7 @@ def worker_task_token():
 
 
 def start_worker(stack, args, node_id, host="127.0.0.1", listen_port=0, peers="", netns_pid=None,
-                 *, expected_exits=None):
+                 *, expected_exits=None, log_path=None):
     """启动 Worker 并在退出 stack 时收尾。故障注入可按进程登记已确认的退出码。"""
     env = dict(os.environ, XDUCKDB_WORKER_HOST=host, XDUCKDB_EXCHANGE_PEERS=peers)
     env.update(getattr(args, "worker_environment", {}))
@@ -61,9 +61,13 @@ def start_worker(stack, args, node_id, host="127.0.0.1", listen_port=0, peers=""
                node_id, args.environment]
     if netns_pid is not None:
         command = ["nsenter", f"--net=/proc/{netns_pid}/ns/net", "--", *command]
+    log_file = log_path.open("wb") if log_path is not None else None
     worker = subprocess.Popen(
         command,
-        stdout=subprocess.PIPE, text=True, env=env,
+        stdout=log_file if log_file is not None else subprocess.PIPE,
+        stderr=subprocess.STDOUT if log_file is not None else subprocess.PIPE,
+        text=log_file is None,
+        env=env,
     )
 
     def stop(exc_type, _exc, _traceback):
@@ -81,9 +85,34 @@ def start_worker(stack, args, node_id, host="127.0.0.1", listen_port=0, peers=""
             if exc_type is None and worker.returncode != expected:
                 raise RuntimeError(f"{node_id} exited with status {worker.returncode}; expected {expected}")
         finally:
-            worker.stdout.close()
+            if log_file is not None:
+                log_file.close()
+            elif worker.stdout is not None:
+                worker.stdout.close()
 
     stack.push(stop)
+    if log_file is not None:
+        if listen_port:
+            deadline = time.monotonic() + 10
+            while time.monotonic() < deadline:
+                if worker.poll() is not None:
+                    raise RuntimeError(f"{node_id} exited early; see {log_path}")
+                try:
+                    fetch(f"http://{host}:{listen_port}/v1/info")
+                    return worker, listen_port
+                except OSError:
+                    time.sleep(0.1)
+            raise TimeoutError(f"{node_id} did not bind; see {log_path}")
+
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            if log_path.exists() and log_path.read_text().strip():
+                return worker, int(log_path.read_text().splitlines()[0].strip())
+            if worker.poll() is not None:
+                raise RuntimeError(f"{node_id} exited early; see {log_path}")
+            time.sleep(0.05)
+        raise TimeoutError(f"{node_id} did not print port; see {log_path}")
+
     if not select.select([worker.stdout], [], [], 10)[0]:
         raise TimeoutError(f"{node_id} did not bind")
     return worker, int(worker.stdout.readline())
@@ -114,7 +143,7 @@ def run_query(endpoint, sql, session=None):
             "exchange_consumers": sorted(edges), "exchange_producers": sorted(producers)}
 
 
-def run_expected_failure(endpoint, sql, expected_error, *, accepted_wrappers=None):
+def run_expected_failure(endpoint, sql, expected_error):
     page = fetch(endpoint + "/v1/statement", sql)
     deadline = time.monotonic() + 60
     while page.get("nextUri") and "error" not in page:
@@ -122,13 +151,9 @@ def run_expected_failure(endpoint, sql, expected_error, *, accepted_wrappers=Non
             raise TimeoutError(f"{page['id']}: query did not finish")
         page = fetch(page["nextUri"])
     actual = page.get("error", {}).get("errorName")
-    accepted = {expected_error, *(accepted_wrappers or ())}
-    if actual not in accepted:
-        raise RuntimeError(f"{page['id']}: expected Trino error {expected_error}, got {actual}")
-    result = {"query_id": page["id"], "error": actual}
     if actual != expected_error:
-        result["expected_error"] = expected_error
-    return result
+        raise RuntimeError(f"{page['id']}: expected Trino error {expected_error}, got {actual}")
+    return {"query_id": page["id"], "error": actual}
 
 
 def main():

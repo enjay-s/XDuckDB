@@ -5,8 +5,10 @@
 #include "httplib.hpp"
 #include "engine/duckdb_memory.hpp"
 #include "exchange/direct_exchange_client.hpp"
+#include "exchange/upstream_task_failure.hpp"
 #include "protocol/bigint_page.hpp"
 #include "protocol/result_http.hpp"
+#include "plan/unsupported_fragment.hpp"
 #include "task/executor.hpp"
 #include "task/scan_task.hpp"
 
@@ -330,6 +332,21 @@ struct TaskEntry {
         publish_readback();
     }
 
+    // 计划绑定失败发生在完整 ScanTask 构造之前。先登记终态 Task，让 Coordinator
+    // 能通过正式 TaskStatus 读取稳定错误码，避免 POST 400 与状态轮询之间的竞争。
+    TaskEntry(std::string id, std::int64_t instance, const TrinoNode& node, int port,
+              NodePageMemory& node_memory, std::shared_ptr<QueryPageMemory> query_memory,
+              std::string rejection_detail)
+        : scan(ScanState::failed), wire{std::move(id), 1, 0}, instance_id(std::to_string(instance)),
+          node_id(node.id()), worker_uri(node.uri(port)), query_memory(std::move(query_memory)),
+          node_memory_(node_memory)
+    {
+        scan.fail_plan_rejection(std::move(rejection_detail));
+        wire.end = wire.admitted;
+        finished_at.store(wire.end->time_since_epoch().count());
+        publish_readback();
+    }
+
     ~TaskEntry()
     {
         if (receiving_) release_prefetch();
@@ -511,8 +528,19 @@ public:
                 const auto cpu_start = thread_cpu_time();
                 try {
                     task->scan.step();
-                } catch (const std::exception&) {
-                    // ScanTask 先释放资源，再切换为 FAILED。
+                } catch (const exchange::UpstreamTaskFailure& error) {
+                    task->scan.fail_upstream_task(error.what());
+                    std::cerr << "Upstream Task failed: " << error.what() << '\n';
+                } catch (const std::exception& error) {
+                    // ScanTask 已释放资源并切换为 FAILED；保留可分类的诊断原因，
+                    // 避免 Coordinator 只能看到无 code 的固定扫描失败。
+                    const auto detail = std::string("Native execution failed: ") + error.what();
+                    task->scan.fail_generic(detail);
+                    std::cerr << "Native Task execution failed: " << detail << '\n';
+                } catch (...) {
+                    constexpr auto detail = "Native execution failed with an unknown exception";
+                    task->scan.fail_generic(detail);
+                    std::cerr << detail << '\n';
                 }
                 const auto cpu_end = thread_cpu_time();
                 task->wire.scheduled += std::chrono::duration_cast<Nanoseconds>(Clock::now() - started);
@@ -585,6 +613,20 @@ std::string task_status(const task::ScanTask& scan, const TaskWire& wire, std::s
         } else {
             json << R"({"code":131079,"name":"EXCEEDED_LOCAL_MEMORY_LIMIT","type":"INSUFFICIENT_RESOURCES"}}])";
         }
+    } else if (!scan.plan_rejection().empty()) {
+        // Trino 依赖 TaskFailure.errorCode 对远端 Task 失败分类；缺失错误码时
+        // 顶层可能回退成 GENERIC_INTERNAL_ERROR。这里固定返回 REMOTE_TASK_ERROR。
+        json << R"([{"type":"XDuckDBUnsupportedFragment","message":)"
+             << std::quoted(scan.plan_rejection())
+             << R"(,"suppressed":[],"stack":[],"errorCode":{"code":65542,"name":"REMOTE_TASK_ERROR","type":"INTERNAL_ERROR"}}])";
+    } else if (!scan.upstream_failure().empty()) {
+        json << R"([{"type":"XDuckDBUpstreamTaskFailure","message":)"
+             << std::quoted(scan.upstream_failure())
+             << R"(,"suppressed":[],"stack":[],"errorCode":{"code":65542,"name":"REMOTE_TASK_ERROR","type":"INTERNAL_ERROR"}}])";
+    } else if (!scan.failure_message().empty()) {
+        json << R"([{"type":"XDuckDBScanFailure","message":)"
+             << std::quoted(scan.failure_message())
+             << R"(,"suppressed":[],"stack":[],"errorCode":{"code":65536,"name":"GENERIC_INTERNAL_ERROR","type":"INTERNAL_ERROR"}}])";
     } else if (scan.state() == ScanState::failed) {
         json << R"([{"type":"XDuckDBScanFailure","message":"Native Iceberg scan failed","suppressed":[],"stack":[]}])";
     } else {
@@ -994,10 +1036,21 @@ int serve_local(duckdb_database database, std::string catalog_id,
                     query_memory = std::make_shared<QueryPageMemory>(
                         protocol::decode_query_memory_limit(request.body, query_memory_bytes, exchange_memory_bytes));
                 }
-                task = std::make_shared<TaskEntry>(database, catalog_id, warehouse, request.body, id, buffer_version,
-                                                  instance, fetch, s3_prefix, scan_aggregation, final_aggregation,
-                                                  join_pipeline, node, port, hash_output_buffer_bytes, node_memory,
-                                                  std::move(query_memory), exchange_prefetch);
+                try {
+                    task = std::make_shared<TaskEntry>(database, catalog_id, warehouse, request.body, id, buffer_version,
+                                                      instance, fetch, s3_prefix, scan_aggregation, final_aggregation,
+                                                      join_pipeline, node, port, hash_output_buffer_bytes, node_memory,
+                                                      query_memory, exchange_prefetch);
+                } catch (const plan::UnsupportedFragment& error) {
+                    // 能力不支持不是请求格式错误。Trino 节点模式必须登记终态，
+                    // 让 HttpRemoteTask 的状态轮询和重试读到同一个错误分类。
+                    if (!node) {
+                        throw;
+                    }
+                    task = std::make_shared<TaskEntry>(id, instance, *node, port, node_memory,
+                                                      std::move(query_memory), error.what());
+                    std::cerr << "Trino rejected Task request: " + std::string(error.what()) + "\n";
+                }
                 if (node) {
                     task->publish_readback();
                 }

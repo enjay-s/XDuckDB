@@ -120,6 +120,12 @@ public:
     // 释放 Task 计算和缓冲状态。正在执行的 HTTP 请求返回后由 I/O 路径丢弃响应。
     void cancel(bool abort = false);
     void fail_resource(std::string message);
+    // 将首个 Fragment 绑定阶段的拒绝收敛为可通过 TaskStatus 稳定读取的终态。
+    void fail_plan_rejection(std::string message);
+    // 保存执行阶段未分类异常的诊断信息，避免 TaskStatus 只剩固定的扫描失败文案。
+    void fail_generic(std::string message);
+    // 保存已由上游 TaskStatus 确认的 REMOTE_TASK_ERROR，防止下游次生异常改变错误分类。
+    void fail_upstream_task(std::string message);
     bool has_buffer(std::uint32_t partition) const;
     exchange::ReadResult results(std::uint32_t partition, std::uint64_t token, std::size_t max_bytes);
     void acknowledge(std::uint32_t partition, std::uint64_t token);
@@ -153,6 +159,9 @@ public:
     const std::string& exchange_timeout() const { return exchange_timeout_; }
     const std::string& resource_failure() const { return resource_failure_; }
     ResourceLimitExceeded::Kind resource_failure_kind() const { return resource_failure_kind_; }
+    const std::string& plan_rejection() const { return plan_rejection_; }
+    const std::string& failure_message() const { return failure_message_; }
+    const std::string& upstream_failure() const { return upstream_failure_; }
     const char* output_buffer_type() const;
     bool can_add_buffers() const { return broadcast_ && broadcast_->can_add_buffers(); }
 
@@ -288,6 +297,9 @@ private:
     ResourceLimitExceeded::Kind resource_failure_kind_ = ResourceLimitExceeded::Kind::worker_memory;
     std::string exchange_timeout_;
     std::string resource_failure_;
+    std::string plan_rejection_;
+    std::string failure_message_;
+    std::string upstream_failure_;
     bool pending_ = false;
     std::deque<Output::Page> arbitrary_pages_;
     std::size_t arbitrary_bytes_ = 0;

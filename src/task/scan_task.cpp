@@ -1660,4 +1660,25 @@ void ScanTask::fail_resource(std::string message)
     state_ = ScanState::failed;
 }
 
+void ScanTask::fail_plan_rejection(std::string message)
+{
+    plan_rejection_ = std::move(message);
+    release();
+    state_ = ScanState::failed;
+}
+
+void ScanTask::fail_generic(std::string message)
+{
+    failure_message_ = std::move(message);
+    release();
+    state_ = ScanState::failed;
+}
+
+void ScanTask::fail_upstream_task(std::string message)
+{
+    upstream_failure_ = std::move(message);
+    release();
+    state_ = ScanState::failed;
+}
+
 }

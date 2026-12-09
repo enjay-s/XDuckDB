@@ -71,6 +71,8 @@ TaskUpdate 没有独立命名为 `PlanParser` 的单一类，解析过程分成�
 
 首包必须包含 `fragment`。`ScanTask` 构造时完成一次绑定，后续更新只携带 split 或输出缓冲变化。后续包省略 `fragment` 时复用首包计划；如果重发 fragment，协议层比较序列化内容，不一致则拒绝更新。
 
+计划绑定异常分成两类。JSON、Task ID、输出缓冲、凭据和增量更新合同错误仍在 HTTP 层同步返回 `400`。`plan::UnsupportedFragment` 表示 Fragment 已被识别但当前算子或函数语义未实现；在 Trino 注册模式下，HTTP 层用专用 `TaskEntry` 登记终态 `FAILED`，再返回 `200 TaskInfo`。该终态的 `TaskStatus` 使用 `XDuckDBUnsupportedFragment` 和 `REMOTE_TASK_ERROR` / `65542`，后续 GET 保持同一错误码。本地回放模式不注册 Coordinator，因此继续让异常以 `400` 暴露给开发者。
+
 详细字段合同见 [开发指南](../CONTRIBUTING.md#taskupdate-调用链)。
 
 ## 单个 Task 的生命周期
@@ -145,6 +147,8 @@ Coordinator 选择快照和 split。Worker 按 split 中的文件路径、半开
 4. HTTP 响应临时副本、线程栈、运行库和 RSS 属于进程总占用，需要用 cgroup 或进程指标核对。
 
 资源错误通过 `ResourceLimitExceeded::Kind` 区分 Worker Exchange、DuckDB 内存、DuckDB spill、上游 Exchange 和上游 spill。Task 进入失败状态后仍保留可诊断的状态和计时，HTTP 错误码与 Trino Task 失败头用于 Coordinator 传播。
+
+Direct Exchange 读到 `X-Trino-Task-Failed: true` 后会回读上游 `TaskStatus`。只有 task ID、task instance 和 `FAILED/FAILING` 状态均匹配时才采信 `failures[0]`。`REMOTE_TASK_ERROR` 被转换为 `exchange::UpstreamTaskFailure`，由调度器写入下游 Task 的 `XDuckDBUpstreamTaskFailure`，同样返回 `REMOTE_TASK_ERROR` / `65542`。资源类错误继续映射为对应资源错误码。实例不匹配、状态未终态、错误码未知或状态响应超限的普通失败，收敛为带具体本地原因的 `GENERIC_INTERNAL_ERROR` / `65536`，避免次生的 `Trino RemoteSource producer failed` 覆盖首个根因。
 
 传输层对 408、429、502、503、504 等可重试状态使用同一 token 重试。正常的未完成空页会刷新无进展计时；连续无进展超过阈值时返回 `PAGE_TRANSPORT_TIMEOUT`。404、协议不匹配和永久认证错误不做无界重试。
 

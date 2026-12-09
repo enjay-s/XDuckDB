@@ -4,6 +4,7 @@
 
 #include "engine/remote_page_stream.hpp"
 #include "plan/expression/parser.hpp"
+#include "plan/unsupported_fragment.hpp"
 #include "plan/type/mapping.hpp"
 
 namespace xduckdb::plan::detail {
@@ -61,7 +62,7 @@ std::string window_function(yyjson_val* entry, const std::vector<ScanSymbol>& in
         present(frame, "startValue") || present(frame, "endValue") ||
         present(frame, "sortKeyCoercedForFrameStartComparison") ||
         present(frame, "sortKeyCoercedForFrameEndComparison")) {
-        throw std::invalid_argument("Unsupported Trino window function or frame");
+        throw UnsupportedFragment("Unsupported Trino window function or frame");
     }
     const auto full_partition = string_field(frame, "type") == "ROWS" &&
         string_field(frame, "endType") == "UNBOUNDED_FOLLOWING";
@@ -86,7 +87,7 @@ std::string window_function(yyjson_val* entry, const std::vector<ScanSymbol>& in
         yyjson_arr_size(types) == 0 && yyjson_arr_size(arguments) == 0) {
         return std::string(function) + "()";
     }
-    throw std::invalid_argument("Unsupported Trino window function or frame");
+    throw UnsupportedFragment("Unsupported Trino window function or frame");
 }
 
 }

@@ -140,19 +140,7 @@ class RuntimeArtifactTest(unittest.TestCase):
 
 
 class NativeExpectedFailureTest(unittest.TestCase):
-    def test_expected_failure_records_accepted_wrapper(self):
-        pages = [
-            {"id": "query", "nextUri": "/next"},
-            {"id": "query", "error": {"errorName": "GENERIC_INTERNAL_ERROR"}},
-        ]
-        with patch.object(verify_native_scan, "fetch", side_effect=pages):
-            self.assertEqual(
-                verify_native_scan.run_expected_failure(
-                    "/coordinator", "SELECT lag(x) OVER ()", "REMOTE_TASK_ERROR",
-                    accepted_wrappers={"GENERIC_INTERNAL_ERROR"}),
-                {"query_id": "query", "error": "GENERIC_INTERNAL_ERROR", "expected_error": "REMOTE_TASK_ERROR"})
-
-    def test_expected_failure_rejects_unlisted_wrapper(self):
+    def test_expected_failure_requires_exact_error_name(self):
         with patch.object(verify_native_scan, "fetch", return_value={
             "id": "query", "error": {"errorName": "GENERIC_INTERNAL_ERROR"},
         }):

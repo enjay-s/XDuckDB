@@ -293,19 +293,22 @@ def check_exchange_resource_failure(executable, directory):
             memory = {"name": "EXCEEDED_LOCAL_MEMORY_LIMIT", "code": 131079, "type": "INSUFFICIENT_RESOURCES"}
             spill = {"name": "EXCEEDED_SPILL_LIMIT", "code": 131078, "type": "INSUFFICIENT_RESOURCES"}
             overflow = {"name": "NUMERIC_VALUE_OUT_OF_RANGE", "code": 19, "type": "USER_ERROR"}
+            remote_task = {"name": "REMOTE_TASK_ERROR", "code": 65542, "type": "INTERNAL_ERROR"}
+            generic = {"name": "GENERIC_INTERNAL_ERROR", "code": 65536, "type": "INTERNAL_ERROR"}
             status = {"taskId": producer, "taskInstanceId": 17, "state": "FAILED"}
             cases = [
                 ("memory", [17], [], status, memory, memory),
                 ("spill", [17], [503, 429], status, spill, spill),
                 ("negative-instance", [-17], [], {**status, "taskInstanceId": -17, "state": "FAILING"}, memory, memory),
                 ("numeric-overflow", [17], [], status, overflow, overflow),
-                ("other-instance", [17], [], {**status, "taskInstanceId": 18}, memory, None),
-                ("replaced-on-retry", [17, 18], [503], {**status, "taskInstanceId": 18}, memory, None),
-                ("other-task", [17], [], {**status, "taskId": "upstream.1.1.0"}, memory, None),
-                ("running", [17], [], {**status, "state": "RUNNING"}, memory, None),
-                ("wrong-code", [17], [], status, {**memory, "code": 131078}, None),
-                ("unknown", [17], [], status, {"name": "UNKNOWN_ERROR"}, None),
-                ("oversized", [17], [], {**status, "padding": "x" * (64 * 1024)}, memory, None),
+                ("remote-task", [17], [], status, remote_task, remote_task),
+                ("other-instance", [17], [], {**status, "taskInstanceId": 18}, memory, generic),
+                ("replaced-on-retry", [17, 18], [503], {**status, "taskInstanceId": 18}, memory, generic),
+                ("other-task", [17], [], {**status, "taskId": "upstream.1.1.0"}, memory, generic),
+                ("running", [17], [], {**status, "state": "RUNNING"}, memory, generic),
+                ("wrong-code", [17], [], status, {**memory, "code": 131078}, generic),
+                ("unknown", [17], [], status, {"name": "UNKNOWN_ERROR"}, generic),
+                ("oversized", [17], [], {**status, "padding": "x" * (64 * 1024)}, memory, generic),
             ]
             mismatches = []
             for attempt, (label, instances, transient, reply, error, expected) in enumerate(cases):
@@ -334,7 +337,12 @@ def check_exchange_resource_failure(executable, directory):
                 print(f"{label}: {observed and observed['name']}, {len(requests)} upstream requests", flush=True)
                 require(info["state"] == "FAILED" and info["memoryReservation"] == "0B",
                         f"{label}: consumer did not release its memory")
-                require("upstream-fixture-message" not in failure["message"], f"{label}: copied upstream message")
+                if label == "remote-task":
+                    require(failure["message"] == "upstream-fixture-message",
+                            f"{label}: lost the first upstream failure reason")
+                else:
+                    require("upstream-fixture-message" not in failure["message"],
+                            f"{label}: copied upstream message")
                 call("DELETE", task)
             pool = json.loads(call("GET", "/v1/memory")[2])["pool"]
             require(pool["reservedBytes"] == 0 and not pool["taskMemoryReservations"], "Consumer left retained buffers")
@@ -1008,6 +1016,90 @@ def check_partial_limit(executable, directory):
         require(pool["reservedBytes"] == 0 and not pool["queryMemoryReservations"] and
                 not pool["taskMemoryReservations"], "LIMIT retained Exchange pages after completion")
         print("LIMIT skipped queued and late splits, retained replayable output, and returned reservations: PASS")
+
+
+def check_node_plan_rejection(executable, directory):
+    headers, env = fixture_auth()
+    document = request(directory / "http-fixture.parquet")
+    key = {"name": "id", "type": "bigint"}
+    partition = {
+        "handle": {"connectorHandle": {
+            "@type": "system:io.trino.sql.planner.SystemPartitioningHandle",
+            "partitioning": "FIXED", "function": "HASH",
+        }, "scaleWriters": False},
+        "arguments": [{"expression": {"@type": "reference", **key}}],
+    }
+    window = {
+        "@type": "window",
+        "source": {
+            "@type": "exchange", "scope": "LOCAL", "type": "REPARTITION",
+            "partitioningScheme": {"partitioning": partition, "outputLayout": [key],
+                                   "replicateNullsAndAny": False},
+            "sources": [{
+                "@type": "remoteSource", "id": "17", "sourceFragmentIds": ["1"],
+                "outputs": [key], "retryPolicy": "NONE", "exchangeType": "REPARTITION",
+            }],
+            "inputs": [[{"@type": "reference", **key}]],
+        },
+        "specification": {"partitionBy": [key]},
+        "prePartitionedInputs": [],
+        "preSortedOrderPrefix": 0,
+        "windowFunctions": {"6|bigint|lag_id": {
+            "resolvedFunction": {
+                "signature": {
+                    "name": {"catalogName": "system", "schemaName": "builtin", "functionName": "lag"},
+                    "argumentTypes": ["bigint"], "returnType": "bigint",
+                },
+                "catalogHandle": "system:normal:system",
+                "functionKind": "WINDOW",
+                "functionId": "lag<t>(t):bigint",
+            },
+            "arguments": [{"@type": "reference", **key}],
+            "ignoreNulls": False,
+            "distinct": False,
+            "frame": {"type": "ROWS", "startType": "UNBOUNDED_PRECEDING",
+                      "endType": "CURRENT_ROW", "exclusion": "NO_OTHERS"},
+        }},
+    }
+    rejection = copy.deepcopy(document)
+    rejection["fragment"]["root"] = window
+    rejection["fragment"]["partitionedSources"] = []
+    rejection["fragment"]["partitioning"] = {
+        "scaleWriters": False,
+        "connectorHandle": {
+            "@type": "system:io.trino.sql.planner.SystemPartitioningHandle",
+            "partitioning": "FIXED", "function": "HASH",
+        },
+    }
+    task = "/v1/task/window_rejection.0.0.0"
+    with running_worker(executable, CATALOG, directory, ("1", "native-window-rejection", "fixture"), env) as (port, _):
+        def call(method, path, body=None):
+            return fetch(port, method, path, body, headers)
+
+        code, _, body = call("POST", task, rejection)
+        require(code == 200, f"Node-mode plan rejection must be registered as a failed Task: {body!r}")
+        status = json.loads(body)["taskStatus"]
+        require(status["state"] == "FAILED", f"Plan rejection state was {status['state']}")
+        require(len(status["failures"]) == 1, "Plan rejection must publish one failure")
+        failure = status["failures"][0]
+        require(failure["errorCode"]["code"] == 65542 and
+                failure["errorCode"]["name"] == "REMOTE_TASK_ERROR" and
+                failure["errorCode"]["type"] == "INTERNAL_ERROR",
+                f"Plan rejection error code mismatch: {failure.get('errorCode')}")
+        require("Unsupported Trino window function or frame" == failure["message"],
+                f"Plan rejection lost its binding reason: {failure['message']}")
+        for _ in range(5):
+            code, _, body = call("GET", task + "/status")
+            require(code == 200, "Rejected Task status was unavailable")
+            repeated = json.loads(body)
+            require(repeated["state"] == "FAILED" and
+                    repeated["failures"][0]["errorCode"]["name"] == "REMOTE_TASK_ERROR",
+                    "Rejected Task status drifted between polls")
+            time.sleep(0.02)
+        code, headers, _ = call("GET", task + "/results/0/0")
+        require(code == 204 and headers["x-trino-task-failed"] == "true",
+                "Rejected Task result endpoint must report failed terminal state")
+        print("Node-mode unsupported Window is a stable REMOTE_TASK_ERROR Task failure: PASS")
 
 
 def check_admission_and_long_poll(executable, directory):
@@ -1939,6 +2031,9 @@ def main():
             if sys.argv[3] == "--plain-limit":
                 check_partial_limit(sys.argv[1], Path(name))
                 return
+            if sys.argv[3] == "--node-plan-rejection":
+                check_node_plan_rejection(sys.argv[1], Path(name))
+                return
             if sys.argv[3] == "--grouped-remote-inputs":
                 check_grouped_remote_inputs(sys.argv[1], Path(name))
                 return
@@ -1965,6 +2060,7 @@ def main():
         check_delete_before_update(sys.argv[1], Path(name))
         check_concurrent_tasks(sys.argv[1], Path(name))
         check_partial_limit(sys.argv[1], Path(name))
+        check_node_plan_rejection(sys.argv[1], Path(name))
         check_grouped_remote_inputs(sys.argv[1], Path(name))
         check_admission_and_long_poll(sys.argv[1], Path(name))
         check_final_aggregation_over_join(sys.argv[1], Path(name))

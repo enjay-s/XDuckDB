@@ -1,4 +1,5 @@
 #include "exchange/direct_exchange_client.hpp"
+#include "exchange/upstream_task_failure.hpp"
 
 #include "httplib.hpp"
 #include "protocol/result_http.hpp"
@@ -24,7 +25,7 @@ task::RemoteFetch retry_request(const char* operation, const Result& response, s
     return {std::nullopt, std::string(operation) + ": " + reason, std::move(instance)};
 }
 
-// 读取生产者状态并只抽取已验证的资源/数值错误码，避免把上游完整失败报文透传到本节点日志。
+// 读取生产者状态并抽取已验证的错误分类，避免把上游完整失败报文透传到本节点日志。
 void report_producer_failure(std::string_view body, const std::string& producer, std::string_view instance)
 {
     using namespace duckdb_yyjson;
@@ -33,17 +34,23 @@ void report_producer_failure(std::string_view body, const std::string& producer,
     const auto root = info ? yyjson_doc_get_root(info.get()) : nullptr;
     const auto id = yyjson_obj_get(root, "taskInstanceId");
     const auto state = yyjson_obj_get(root, "state");
+    const auto first_failure = yyjson_arr_get_first(yyjson_obj_get(root, "failures"));
+    const auto failure_message = yyjson_get_str(yyjson_obj_get(first_failure, "message"));
     const bool same_instance = (yyjson_is_uint(id) && std::to_string(yyjson_get_uint(id)) == instance) ||
                                (yyjson_is_sint(id) && std::to_string(yyjson_get_sint(id)) == instance);
     if (same_instance && yyjson_equals_str(yyjson_obj_get(root, "taskId"), producer.c_str()) &&
         (yyjson_equals_str(state, "FAILED") || yyjson_equals_str(state, "FAILING"))) {
-        const auto error = yyjson_obj_get(yyjson_arr_get_first(yyjson_obj_get(root, "failures")), "errorCode");
+        const auto error = yyjson_obj_get(first_failure, "errorCode");
         const auto name = yyjson_obj_get(error, "name");
         if (yyjson_equals_str(name, "NUMERIC_VALUE_OUT_OF_RANGE")) {
             throw std::overflow_error("Trino upstream numeric overflow");
         }
         if (yyjson_equals_str(name, "DIVISION_BY_ZERO")) {
             throw std::domain_error("Trino upstream division by zero");
+        }
+        if (yyjson_equals_str(name, "REMOTE_TASK_ERROR")) {
+            const auto detail = failure_message && *failure_message ? failure_message : "Trino upstream task failed";
+            throw UpstreamTaskFailure("REMOTE_TASK_ERROR", detail);
         }
         // 下游 Task 的失败状态可能先到达 Coordinator。保留已核验的资源错误码，消息由本地生成。
         if (yyjson_equals_str(yyjson_obj_get(error, "type"), "INSUFFICIENT_RESOURCES")) {

@@ -460,13 +460,18 @@ def main():
         processes = {}
         tls_checks = {}
         expected_exits = {}
+        worker_logs = {}
         for node, (host, port), pid in zip(nodes, worker_addresses, args.worker_netns_pids or [None, None]):
+            worker_log = args.output.parent / f"{node}.stdout.log"
+            worker_logs[node] = worker_log
             process, bound_port = start_worker(stack, args, node, host, port, peers, pid,
-                                               expected_exits=expected_exits)
+                                               expected_exits=expected_exits, log_path=worker_log)
             processes[node] = process
             endpoints[node] = f"{scheme}://{host}:{bound_port}"
             if args.tls_fixture:
                 tls_checks[node] = verify_tls_listener(endpoints[node], (host, bound_port), args.tls_fixture / "ca.pem")
+        (args.output.parent / "worker-logs.json").write_text(
+            json.dumps({node: str(path) for node, path in worker_logs.items()}, indent=2) + "\n")
         uris = set(endpoints.values())
         if args.verify_read_only:
             wait_for_worker_nodes(native, set(nodes), settle=6)
@@ -594,8 +599,7 @@ def main():
             if unsupported_rows != [[1, None], [2, None], [3, None], [4, None], [5, 5]]:
                 raise RuntimeError(f"Unexpected Java LAG baseline: {unsupported_java}")
             window_rejection = {"sql": unsupported_window, "java_query_id": unsupported_java,
-                                **run_expected_failure(native, unsupported_window, "REMOTE_TASK_ERROR",
-                                                       accepted_wrappers={"GENERIC_INTERNAL_ERROR"})}
+                                **run_expected_failure(native, unsupported_window, "REMOTE_TASK_ERROR")}
         limits = verify_limits(java, native, snapshot, endpoints) if args.plain_limit else []
         unions = verify_union_aggregations(java, native, snapshot, endpoints) if args.union_aggregation else []
         sets = verify_set_operations(java, native, snapshot, endpoints) if args.union_aggregation else []
