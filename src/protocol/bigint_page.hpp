@@ -38,6 +38,7 @@ inline constexpr std::size_t max_bigint_channels = 16;
 std::string encode_bigint_page(const BigintColumn& values);
 // 解码单 LONG_ARRAY Page，校验 Trino Page header、位置数和可选 checksum。
 BigintColumn decode_bigint_page(std::string_view bytes);
+// 按列数和每列位置数编码多列 BIGINT Page；调用方需保证各列等长且不超过通道上限。
 std::string encode_bigint_columns(const BigintPage& columns);
 // 将多类型列编码为一个 Trino Page；positions 是各列共同的行数。
 std::string encode_projection(const std::vector<ProjectionColumn>& columns, std::size_t positions);
@@ -61,6 +62,7 @@ std::optional<std::string> decode_variable_block(std::string_view base64);
 std::vector<std::optional<std::string>> decode_variable_block(std::string_view base64, std::size_t positions);
 // 从数值列读取指定行；越界或类型不匹配由调用方按计划绑定错误处理。
 std::optional<Int128> numeric_value(const ProjectionColumn& column, std::size_t row);
+// 解码单页多列 BIGINT；输入必须恰好包含计划声明的列和公共位置数。
 BigintPage decode_bigint_columns(std::string_view bytes);
 // 解码一个包含多个独立 BIGINT Page 的响应体；checksum 合同可由受控测试显式关闭。
 std::vector<BigintPage> decode_bigint_column_pages(std::string_view body, bool checksum = true);

@@ -13,6 +13,7 @@ using UnsignedWide = unsigned __int128;
 UnsignedWide bits(Int128 value);
 Int128 from_bits(UnsignedWide value);
 Wide signed_value(Int128 value);
+// 判断有符号高位表示是否处于 precision 个十进制位允许的绝对值范围。
 bool fits_decimal(Int128 value, std::uint8_t precision);
 // 按 Trino DECIMAL 除法扩展 scale_shift 位小数并做末位四舍五入；除数为零或结果超出 precision 时抛异常。
 Int128 divide_decimal(Wide left, Wide right, std::uint8_t scale_shift, std::uint8_t precision);
