@@ -24,7 +24,9 @@ public:
     void finish();
 
 private:
+    // 把当前输入 chunk 提交给 Appender，并把待记账字节清零；失败时通过 fail 转换为异常。
     void flush();
+    // 读取并销毁 Appender 错误数据，转换为资源错误或运行时异常后必定抛出，不返回调用方。
     [[noreturn]] void fail(const char* operation);
 
     std::vector<protocol::BlockType> layout_;

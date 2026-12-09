@@ -189,18 +189,25 @@ private:
         TaskTime fetched_at;
     };
     BigintJoin& join_at(std::size_t index);
+    // 选择当前算子仍需要且已到重试时间的远端输入；没有可立即处理项时返回最早重试输入或 end。
     std::deque<RemoteInput>::iterator next_remote();
+    // 为分区 Join 选择尚未等待、已到重试时间且当前没有预取响应的非广播输入。
     std::deque<RemoteInput>::iterator next_prefetch();
+    // 取出输入并在网络 I/O 前释放 state_lock；返回时重新持有锁，响应所有权由 RemoteResponse 带走。
     RemoteResponse fetch_input(std::deque<RemoteInput>::iterator input, TaskTime& started,
                                std::unique_lock<std::mutex>& state_lock);
+    // 结算本次取页耗时和首个响应时间；空响应或传输异常不记为已接受输入。
     void finish_fetch(const RemoteResponse& result, TaskTime& started);
+    // 按实际响应体和 token 增量记录交换输入字节、页数与首末响应时序。
     void record_remote_input(const RemoteInput& input, const RemotePage& response, std::size_t body_size);
+    // 登记一个 Producer/Buffer 输入的诊断槽位；重复输入复用同一槽位，超过上限时截断明细但不阻断执行。
     std::optional<std::size_t> register_exchange_input(const protocol::RemoteSplit& input);
     void record_first_output(TaskTime* partition);
     static std::size_t join_channel(const RemoteInput& input);
     ScanState step_join_pipeline();
     ScanState consume_join_output(const iceberg::ProjectedRows& rows);
     ScanState consume_remote();
+    // 校验并打开一个本地 Iceberg split，创建对应 DuckDB 扫描或聚合管线；异常保持由 step 统一收口。
     void open_scan(iceberg::Split split);
     std::optional<iceberg::ProjectedRows> read_scan_columns(std::size_t limit);
     std::optional<protocol::BigintPage> read_scan_bigints();
@@ -220,8 +227,11 @@ private:
     void publish_projection(const iceberg::ProjectedRows& rows);
     bool publish_ordered();
     bool flush_pages();
+    // 进入输出收尾：广播缓冲标记结束并尝试结算，普通缓冲向消费者发布 EOS；可能停在 draining 等待广播消费者。
     ScanState finish_output();
+    // 释放扫描、Pipeline、远端响应、临时表和结果缓冲等执行资源；调用方必须持有 Task 状态锁。
     void release();
+    // 当最终广播配置到达且所有消费者关闭时，按是否已完成生产把 Task 置为 finished 或 canceled。
     void settle_broadcast();
     _duckdb_connection* connection_;
     _duckdb_database* database_;

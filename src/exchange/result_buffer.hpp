@@ -50,6 +50,7 @@ public:
     ResultAcknowledgements acknowledgements() const;
 
 private:
+    // 调用方必须持有 mutex_。推进 token 水位、回收连续页并记录 ACK 时序；越界 token 抛协议异常。
     void acknowledge_locked(std::uint64_t token);
 
     mutable std::mutex mutex_;

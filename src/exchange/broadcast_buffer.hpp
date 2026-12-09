@@ -44,7 +44,9 @@ private:
         std::uint64_t token = 0;
         bool closed = false;
     };
+    // 按 id 获取消费者状态；未知 id 抛 out_of_range。重放旧配置时允许懒登记已确认的新消费者。
     Consumer& consumer(std::uint32_t id);
+    // 回收所有未关闭消费者都已越过的连续页前缀；最终配置未到达前不释放，关闭消费者不再阻挡水位。
     void reclaim();
 
     const std::size_t limit_;

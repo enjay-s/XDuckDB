@@ -24,7 +24,9 @@ public:
 
 private:
     struct AllocatorData;
+    // 原子预留指定字节。额度不足时返回 false 且不修改计数，分配回调据此让 DuckDB 走 OOM 路径。
     bool reserve(std::uint64_t bytes);
+    // 归还实际释放或缩容差额对应的字节；只结算预算计数，不负责释放 DuckDB 指针。
     void release(std::uint64_t bytes);
 
     const std::uint64_t limit_;
