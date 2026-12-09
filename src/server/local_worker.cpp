@@ -162,6 +162,8 @@ const char* state_name(ScanState state)
 
 std::size_t response_limit(const Request& request)
 {
+    // X-Trino-Max-Size 是消费者声明的单次取页目标大小，不是硬上限。
+    // 未提供时使用协议默认值；解析失败或单位非法按请求合同错误返回 400，最终数值截断到单页响应上限。
     if (!request.has_header("X-Trino-Max-Size")) {
         return protocol::result_buffer_bytes;
     }

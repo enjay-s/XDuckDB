@@ -164,7 +164,7 @@ bash deploy/java-reference/run_network_iceberg.sh \
 
 脚本将 Native Coordinator 和两个 Worker 放入不同网络命名空间，经 veth 和桥接网络通信。报告核对各 Task 的 `self` 地址与注册端点。默认回放和本机注册使用 `127.0.0.1`。
 
-注册模式用 `XDUCKDB_COORDINATOR_HOST` 指定 Coordinator 的 IPv4，用 `XDUCKDB_WORKER_HOST` 指定 Worker 的监听和通告地址。非回环 Worker 需要固定监听端口和 `XDUCKDB_EXCHANGE_PEERS`，后者为逗号分隔的 `IPv4:port` 对端列表，包含当前查询可能访问的全部生产者端点。
+注册模式用 `XDUCKDB_COORDINATOR_HOST` 指定 Coordinator 的数字 IPv4，用 `XDUCKDB_WORKER_HOST` 指定 Worker 的监听和通告地址。当前启动合同不解析 DNS 主机名，Coordinator、Worker 和 Exchange Peer 都必须填写数字 IPv4。非回环 Worker 需要固定监听端口和 `XDUCKDB_EXCHANGE_PEERS`，后者为逗号分隔的 `IPv4:port` 对端列表，包含当前查询可能访问的全部生产者端点。
 
 对照命令加 `--tls` 并选择新的输出目录可验证内部 HTTPS。脚本用 `openssl` 生成临时 CA 和三个 IPv4 SAN 证书，验证 Task 端点拒绝明文连接及未认证请求，以及客户端拒绝不可信证书和错误 IP。
 
@@ -281,7 +281,7 @@ Join 用例设置 `join_distribution_type=PARTITIONED`，要求三个 Stage、�
 | `XDUCKDB_DUCKDB_SPILL_DIRECTORY` | 本机默认使用 DuckDB 的 `.tmp`。显式设置时填写已存在且可写的绝对目录。TPC-H Runner 为每台 Worker 创建独立目录。 |
 | `XDUCKDB_DUCKDB_ASYNC_THREADS` | `4`。DuckDB 实例的异步 I/O 线程，允许 `1` 至 `64`。 |
 | `XDUCKDB_TRINO_SHARED_SECRET` | 注册模式必填。必须与 Coordinator 的内部通信共享密钥一致；用于派生和校验 HS256 JWT。本地回放模式不使用该变量。 |
-| `XDUCKDB_COORDINATOR_HOST` | 默认 `127.0.0.1`。Coordinator 的可达 IPv4 或主机名，注册请求发送到该地址。 |
+| `XDUCKDB_COORDINATOR_HOST` | 默认 `127.0.0.1`。Coordinator 的数字 IPv4；当前实现不做 DNS 解析，注册请求发送到该地址。 |
 | `XDUCKDB_WORKER_HOST` | 默认 `127.0.0.1`。Worker 通告给 Coordinator 和其他 Worker 的地址。非回环地址必须固定端口并配置 `XDUCKDB_EXCHANGE_PEERS`。 |
 | `XDUCKDB_TLS_CERTIFICATE`、`XDUCKDB_TLS_PRIVATE_KEY`、`XDUCKDB_TLS_CA` | 三项均为 PEM 文件路径。服务端证书和私钥用于入站 HTTPS，CA 用于校验 Coordinator 与 Exchange 生产者；证书 SAN 必须覆盖实际访问地址。 |
 

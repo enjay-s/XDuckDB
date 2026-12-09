@@ -24,7 +24,7 @@ xduckdb-local-worker <port or 0> <Iceberg catalog ID> <warehouse> \
 | 环境变量 | 默认值 | 边界和语义 |
 |---|---|---|
 | `XDUCKDB_TRINO_SHARED_SECRET` | 空 | 注册模式必需。用于 Trino 484 内部 JWT 的 HKDF-SHA256 派生；长度不超过 4096。 |
-| `XDUCKDB_COORDINATOR_HOST` | `127.0.0.1` | 必须是数字 IPv4。 |
+| `XDUCKDB_COORDINATOR_HOST` | `127.0.0.1` | 必须是数字 IPv4；当前启动校验使用 `inet_pton`，不解析 DNS 主机名。 |
 | `XDUCKDB_WORKER_HOST` | `127.0.0.1` | 必须是数字 IPv4；非回环时要求固定端口和 Exchange 白名单。 |
 | `XDUCKDB_EXCHANGE_PEERS` | 空 | 逗号分隔的 `IPv4:port` 白名单，总长度不超过 4096。为空时只允许回环生产者。 |
 | `XDUCKDB_TLS_CERTIFICATE` | 空 | PEM 服务证书路径，必须是常规文件。 |

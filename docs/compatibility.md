@@ -2,9 +2,13 @@
 
 XDuckDB 在原版 Trino 484 的专用只读集群中替换计算 Worker。客户端仍连接 Trino Coordinator，SQL 解析、访问控制、计划优化、Iceberg 快照选择和 Task 派发由 Coordinator 负责。
 
-## 已发布基线
+## 验证基线
 
-下表以 [XDuckDB `323cd45`](https://github.com/enjay-s/XDuckDB/commit/323cd457d87ad8c13eff68b019b1b1afc4527264) 为准。它固定 [Trino 484](https://github.com/trinodb/trino/releases/tag/484) 和 DuckDB `d54cbbe3df17e8e5ce68312f483b4155836112aa`。该提交的 GitHub Actions Run [48249572527](https://github.com/enjay-s/XDuckDB/actions/runs/48249572527) 已通过三个 Job、SF1 串行 22/22 和四并发 32/32。变更 Trino 版本或 DuckDB gitlink 时，须重新核对任务协议、Block 编解码和真实 Stage 路由。
+当前 `main` 的文档和能力合同以 [XDuckDB `8655b8e`](https://github.com/enjay-s/XDuckDB/commit/8655b8eb1975cac47f0e59af9e4d43f74c5496e0) 为验证基线。该提交的 GitHub Actions Run [48416431714](https://github.com/enjay-s/XDuckDB/actions/runs/48416431714) 中 `test`、`java-reference` 和 `native-compose` 三个 Job 均成功，公开制品包含 TPC-H tiny 与 SF1 REST/Iceberg 对照的 q01–q22 结果，以及 q18 的 Java 与 XDuckDB `EXCEEDED_LOCAL_MEMORY_LIMIT` 错误对照。该基线仍固定 [Trino 484](https://github.com/trinodb/trino/releases/tag/484) 和 DuckDB `d54cbbe3df17e8e5ce68312f483b4155836112aa`。
+
+[XDuckDB `323cd45`](https://github.com/enjay-s/XDuckDB/commit/323cd457d87ad8c13eff68b019b1b1afc4527264) 是保留的历史公开发布基线。其 GitHub Actions Run [48249572527](https://github.com/enjay-s/XDuckDB/actions/runs/48249572527) 已通过三个 Job、SF1 串行 22/22 和四并发 32/32。当前正文还包含该历史基线之后落地的窗口、集合运算、资源错误映射和 token gap 合同；评审当前能力时应以 `8655b8e` 和后续提交为准。变更 Trino 版本或 DuckDB gitlink 时，须重新核对任务协议、Block 编解码和真实 Stage 路由。
+
+R31 证据只闭合精确提交的公开 CI、制品摘要、TPC-H 结果和本地合同。跨物理主机、生产 Catalog/HDFS/真实数据、长稳与泄漏、完整故障矩阵、等资源性能、滚动升级、自动回滚和独立审批仍需目标环境验收，因此企业生产完全替换状态保持 `PARTIAL`。
 
 | 维度 | 已验收的范围 |
 |---|---|

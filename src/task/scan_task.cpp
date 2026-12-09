@@ -34,6 +34,9 @@ private:
     const Clock::time_point start_ = Clock::now();
 };
 
+// 从 Trino Task ID 的 stage.partition 段生成稳定的唯一行号前缀。
+// stage 最多 1024、partition 最多 16384；低 40 位留给 Task 内 row_id，因此单个 Task 最多生成 2^40 个 ID。
+// 前缀只在同一 Task 的投影或去重 Join 输入中使用，不能替代跨 Task 的全局唯一 ID 分配协议。
 std::uint64_t unique_id_prefix(std::string_view task)
 {
     const auto first = task.find('.');
@@ -50,6 +53,7 @@ std::uint64_t unique_id_prefix(std::string_view task)
         }
         return value;
     };
+    // stage 占用 bit54..63，partition 占用 bit40..53，bit0..39 保留给 Task 内 row_id。
     return (number(first + 1, stage_end, 1024) << 54) |
            (number(stage_end + 1, partition_end, 16384) << 40);
 }
