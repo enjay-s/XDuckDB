@@ -131,8 +131,11 @@ public:
     // 保存已由上游 TaskStatus 确认的 REMOTE_TASK_ERROR，防止下游次生异常改变错误分类。
     void fail_upstream_task(std::string message);
     bool has_buffer(std::uint32_t partition) const;
+    // 读取指定输出分区；未知分区或非法 token 由缓冲层按协议错误处理。
     exchange::ReadResult results(std::uint32_t partition, std::uint64_t token, std::size_t max_bytes);
+    // 确认指定分区的页前缀；ACK 只回收连续且已被消费者越过的数据。
     void acknowledge(std::uint32_t partition, std::uint64_t token);
+    // 结束指定分区生产，不主动销毁仍待读取的页面。
     void finish_results(std::uint32_t partition);
     // 读取 Task 状态快照；调用方需持有 Task 状态锁，HTTP 层只在锁内复制枚举和可发布字段。
     ScanState state() const { return state_; }
@@ -241,18 +244,29 @@ private:
     // 登记一个 Producer/Buffer 输入的诊断槽位；重复输入复用同一槽位，超过上限时截断明细但不阻断执行。
     std::optional<std::size_t> register_exchange_input(const protocol::RemoteSplit& input);
     void record_first_output(TaskTime* partition);
+    // 根据 Join 索引、左右输入和计划宽度推导输出通道号，供诊断和页布局校验使用。
     static std::size_t join_channel(const RemoteInput& input);
+    // 推进单条 DuckDB Join pipeline；等待、输出和终态转换仍由 ScanState 对外表达。
     ScanState step_join_pipeline();
+    // 消费 Join pipeline 的一批投影行并发布到对应输出缓冲。
     ScanState consume_join_output(const iceberg::ProjectedRows& rows);
+    // 处理已取回的 RemoteSource 页，推进 DuckDB 输入、聚合和输出发布。
     ScanState consume_remote();
     // 校验并打开一个本地 Iceberg split，创建对应 DuckDB 扫描或聚合管线；异常保持由 step 统一收口。
     void open_scan(iceberg::Split split);
+    // 读取并编码下一批多类型投影列；nullopt 表示当前 split 已读完。
     std::optional<iceberg::ProjectedRows> read_scan_columns(std::size_t limit);
+    // 读取并编码下一批历史 BIGINT 扫描页；该路径保留给旧计划和字节对照测试。
     std::optional<protocol::BigintPage> read_scan_bigints();
+    // 累加一批 BIGINT 列的全局和分组状态；溢出由现有错误分类逻辑统一处理。
     void sum_rows(const protocol::BigintColumn& rows);
+    // 累加单个可空 BIGINT；NULL 不计入总和，溢出写入诊断状态。
     void add_sum(std::optional<std::int64_t>& sum, std::optional<std::int64_t> value);
+    // 将一批 BIGINT 行写入分组聚合状态，键值和空值语义与 Trino 计划保持一致。
     void group_rows(const protocol::BigintPage& page);
+    // 把已完成分组的聚合结果编码并发布；调用后可清空本轮分组中间状态。
     void publish_groups();
+    // 消费旧 BIGINT 扫描路径的一页数据，完成过滤、聚合或直接输出。
     void consume_bigint_scan(const protocol::BigintPage& page);
     static iceberg::ProjectedRows filter_rows(const iceberg::ProjectedRows& rows,
                                                const std::optional<plan::ScalarExpression>& filter,

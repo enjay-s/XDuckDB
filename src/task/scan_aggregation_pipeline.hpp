@@ -20,7 +20,9 @@ struct UnscaledSql {
 };
 
 using UnscaledInput = std::function<std::optional<UnscaledSql>(const plan::ScalarExpression&)>;
+// 把一个 DECIMAL 标量表达式绑定为 DuckDB 可执行的未缩放 SQL；无法表达时返回 nullopt。
 std::optional<UnscaledSql> bind_unscaled_sql(const plan::ScalarExpression& expression, const UnscaledInput& input);
+// 生成 PARTIAL 扫描聚合的输入关系和表达式 SQL，输出布局必须与 Trino 中间 Block 顺序一致。
 std::optional<std::string> bind_partial_scan_input(const plan::GroupedAggregationPlan& group,
     const std::vector<iceberg::ColumnProjection>& columns, const std::vector<protocol::BlockType>& output,
     std::string_view relation);
@@ -30,6 +32,7 @@ struct ScanAggregationPlan {
     iceberg::ParquetQuery query;
     std::vector<protocol::BlockType> output;
 
+    // 校验并绑定扫描聚合计划；缺少必要列、表达式或输出布局时返回 nullopt。
     static std::optional<ScanAggregationPlan> bind(const plan::BigintScanPlan& plan);
 };
 

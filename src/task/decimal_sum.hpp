@@ -27,6 +27,7 @@ public:
     std::string finish(bool partial) const;
 
 private:
+    // 累加一个未缩放 128 位值；超过 127 位有符号范围的部分计入 overflow_，避免中间溢出丢失进位。
     void accumulate(protocol::Int128 value, std::int64_t overflow);
 
     protocol::Int128 sum_{0, 0};

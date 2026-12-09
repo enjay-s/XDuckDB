@@ -15,6 +15,7 @@ using Int32Column = std::vector<std::optional<std::int32_t>>;
 using ByteColumn = std::vector<std::optional<std::int8_t>>;
 using BooleanColumn = std::vector<std::optional<bool>>;
 struct Int128 {
+    // 高 64 位保存有符号高位，低 64 位保存无符号低位；合并时按 128 位补码语义处理进位。
     std::int64_t high;
     std::uint64_t low;
 };
@@ -29,6 +30,8 @@ struct PageProjection {
     std::vector<BlockType> input_layout;
     std::vector<std::size_t> output_channels;
 
+    // 按 input_layout 解码 Page，并把 output_channels 映射为执行计划需要的列顺序。
+    // 布局、列数或位置数不匹配时抛出协议异常，由 TaskUpdate/执行错误边界统一转换。
     ProjectionPage decode(std::string_view bytes) const;
 };
 using Scalar = std::variant<std::monostate, std::int64_t, std::string>;

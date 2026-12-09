@@ -23,6 +23,7 @@ public:
     void stop();
 
 private:
+    // 工作线程主循环：等待到期作业，出队后在锁外执行；stop 后不再取出新的待执行作业。
     void run();
 
     std::mutex mutex_;
