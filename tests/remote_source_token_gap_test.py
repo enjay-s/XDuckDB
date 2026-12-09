@@ -7,6 +7,7 @@ DuckWorker Direct Exchange 客户端与 Task 错误分类合同。
 """
 
 import json
+import os
 import subprocess
 import sys
 import tempfile
