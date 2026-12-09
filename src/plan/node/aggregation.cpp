@@ -1,3 +1,6 @@
+// Aggregation 节点绑定：区分 PARTIAL/FINAL、分组键、DECIMAL 状态、本地 Exchange 和多源 RemoteInput。
+// 所有布局校验都在计划绑定阶段完成，执行阶段只消费不可变 BigintScanPlan。
+
 #include "plan/node/binding.hpp"
 
 #include "plan/expression/parser.hpp"
@@ -10,6 +13,7 @@ namespace xduckdb::plan::detail {
 
 namespace {
 
+// 校验 DISTINCT 聚合仅包含一个 BIGINT 分组键且没有预聚合或 groupingId。
 void require_distinct(yyjson_val* node, std::string_view column)
 {
     const auto grouping = property(node, "groupingSets");
@@ -22,6 +26,7 @@ void require_distinct(yyjson_val* node, std::string_view column)
     }
 }
 
+// 提取单 BIGINT SUM 的输入符号，并校验它不是带过滤、排序或多 grouping set 的复杂聚合。
 std::string_view sum_input(yyjson_val* node, std::string_view output, bool grouped)
 {
     const auto aggregations = property(node, "aggregations");
@@ -48,6 +53,7 @@ std::string_view sum_input(yyjson_val* node, std::string_view output, bool group
     return bigint_symbol(argument);
 }
 
+// 从聚合输出 wire key 恢复类型前缀和符号名，确保输出类型与声明一致。
 ScanSymbol aggregate_symbol(yyjson_val* key, std::string_view type)
 {
     const auto wire_key = value_string(key, "aggregate symbol");
@@ -60,6 +66,7 @@ ScanSymbol aggregate_symbol(yyjson_val* key, std::string_view type)
 
 }
 
+// 绑定聚合链中的多输入 LOCAL exchange，递归解析子 Fragment 并登记 RemoteSource 投影。
 std::vector<ScanSymbol> bind_multi_source_exchange(BigintScanPlan& plan, yyjson_val* root, yyjson_val* exchange,
                                              const std::vector<ScanSymbol>& keys, std::string_view catalog_id,
                                              bool allow_nested)

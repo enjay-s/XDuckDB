@@ -13,6 +13,7 @@ inline constexpr std::size_t serialized_pages_header_bytes = 16;
 inline constexpr std::size_t max_result_response_bytes = result_buffer_bytes + serialized_pages_header_bytes;
 inline constexpr std::size_t default_exchange_request_bytes = 64 * 1024;
 
+// 解析 Trino result token。token 是从 0 开始的非负整数，超过 int64 范围时按协议错误拒绝。
 inline std::uint64_t page_token(std::string_view source)
 {
     std::uint64_t value = 0;

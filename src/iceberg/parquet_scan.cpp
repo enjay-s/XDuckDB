@@ -1,3 +1,6 @@
+// Parquet schema 探测、Iceberg 字段 ID 映射和扫描 SQL 构造。
+// 字段映射同时校验物理类型、逻辑类型和 schema 树结构，缺失字段只能按合同补 NULL。
+
 #include "iceberg/parquet_query.hpp"
 
 #include "engine/bigint_chunk.hpp"
@@ -21,6 +24,7 @@ struct Prepared {
     ~Prepared() { duckdb_destroy_prepare(&handle); }
 };
 
+// 准备 Parquet 查询并绑定文件路径和可选 row group position 值。
 duckdb_prepared_statement prepare(duckdb_connection connection, const std::string& sql,
                                   const std::string& path, duckdb_value positions = nullptr)
 {
@@ -38,6 +42,7 @@ duckdb_prepared_statement prepare(duckdb_connection connection, const std::strin
 
 class Result {
 public:
+    // 执行查询；stream=true 时调用方通过 C API 逐 chunk 读取，否则结果由 Result 持有。
     Result(duckdb_connection connection, const std::string& sql, const std::string& path, bool stream = false)
         : Result(prepare(connection, sql, path), stream) {}
 
@@ -66,6 +71,7 @@ public:
     duckdb_result value{};
 };
 
+// 转义 DuckDB SQL 标识符中的双引号，字段名不能直接拼接未转义文本。
 std::string quote_identifier(std::string_view name)
 {
     std::string quoted = "\"";
@@ -78,6 +84,7 @@ std::string quote_identifier(std::string_view name)
     return quoted + '"';
 }
 
+// 将已校验的 Iceberg 投影类型转换为 DuckDB 逻辑类型 SQL。
 std::string logical_type(const ColumnProjection& column)
 {
     switch (column.type) {
@@ -95,6 +102,7 @@ std::string logical_type(const ColumnProjection& column)
     throw std::invalid_argument("Unsupported Iceberg projection type");
 }
 
+// 将字符串编码为十六进制字面量，避免分区值中的引号或控制字符破坏 SQL。
 std::string string_expression(std::string_view text)
 {
     constexpr std::string_view digits = "0123456789abcdef";
@@ -106,6 +114,7 @@ std::string string_expression(std::string_view text)
     return expression + "'))";
 }
 
+// 构造 identity 分区值表达式；当前仅支持 BIGINT 和 VARCHAR。
 std::string partition_expression(const protocol::Scalar& value, ColumnType type)
 {
     if (type != ColumnType::bigint && type != ColumnType::varchar) {
@@ -120,6 +129,7 @@ std::string partition_expression(const protocol::Scalar& value, ColumnType type)
     return string_expression(std::get<std::string>(value));
 }
 
+// 查询 Parquet schema，建立 Iceberg field ID 到文件列表达式的映射并校验类型兼容性。
 std::unordered_map<std::int32_t, std::string> field_expressions(
     duckdb_connection connection, const std::string& path, const std::vector<ColumnProjection>& columns,
     bool data_file = false, bool has_deletes = false,
@@ -212,6 +222,7 @@ std::unordered_map<std::int32_t, std::string> field_expressions(
     return expressions;
 }
 
+// 将内部比较操作映射为安全的 SQL 运算符。
 const char* comparison_operator(Comparison operation)
 {
     switch (operation) {

@@ -1,3 +1,6 @@
+// 本地表达式求值器，用于未下沉 DuckDB SQL 的 Filter、Project、CASE、LIKE 和函数路径。
+// 字符串视图的所有权属于当前投影页或常量表达式，调用方不得跨批次持有。
+
 #include "engine/expression_evaluator.hpp"
 
 #include "duckdb.h"
@@ -14,11 +17,13 @@ using protocol::ProjectionColumn;
 using plan::ScalarExpression;
 using namespace decimal;
 
+// 表达式值的 monostate 表示 Trino NULL。
 bool is_null(const ExpressionValue& value)
 {
     return std::holds_alternative<std::monostate>(value);
 }
 
+// 将解析期常量转换为求值值；字符串常量以视图引用表达式模型中的持久字符串。
 ExpressionValue from_constant(const plan::ExpressionConstant& value)
 {
     if (const auto* text = std::get_if<std::string>(&value)) {
@@ -30,6 +35,7 @@ ExpressionValue from_constant(const plan::ExpressionConstant& value)
     return {};
 }
 
+// 从当前投影行读取物理列，VARCHAR 返回页内视图，数值列按 BLOCK 类型归一为 Int128。
 ExpressionValue read_value(const ProjectionColumn& column, std::size_t row)
 {
     if (const auto* values = std::get_if<protocol::VarcharColumn>(&column)) {
@@ -42,11 +48,13 @@ ExpressionValue read_value(const ProjectionColumn& column, std::size_t row)
     return {};
 }
 
+// Trino 布尔合同中只有非 NULL 且数值非零为 true。
 bool is_true(const ExpressionValue& value)
 {
     return !is_null(value) && std::get<Int128>(value).low != 0;
 }
 
+// 比较两个同类型表达式值；调用方负责保证类型一致，DECIMAL 和 BIGINT 均按有符号 128 位比较。
 int compare(const ExpressionValue& left, const ExpressionValue& right)
 {
     if (const auto* text = std::get_if<std::string_view>(&left)) {
@@ -57,6 +65,7 @@ int compare(const ExpressionValue& left, const ExpressionValue& right)
     return (a > b) - (a < b);
 }
 
+// 返回 UTF-8 文本中从当前字节位置前进一个字符的位置，跳过续字节。
 std::size_t next_character(std::string_view text, std::size_t index)
 {
     ++index;
@@ -66,6 +75,7 @@ std::size_t next_character(std::string_view text, std::size_t index)
     return index;
 }
 
+// 实现 Trino substring 的字符位置和长度语义，负起点从字符串末尾向前计数。
 std::string_view substring(std::string_view text, std::int64_t start, std::int64_t length)
 {
     if (start == 0 || length <= 0) {
@@ -94,6 +104,7 @@ std::string_view substring(std::string_view text, std::int64_t start, std::int64
     return text.substr(first, end - first);
 }
 
+// 迭代式 LIKE 匹配，支持 UTF-8 字符、%、_ 和转义符；返回视图匹配结果而不分配临时字符串。
 bool matches_like(std::string_view value, std::string_view pattern, std::optional<char> escape)
 {
     std::size_t input = 0, token = 0;
@@ -131,6 +142,7 @@ bool matches_like(std::string_view value, std::string_view pattern, std::optiona
 
 }
 
+// 递归求值已绑定表达式。函数假设 arguments 已由计划层完成签名和通道校验。
 ExpressionValue evaluate_expression(const ScalarExpression& expression, const protocol::ProjectionPage& columns,
                                     std::size_t row)
 {

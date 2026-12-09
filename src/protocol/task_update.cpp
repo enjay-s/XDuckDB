@@ -18,6 +18,7 @@ namespace {
 using namespace duckdb_yyjson;
 using namespace json;
 
+// 解析 Trino 人类可读内存量（B、kB、MB 等）。小数按二进制单位换算并四舍五入，结果限制在 int64 范围内。
 std::uint64_t data_size(std::string_view text)
 {
     constexpr std::string_view whitespace = " \t\n\r\f\v";
@@ -48,6 +49,7 @@ std::uint64_t data_size(std::string_view text)
     return std::min<std::uint64_t>(static_cast<std::uint64_t>(rounded), INT64_MAX);
 }
 
+// 解码 Iceberg 物理 split，校验 catalog、planNode、文件边界、分区值和 position delete 预算。
 IcebergSplit read_split(yyjson_val* scheduled, std::string_view node, std::string_view catalog)
 {
     const auto split = property(scheduled, "split");
@@ -110,6 +112,7 @@ IcebergSplit read_split(yyjson_val* scheduled, std::string_view node, std::strin
     return {uint_field(scheduled, "sequenceId"), std::move(file)};
 }
 
+// 解码 Direct Exchange split，把上游 location 中的协议、主机和端口转换为 Worker 出站连接参数。
 RemoteSplit read_remote_split(yyjson_val* scheduled, std::string_view node)
 {
     const auto split = property(scheduled, "split");

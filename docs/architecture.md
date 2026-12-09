@@ -1,0 +1,165 @@
+# DuckWorker 架构与执行合同
+
+DuckWorker 是嵌入 DuckDB 的独立 C++ Trino Worker。它不替代 Trino Coordinator，也不重新实现 SQL 解析、Catalog、优化器或 Stage 调度。Coordinator 负责这些控制面职责，DuckWorker 只接收已经规划好的 `PlanFragment`、split 和输出缓冲合同，执行分配给本节点的行集并返回 Trino Page。
+
+本文描述当前源码的运行时结构。版本和已验收范围以 [兼容性矩阵](compatibility.md) 为准，构建和复现命令以 [README](../README.md) 为准。
+具体路由、状态码、认证头和分页头见 [HTTP 接口合同](api.md)，全部文档入口见 [文档索引](README.md)。
+
+## 进程边界
+
+```text
+Trino Coordinator
+  - SQL 解析、访问控制、Iceberg 快照、优化和 Stage 切分
+  - 通过 /v1/announce 发现 DuckWorker
+  - 通过 POST /v1/task/{taskId} 下发 TaskUpdateRequest
+          │
+          ▼
+DuckWorker 进程
+  ┌──────────────────────────────────────────────────────┐
+  │ HTTP 层：认证、Task 登记、状态、结果、ACK、取消      │
+  │ Task 注册表与准入控制                                 │
+  │ Scheduler：计算线程和远端取页线程                     │
+  │ ScanTask / Join / Aggregation / Order / Window        │
+  │ DuckDB 实例、连接、pipeline、临时表和溢写            │
+  │ Exchange Buffer：ResultBuffer / BroadcastBuffer      │
+  └───────────────┬──────────────────────┬───────────────┘
+                  │ Iceberg/Parquet      │ Direct Exchange
+                  ▼                      ▼
+          本地文件或 S3 兼容存储     其他 DuckWorker/Trino Worker
+```
+
+Worker 对 Coordinator 暴露 Trino 484 兼容的节点和 Task 路径。Worker 之间直接交换未压缩的 Trino Page；HTTP 模式没有传输加密，HTTPS 模式由 TLS 保护连接。SQL 客户端始终连接 Coordinator，不直接连接 DuckWorker。
+
+![DuckWorker 运行时架构与数据合同](assets/duckworker-runtime-architecture.svg)
+
+## HTTP server 与 HTTP client 入口
+
+DuckWorker 同时包含入站 HTTP server 和出站 HTTP client，但二者职责不同。
+
+| 类型 | 代码入口 | 职责 |
+|---|---|---|
+| 入站 HTTP server | [local_worker.cpp](../src/server/local_worker.cpp) 的 `serve_local()` | 监听 HTTP/HTTPS，注册 `/v1/info`、`/v1/memory`、Task、结果、ACK、DELETE、metrics 和 exchange-timing 路由，执行认证、Task 准入和状态读写。 |
+| 节点注册与控制面 client | [trino_node.cpp](../src/server/trino_node.cpp) 的 `TrinoNode::announce()` | 向 Coordinator 的 `/v1/announce` 注册 Worker，生成 JWT，并保存 Coordinator、TLS 和 Exchange peer 配置。 |
+| Direct Exchange client | [direct_exchange_client.cpp](../src/exchange/direct_exchange_client.cpp) 的 `exchange::fetch_remote()` | 按 RemoteSplit 和 token 从其他 Worker 或 Trino Worker 拉取结果页，处理重试、响应校验和 EOS 后关闭缓冲。 |
+| 进程启动与配置 | [main.cpp](../src/server/main.cpp) | 解析端口、Catalog、仓库、资源预算、TLS、开关和环境变量，构造 DuckDB 与 `TrinoNode` 后调用 `serve_local()`。 |
+
+回环回放模式把 Task 路由固定为 `/v1/task/local`，不启用注册模式的内部 JWT 流程。注册模式使用 `/v1/task/{taskId}`，并由 `TrinoNode` 校验入站 JWT、TLS 和 Exchange 主机白名单。
+
+## 目录职责
+
+| 目录 | 职责 |
+|---|---|
+| `src/server` | HTTP 入站服务、JWT/TLS、节点注册、Task 路由、生命周期和运维指标。 |
+| `src/protocol` | Trino JSON、TaskUpdate、输出缓冲、Page/Block 编解码和 HTTP token 合同。 |
+| `src/plan` | `PlanFragment` 绑定，按节点、表达式、函数、运算符和类型拆分。 |
+| `src/iceberg` | Iceberg split、Parquet 投影、删除文件、分区值和 DuckDB Parquet 扫描。 |
+| `src/engine` | DuckDB 连接、流式 pipeline、RemoteSource 表函数、临时表、内存预算和错误映射。 |
+| `src/task` | Task 状态机、split 队列、调度、Join、聚合、排序、窗口和扫描执行。 |
+| `src/exchange` | 远端页客户端、分区哈希、默认结果缓冲、广播缓冲和页回收。 |
+| `tests` | CTest、HTTP 回放、Page oracle、Python 差分和 Runner。 |
+| `deploy` | Compose、Trino 配置、Java reference、网络、TLS、S3 和 TPC-H 验证入口。 |
+
+## TaskUpdate 在哪里解析
+
+TaskUpdate 没有独立命名为 `PlanParser` 的单一类，解析过程分成协议解码和计划绑定两层。
+
+1. HTTP 层在 `src/server/local_worker.cpp` 接收 `POST /v1/task/{taskId}` 的原始 JSON body。
+2. `src/protocol/task_update.cpp` 的 `decode_iceberg_task_update()` 解码 `fragment`、`splitAssignments`、`outputIds`、会话内存参数和凭据字段。
+3. `fragment` 是 Trino 序列化的 `PlanFragment` JSON。`src/plan/fragment.cpp` 的 `decode_bigint_scan_plan()` 读取根节点、输出布局、分区方式和来源，再分派到 `src/plan/node/`。
+4. 表达式由 `src/plan/expression/parser.cpp` 绑定，函数由 `src/plan/function/` 校验，`$operator$...` 由 `src/plan/operator/binary.cpp` 校验，类型由 `src/plan/type/mapping.cpp` 映射。
+5. 绑定结果是 `plan::BigintScanPlan`。这个名称保留自早期 BIGINT 扫描，当前也承载 Join、聚合、窗口、集合运算和 RemoteSource 计划。
+
+首包必须包含 `fragment`。`ScanTask` 构造时完成一次绑定，后续更新只携带 split 或输出缓冲变化。后续包省略 `fragment` 时复用首包计划；如果重发 fragment，协议层比较序列化内容，不一致则拒绝更新。
+
+详细字段合同见 [开发指南](../CONTRIBUTING.md#taskupdate-调用链)。
+
+## 单个 Task 的生命周期
+
+```text
+POST TaskUpdate 首包
+  → 校验/解码 TaskUpdate
+  → 构造 ScanTask 并绑定 BigintScanPlan
+  → SplitQueue 登记 Iceberg/Remote split
+  → Scheduler 安排首次 step
+
+后续 POST TaskUpdate
+  → 复用 ScanTask 和已绑定计划
+  → SplitQueue 去重并加入新 split
+  → 版本化 OutputBuffers 更新分区或广播消费者
+
+执行
+  → Iceberg split 打开 ParquetScan
+  → Remote split 由取页线程通过 Direct Exchange 拉取
+  → DuckDB pipeline 或专用算子计算
+  → 结果按 HASH/ARBITRARY/BROADCAST 写入 Buffer
+
+收尾
+  → noMoreSplits + 所有远端 EOS + 输出排空
+  → Task FINISHED
+  → 消费者 ACK/DELETE 后回收页和连接资源
+```
+
+`SplitQueue` 只负责 split 去重、封口和待执行项。已经从队列取出的 split、正在进行的 HTTP 请求和远端 EOS 由 `ScanTask` 跟踪。`input_complete()` 为真不代表 Task 已经完成，只代表没有新的待取 split。
+
+## 线程和锁边界
+
+| 执行单元 | 主要职责 | 所有权边界 |
+|---|---|---|
+| HTTP 线程池，默认 8 | 解析请求、认证、读写 Task 状态、返回 Page 和 ACK。 | 最多 4 个请求可在锁等待中阻塞，网络等待期间不能持有 Task 状态锁。 |
+| Compute 线程池，固定 2 | 推进 `ScanTask::step()`、DuckDB pipeline、本地扫描和算子。 | 同一 Task 任一时刻只由一个执行路径推进。 |
+| Remote fetch 线程池，固定 4 | 对 RemoteSplit 发起 GET、解码响应、写入输入流。 | 取页调用使用独立重试和进度计时。 |
+| Prefetch 线程池，开启时为 2 | 为无序分区 Join 提前读取一个有界响应。 | 每个 Task 最多保留一份预取响应。 |
+| Scheduler | 按状态和延迟把作业提交到上述线程池。 | 调度作业不在调度锁内执行。 |
+
+Task 状态由 `ScanTask` 的状态锁保护。HTTP 层需要读取快照时在锁内复制必要状态；执行远端网络请求时释放锁，避免慢生产者阻塞状态轮询、取消和 ACK。DuckDB 连接归具体 Task 的计算路径所有，不跨 Task 共享。进程级 DuckDB 实例和配置可以共享，但连接、临时表和 pipeline 不共享。
+
+## 数据如何流过执行器
+
+### 本地 Iceberg 扫描
+
+Coordinator 选择快照和 split。Worker 按 split 中的文件路径、半开区间、字段 ID、分区值和删除文件读取。`ParquetScan` 使用固定 DuckDB 版本的 Parquet 能力读取投影列，`mapping.hpp` 决定逻辑类型和 Trino Block。字符串视图只在当前批次或下一次读取前有效。
+
+### RemoteSource
+
+远端 Page 到达后，`RemotePageStream` 将响应体切分为连续 Trino Page，校验页数和物理布局，再通过 DuckDB 表函数交给 pipeline。DuckDB 输入未就绪时返回 `BLOCKED`，取页线程补充数据后唤醒。每个计划输入使用独立 channel 和独立等待状态。
+
+### 算子路径
+
+普通计划由 `ScanTask` 中的扫描、Join、聚合、排序和窗口组件组合执行。受支持且显式开启的路径可以把更多工作交给单条 DuckDB SQL，例如扫描聚合、FINAL 聚合和 Join pipeline。开关只改变执行实现，不改变 Trino 计划合同和结果语义。
+
+### 输出和交换
+
+- `ResultBuffer` 用于默认或固定分区输出，token 从 0 开始。
+- `BroadcastBuffer` 为每个消费者维护 token 和确认位置，共享页只在所有消费者越过前缀后回收。
+- `ReadResult` 中的空页配合 `complete=false` 表示暂时无数据，不表示 EOS。
+- 下一次 GET 或显式 ACK 会确认 token 之前的页前缀。
+- `DELETE` 关闭缓冲；Task 取消或失败时 abort/destroy 释放内存。
+
+## 内存和失败合同
+
+资源分为四本账，不能直接相加后视为容器总内存：
+
+1. DuckDB `memory_limit` 管理 Buffer Manager 和可驱逐缓存。
+2. 可选的 `XDUCKDB_DUCKDB_ALLOCATION_BYTES` 通过自定义分配器限制物理分配。
+3. Exchange Page 池限制已保留的序列化 Page，`/v1/memory` 只报告这部分。
+4. HTTP 响应临时副本、线程栈、运行库和 RSS 属于进程总占用，需要用 cgroup 或进程指标核对。
+
+资源错误通过 `ResourceLimitExceeded::Kind` 区分 Worker Exchange、DuckDB 内存、DuckDB spill、上游 Exchange 和上游 spill。Task 进入失败状态后仍保留可诊断的状态和计时，HTTP 错误码与 Trino Task 失败头用于 Coordinator 传播。
+
+传输层对 408、429、502、503、504 等可重试状态使用同一 token 重试。正常的未完成空页会刷新无进展计时；连续无进展超过阈值时返回 `PAGE_TRANSPORT_TIMEOUT`。404、协议不匹配和永久认证错误不做无界重试。
+
+## 取消、停机和恢复边界
+
+收到 `SIGTERM` 或 `SIGINT` 后，Worker 在 `/v1/info` 报告 `SHUTTING_DOWN`，停止接受新 Task，但已登记 Task 仍可更新、取页、读取和确认。排空完成后关闭 HTTP、调度、DuckDB 和缓冲资源。
+
+当前验证合同使用 `retry-policy=NONE`。Worker 掉线会使在途查询失败；替代 Worker 注册后，新查询可以恢复。在途 Task 不能迁移到另一个 Worker 接续，因为 Task 计划、split 状态、DuckDB 连接和输出 token 都属于原进程。
+
+## 扩展新计划形态的顺序
+
+1. 用原版 Trino 484 生成真实 `EXPLAIN (TYPE DISTRIBUTED)` 和 TaskUpdate。
+2. 在 `src/plan/node`、`expression`、`function`、`operator`、`type` 中绑定合同。
+3. 在执行层明确连接、字符串视图、页所有权、锁和失败路径。
+4. 补齐接受和拒绝用例，覆盖 NULL、重复行、类型精度、分区路由和 EOS。
+5. 运行聚焦 CTest、Python 差分和必要的双 Worker E2E。
+
+新类型必须同时检查 Iceberg 逻辑类型、DuckDB 存储类型、Trino Block 物理编码和 HASH/比较语义。仅在某一层“能编译”不代表计划可正确执行。

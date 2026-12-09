@@ -25,6 +25,7 @@ struct ScalarExpression {
 };
 
 struct ScanRange {
+    // 扫描域中的一个连续区间；include_* 保留边界开闭语义。
     ExpressionConstant lower;
     ExpressionConstant upper;
     bool include_lower;
@@ -32,6 +33,7 @@ struct ScanRange {
 };
 
 struct ScanDomain {
+    // 单个扫描通道的可下推值域和 NULL 允许状态；多个 range 之间按 OR 合并。
     std::size_t channel;
     bool null_allowed;
     std::vector<ScanRange> ranges;

@@ -24,6 +24,7 @@ using VarcharColumn = std::vector<std::optional<std::string_view>>;
 using ProjectionColumn = std::variant<BigintColumn, VarcharColumn, Int32Column, Int128Column, ByteColumn, BooleanColumn>;
 using ProjectionPage = std::vector<ProjectionColumn>;
 enum class BlockType { long_array, variable_width, int_array, int128_array, bit_array };
+// 按 Trino Block 物理布局解码一次投影页。input_layout 必须与序列化列顺序一致。
 struct PageProjection {
     std::vector<BlockType> input_layout;
     std::vector<std::size_t> output_channels;
@@ -35,19 +36,30 @@ inline constexpr std::size_t max_bigint_channels = 16;
 
 // Trino 484 未压缩、未加密、单 LONG_ARRAY 列的序列化 Page；HTTP 响应封装单独处理。
 std::string encode_bigint_page(const BigintColumn& values);
+// 解码单 LONG_ARRAY Page，校验 Trino Page header、位置数和可选 checksum。
 BigintColumn decode_bigint_page(std::string_view bytes);
 std::string encode_bigint_columns(const BigintPage& columns);
+// 将多类型列编码为一个 Trino Page；positions 是各列共同的行数。
 std::string encode_projection(const std::vector<ProjectionColumn>& columns, std::size_t positions);
-// 字符串视图在输入序列化 Page 的内存释放前有效。
+// 字符串视图在输入序列化 Page 的内存释放前有效；调用方不得缓存到响应体之外。
 ProjectionPage decode_projection(std::string_view bytes);
+// 校验解码后的物理 Block 顺序与计划声明的布局完全一致。
 void require_projection_layout(const ProjectionPage& columns, const std::vector<BlockType>& layout);
+// 按 Block 类型构造指定行数的全空列。
 ProjectionColumn empty_column(BlockType type);
+// 构造与输入布局等宽的全空投影页。
 ProjectionPage empty_projection(const ProjectionPage& columns);
+// 将源页第 row 行追加到目标页；调用方需保证两页布局一致。
 void append_projection_row(ProjectionPage& destination, const ProjectionPage& source, std::size_t row);
+// 估算一行在 Trino 编码中的逻辑载荷大小，用于输出字节限额。
 std::size_t projection_row_bytes(const ProjectionPage& columns, std::size_t row);
+// 解码 JSON 中 base64 编码的固定宽度数值 Block，并按 positions 还原空值。
 ProjectionColumn decode_numeric_block(std::string_view base64, std::size_t positions);
+// 解码单值可变宽度 Block；缺失或空值由调用上下文按 Scalar 语义处理。
 std::optional<std::string> decode_variable_block(std::string_view base64);
+// 解码多位置可变宽度 Block，空字符串与 NULL 通过 optional 区分。
 std::vector<std::optional<std::string>> decode_variable_block(std::string_view base64, std::size_t positions);
+// 从数值列读取指定行；越界或类型不匹配由调用方按计划绑定错误处理。
 std::optional<Int128> numeric_value(const ProjectionColumn& column, std::size_t row);
 BigintPage decode_bigint_columns(std::string_view bytes);
 std::vector<BigintPage> decode_bigint_column_pages(std::string_view body, bool checksum = true);
@@ -59,7 +71,9 @@ void require_empty_scalar_block(std::string_view base64, bool varchar);
 
 // 484 结果响应体。默认启用与 Trino ABORT 模式一致的完整性校验。
 std::string encode_bigint_pages(const std::vector<BigintColumn>& pages, bool checksum = true);
+// 解码一个 HTTP 响应中的多页连续 Block；checksum=false 仅用于受控组件测试。
 std::vector<BigintColumn> decode_bigint_pages(std::string_view body, bool checksum = true);
+// 为已序列化的独立 Page 增加 Trino 多页 framing。
 std::string frame_serialized_pages(const std::vector<std::string>& pages, bool checksum = true);
 
 }

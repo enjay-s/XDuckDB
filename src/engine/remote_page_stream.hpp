@@ -7,6 +7,7 @@
 namespace xduckdb::engine {
 
 struct RemotePageWork {
+    // 单个远端输入通道的帧切分、解码、chunk 展开和行数统计，用于诊断而不是资源计费。
     std::chrono::nanoseconds framing{0};
     std::chrono::nanoseconds decode{0};
     std::chrono::nanoseconds chunk{0};
@@ -30,8 +31,11 @@ public:
     struct State;
     static constexpr auto function_name = "xduckdb_remote_pages";
 
+    // 在连接上注册 RemoteSource 表函数；同一连接只能注册一次。
     static void register_function(duckdb_connection connection);
 
+    // 创建命名输入通道并登记到 DuckDB 连接状态。
+    // layout 是远端 Trino Page 的物理 Block 顺序，channel 区分同一 Fragment 的多路输入。
     RemotePageStream(duckdb_connection connection, std::vector<protocol::BlockType> layout, std::size_t channel = 0);
     ~RemotePageStream();
     RemotePageStream(const RemotePageStream&) = delete;
@@ -39,9 +43,12 @@ public:
 
     // DuckDB 输入暂空并已登记唤醒回调时返回 true。
     bool waiting() const;
+    // 返回当前仍被通道持有的 HTTP 响应体字节数，用于节点 Exchange 记账。
     std::size_t retained_page_bytes() const;
+    // 返回累计处理计时和页数，调用方可将其写入 Task timing。
     RemotePageWork work() const;
-    // 接管 Trino 响应体，校验页数并唤醒 DuckDB。分路投影由 Task 计划持有。
+    // 接管 Trino 响应体，校验页数并唤醒 DuckDB。
+    // projection 为空时使用默认 ProjectionPage 解码；指针由 Task 计划持有并须存活到处理完成。
     void push(std::string body, std::uint64_t page_count, const protocol::PageProjection* projection = nullptr);
     // 调用方保留字符串存储，直到输入再次进入 waiting 或销毁。
     void push(iceberg::ProjectedRows rows);
@@ -56,6 +63,7 @@ private:
 
 class RemoteQueryPipeline {
 public:
+    // 为一条 SQL 同时创建指定布局的 RemoteSource 输入和输出校验管线。
     RemoteQueryPipeline(duckdb_connection connection, const std::string& sql,
                         const std::vector<protocol::BlockType>& input_layout,
                         const std::vector<protocol::BlockType>& output_layout);

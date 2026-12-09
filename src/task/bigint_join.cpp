@@ -1,3 +1,6 @@
+// Join SQL lowering 与本地 Join 执行。
+// SQL 通道名来自内部计划，值字面量使用十六进制或绑定表达式，避免把 Trino 文本直接拼进 SQL。
+
 #include "task/bigint_join.hpp"
 #include "engine/expression_evaluator.hpp"
 
@@ -16,6 +19,7 @@ using namespace protocol;
 using namespace plan;
 using engine::column_name;
 
+// 将外连接 match filter 中已绑定的比较表达式转换为左右临时表列表达式。
 std::string match_sql(const ScalarExpression& expression, std::size_t left_width, std::size_t right_width)
 {
     using Op = ScalarExpression::Op;
@@ -36,6 +40,7 @@ std::string match_sql(const ScalarExpression& expression, std::size_t left_width
     return operand(expression.arguments[0]) + operation + operand(expression.arguments[1]);
 }
 
+// 生成 Join 查询 SQL，支持 INNER、LEFT、RIGHT、FULL、CROSS 和 RIGHT SEMI。
 std::string join_sql(const BigintJoinPlan& plan, const std::string& left_relation, const std::string& right_relation,
                      const std::vector<std::size_t>& channels, bool rename_columns, const std::string& residual = {},
                      bool right_semi = false)
@@ -81,6 +86,7 @@ std::string join_sql(const BigintJoinPlan& plan, const std::string& left_relatio
     return sql;
 }
 
+// 将可下推 residual 表达式转换为 SQL；无法安全转换时返回 nullopt，交回本地求值。
 std::optional<std::string> residual_sql(const ScalarExpression& expr, const BigintJoinPlan& plan)
 {
     using Op = ScalarExpression::Op;
@@ -145,12 +151,14 @@ std::optional<std::string> residual_sql(const ScalarExpression& expr, const Bigi
     return std::nullopt;
 }
 
+// 判断分组键是否全部为直接输入通道，可用于简化 DISTINCT 或聚合 Join 输入。
 bool direct_group_keys(const GroupedAggregationPlan& group)
 {
     return group.keys.size() == group.key_channels.size() &&
            std::none_of(group.key_expressions.begin(), group.key_expressions.end(), [](const auto& key) { return key; });
 }
 
+// 为分组聚合生成 DISTINCT 投影 SQL，仅保留可直接映射的键和输出通道。
 std::optional<std::string> distinct_projection(const GroupedAggregationPlan& group, const std::vector<BlockType>& output,
                                                bool deduplicate = true)
 {
@@ -174,6 +182,7 @@ std::optional<std::string> distinct_projection(const GroupedAggregationPlan& gro
     return sql;
 }
 
+// 识别 RIGHT SEMI 所需的右表投影，避免把不参与匹配的列带入 Join。
 std::optional<std::vector<std::size_t>> right_semi_projection(const BigintScanPlan& plan)
 {
     if (plan.joins.size() != 1 || !plan.upstream_aggregation || !plan.grouped_aggregation || plan.aggregate_join_right ||
@@ -209,12 +218,14 @@ std::optional<std::vector<std::size_t>> right_semi_projection(const BigintScanPl
     return projection;
 }
 
+// 向 SQL select 列表追加一项并维护逗号分隔。
 void append_item(std::string& list, const std::string& value)
 {
     if (!list.empty()) list += ", ";
     list += value;
 }
 
+// 生成 Join 右侧的 FINAL 聚合输入 SQL，必要时先转换 DECIMAL 状态。
 std::optional<std::string> final_join_input(const GroupedAggregationPlan& group, const std::vector<BlockType>& layout,
                                            const std::string& relation)
 {
@@ -233,6 +244,7 @@ std::optional<std::string> final_join_input(const GroupedAggregationPlan& group,
     return "(SELECT " + projection + " FROM (" + bound->sql + ") grouped)";
 }
 
+// 将 BOOLEAN 比较表达式转换为 DuckDB SQL；不能安全 lowering 时返回 nullopt。
 std::optional<std::string> boolean_sql(const ScalarExpression& input, const std::vector<BlockType>& layout)
 {
     using Op = ScalarExpression::Op;
@@ -268,6 +280,7 @@ std::optional<std::string> boolean_sql(const ScalarExpression& input, const std:
     return std::nullopt;
 }
 
+// 生成聚合前的 DISTINCT Join 输入，并用唯一行号支持后续 Join 或聚合绑定。
 std::optional<std::string> distinct_join_input(const GroupedAggregationPlan& group,
                                               const std::vector<ProjectionBinding>& projection,
                                               const std::vector<BlockType>& layout, std::int64_t unique_id_base,
@@ -307,6 +320,7 @@ std::optional<std::string> distinct_join_input(const GroupedAggregationPlan& gro
         *distinct + " FROM " + source + ") distinct_input) numbered_input)";
 }
 
+// 将 BOOLEAN count 聚合改写为 DuckDB 可执行的计数表达式。
 bool bind_boolean_count_group(std::string& sql, std::vector<BlockType>& layout, const GroupedAggregationPlan& group)
 {
     if (!direct_group_keys(group) || group.input_layout != layout || group.keys.empty() || group.aggregates.empty() ||
@@ -360,6 +374,7 @@ bool bind_boolean_count_group(std::string& sql, std::vector<BlockType>& layout, 
     return true;
 }
 
+// 把 PARTIAL 聚合合并到 Join pipeline SQL，确保输出通道与最终计划一致。
 void bind_partial_aggregation(JoinPipelinePlan& plan, const GroupedAggregationPlan& group)
 {
     if (!group.partial || group.input_layout != plan.output) return;
@@ -456,11 +471,13 @@ struct BigintJoin::State {
     bool scalar_right_seen = false;
 };
 
+// 构造两块 Join 输入临时表并保存计划，执行由后续 append/next 驱动。
 BigintJoin::BigintJoin(duckdb_connection connection, const plan::BigintJoinPlan& plan)
     : state_(std::make_unique<State>(connection, plan)) {}
 
 BigintJoin::~BigintJoin() = default;
 
+// 写入左或右输入页；CROSS JOIN 的右输入必须是单行标量。
 void BigintJoin::append(bool left, const protocol::ProjectionPage& page)
 {
     const auto& input = left ? state_->plan.left : state_->plan.right;
@@ -475,6 +492,7 @@ void BigintJoin::append(bool left, const protocol::ProjectionPage& page)
     state_->tables[left ? 0 : 1]->append(page);
 }
 
+// 首次读取时启动 DuckDB Join 查询；若存在本地 filter，则在输出页上继续求值。
 std::optional<iceberg::ProjectedRows> BigintJoin::next()
 {
     if (!state_->stream) {
@@ -508,11 +526,13 @@ std::optional<iceberg::ProjectedRows> BigintJoin::next()
     return iceberg::ProjectedRows{std::move(output), selected.size()};
 }
 
+// 广播侧物化表使用稳定内部名称，避免同一 Task 内多次 Join 名称冲突。
 std::string JoinPipelinePlan::broadcast_table_name(std::size_t channel)
 {
     return "xduckdb_broadcast_" + std::to_string(channel);
 }
 
+// 将连续 Join 和可选聚合绑定为单条 DuckDB SQL；任一安全前提不满足则返回 nullopt。
 std::optional<JoinPipelinePlan> JoinPipelinePlan::bind(const BigintScanPlan& plan, bool partial_aggregation,
                                                        std::int64_t unique_id_base, bool final_aggregation)
 {
@@ -620,6 +640,7 @@ std::optional<JoinPipelinePlan> JoinPipelinePlan::bind(const BigintScanPlan& pla
     return result;
 }
 
+// 创建 Join pipeline，非物化 RemoteSource 注册为 DuckDB 表函数输入。
 JoinPipeline::JoinPipeline(duckdb_connection connection, const JoinPipelinePlan& plan) : plan_(plan)
 {
     sources_.resize(plan.sources.size());
@@ -631,6 +652,7 @@ JoinPipeline::JoinPipeline(duckdb_connection connection, const JoinPipelinePlan&
     pipeline_.emplace(connection, plan.sql, engine::QueryPipeline::Planning::preserve_join_order);
 }
 
+// 统计仍被 RemotePageStream 保留的序列化页字节，供节点内存指标和背压判断。
 std::size_t JoinPipeline::retained_page_bytes() const
 {
     std::size_t bytes = 0;
@@ -640,6 +662,7 @@ std::size_t JoinPipeline::retained_page_bytes() const
     return bytes;
 }
 
+// 汇总所有 RemoteSource 当前可推进的取页工作。
 engine::RemotePageWork JoinPipeline::input_work() const
 {
     engine::RemotePageWork work;
@@ -649,6 +672,7 @@ engine::RemotePageWork JoinPipeline::input_work() const
     return work;
 }
 
+// 任一 RemoteSource 尚未就绪时，Join pipeline 应等待而不是空转。
 bool JoinPipeline::waiting() const
 {
     return std::any_of(sources_.begin(), sources_.end(), [](const auto& source) { return source && source->waiting(); });

@@ -1,3 +1,6 @@
+// Trino 标量函数签名校验和可下推 LIKE 模式解码。
+// LIKE pattern 的自定义二进制编码必须完整校验长度、转义位置和字符范围。
+
 #include "plan/function/scalar.hpp"
 
 #include "plan/expression/parser.hpp"
@@ -12,6 +15,7 @@ using protocol::decode_variable_block;
 
 namespace {
 
+// 解码 Trino LikePattern Block，返回文本和可选的单字节转义字符。
 std::pair<std::string, std::optional<char>> decode_like_pattern(yyjson_val* pattern)
 {
     if (string_field(pattern, "@type") != "constant" || string_field(pattern, "type") != "LikePattern") {
@@ -52,6 +56,7 @@ std::pair<std::string, std::optional<char>> decode_like_pattern(yyjson_val* patt
 
 }
 
+// 识别直接作用于 VARCHAR 列的 LIKE/NOT LIKE，并把编译期模式保存为本地过滤条件。
 std::optional<LikeFilter> like_filter(yyjson_val* node)
 {
     if (string_field(node, "@type") != "call") return std::nullopt;
@@ -79,6 +84,7 @@ std::optional<LikeFilter> like_filter(yyjson_val* node)
         escape ? std::optional<std::string>(std::string(1, *escape)) : std::nullopt, negated};
 }
 
+// 绑定白名单标量调用；二元运算最终委托 operator/binary 精确校验签名。
 ScalarExpression decode_scalar_call(yyjson_val* node, std::string_view type,
                                     const std::vector<ScanSymbol>& inputs, unsigned depth,
                                     const ProjectionScope* scope)

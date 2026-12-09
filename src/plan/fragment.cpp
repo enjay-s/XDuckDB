@@ -1,3 +1,6 @@
+// PlanFragment 顶层绑定入口。它读取输出分区合同，再按根节点类型分派到具体节点绑定器。
+// 返回的 string_view 均指向调用方持有的 Fragment JSON，调用期间不能释放输入文档。
+
 #include "plan/fragment.hpp"
 
 #include "plan/expression/parser.hpp"
@@ -8,6 +11,7 @@ namespace xduckdb::plan {
 using namespace detail;
 using protocol::decode_scalar_block;
 
+// 解析并校验完整 Fragment，生成执行层使用的 BigintScanPlan。
 BigintScanPlan decode_bigint_scan_plan(std::string_view fragment, std::string_view catalog_id)
 {
     std::unique_ptr<yyjson_doc, decltype(&yyjson_doc_free)> doc(
@@ -161,6 +165,7 @@ BigintScanPlan decode_bigint_scan_plan(std::string_view fragment, std::string_vi
     return bind_scan(std::move(plan), root, scan, layout, output, catalog_id);
 }
 
+// 将 Iceberg split 的分区 Block 按 Fragment 中登记的 spec 解码，并校验分区约束。
 PartitionValues bind_partition_values(const BigintScanPlan& plan, const iceberg::Split& split)
 {
     if (plan.partition_specs.empty()) {

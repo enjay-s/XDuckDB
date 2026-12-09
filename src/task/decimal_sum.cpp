@@ -1,3 +1,6 @@
+// DECIMAL 聚合状态的多字累加、跨部分状态合并和 Trino VARBINARY 状态编解码。
+// 溢出进位单独保存，最终平均值可以在 128 位结果之外保留 2^128 倍数。
+
 #include "task/decimal_sum.hpp"
 
 #include "engine/decimal.hpp"
@@ -16,6 +19,7 @@ using engine::decimal::from_bits;
 using engine::decimal::rounded_average;
 using engine::decimal::UnsignedWide;
 
+// 以小端写入一个 64 位字。
 void append_word(std::string& result, std::uint64_t word)
 {
     for (unsigned byte = 0; byte < 8; ++byte) {
@@ -23,6 +27,7 @@ void append_word(std::string& result, std::uint64_t word)
     }
 }
 
+// 从状态字节的指定偏移读取小端 64 位字，调用方必须保证偏移和长度合法。
 std::uint64_t read_word(std::string_view state, std::size_t offset)
 {
     std::uint64_t word = 0;
@@ -34,6 +39,7 @@ std::uint64_t read_word(std::string_view state, std::size_t offset)
 
 }
 
+// 累加一个 DECIMAL 值并更新 128 位溢出进位；计数溢出由调用方另行处理。
 void DecimalSum::accumulate(Int128 value, std::int64_t overflow)
 {
     const auto result = from_bits(bits(sum_) + bits(value));
@@ -46,6 +52,7 @@ void DecimalSum::accumulate(Int128 value, std::int64_t overflow)
     sum_ = result;
 }
 
+// 累加一行非空 DECIMAL 并增加计数。
 void DecimalSum::add(Int128 value)
 {
     if (count_ == INT64_MAX) {
@@ -55,6 +62,7 @@ void DecimalSum::add(Int128 value)
     ++count_;
 }
 
+// 合并另一个部分聚合状态的和、溢出和计数。
 void DecimalSum::combine(const DecimalSum& other)
 {
     if (other.count_ > INT64_MAX - count_) {
@@ -64,6 +72,7 @@ void DecimalSum::combine(const DecimalSum& other)
     count_ += other.count_;
 }
 
+// 合并已经解码出的总和与计数，供 FINAL 聚合使用。
 void DecimalSum::merge_sum(Int128 sum, std::int64_t count)
 {
     if (count <= 0 || count > INT64_MAX - count_) {
@@ -73,6 +82,7 @@ void DecimalSum::merge_sum(Int128 sum, std::int64_t count)
     count_ += count;
 }
 
+// 扫描并累加本地投影页中满足过滤条件的 DECIMAL 值，NULL 值跳过。
 void DecimalSum::add(const plan::DecimalPartialPlan& plan, const iceberg::ProjectedRows& rows)
 {
     for (std::size_t row = 0; row < rows.count; ++row) {
@@ -85,6 +95,7 @@ void DecimalSum::add(const plan::DecimalPartialPlan& plan, const iceberg::Projec
     }
 }
 
+// 按长度合同解码单个部分状态；average 状态额外包含 count 和 overflow 字。
 void DecimalSum::merge(std::string_view state, bool average)
 {
     if (state.size() < 8 || state.size() > (average ? 32 : 24) || state.size() % 8 != 0) {
@@ -101,6 +112,7 @@ void DecimalSum::merge(std::string_view state, bool average)
     count_ += static_cast<std::int64_t>(count);
 }
 
+// 解码 Trino 聚合 Page 中的 VARBINARY 状态列并合并每个非空状态。
 void DecimalSum::merge(std::string_view page)
 {
     const auto columns = protocol::decode_projection(page);
@@ -114,6 +126,7 @@ void DecimalSum::merge(std::string_view page)
     }
 }
 
+// 序列化最小必要的状态字；count 为 0 时返回 nullopt，表示没有可合并输入。
 std::optional<std::string> DecimalSum::serialize(bool average) const
 {
     if (count_ == 0) {
@@ -133,6 +146,7 @@ std::optional<std::string> DecimalSum::serialize(bool average) const
     return bytes;
 }
 
+// 计算最终 SUM 或 AVG，并按目标精度检查溢出和四舍五入。
 std::optional<Int128> DecimalSum::value(bool average, std::uint8_t precision) const
 {
     if (count_ == 0) {
@@ -147,6 +161,7 @@ std::optional<Int128> DecimalSum::value(bool average, std::uint8_t precision) co
     return sum_;
 }
 
+// 输出 PARTIAL 的 VARBINARY 状态 Page 或 FINAL 的 DECIMAL 结果 Page。
 std::string DecimalSum::finish(bool partial) const
 {
     if (partial) {

@@ -1,3 +1,5 @@
+// Trino HASH 分区值计算。哈希必须复刻 Java/Trino 的类型哈希和桶映射，不能使用本地通用哈希替代。
+
 #include "exchange/bigint_partition.hpp"
 
 #include "zstd/common/xxhash.hpp"
@@ -10,6 +12,7 @@
 namespace xduckdb::exchange {
 namespace {
 
+// 复刻 Trino LongType 的 64 位哈希混合和溢出语义。
 std::uint64_t hash_long(std::int64_t value)
 {
     // 对应 Trino AbstractLongType.hash，保留 Java long 的溢出语义。
@@ -17,6 +20,7 @@ std::uint64_t hash_long(std::int64_t value)
     return ((mixed << 31) | (mixed >> 33)) * UINT64_C(0x9e3779b185ebca87);
 }
 
+// 对固定 8 字节整数位模式计算 XXH64，供 BOOLEAN、DATE 等按位值类型使用。
 std::uint64_t hash_word(std::uint64_t value)
 {
     std::array<unsigned char, 8> bytes;
@@ -26,6 +30,7 @@ std::uint64_t hash_word(std::uint64_t value)
     return duckdb_zstd::XXH64(bytes.data(), bytes.size(), 0);
 }
 
+// 按投影列的物理类型计算单行哈希；NULL 的 Trino 哈希为 0。
 std::uint64_t hash_value(const protocol::ProjectionColumn& column, std::size_t row)
 {
     return std::visit([row](const auto& values) -> std::uint64_t {
@@ -48,6 +53,7 @@ std::uint64_t hash_value(const protocol::ProjectionColumn& column, std::size_t r
     }, column);
 }
 
+// 将 64 位原始哈希映射到实际分区编号，bucket_to_partition 处理扩容后的桶重映射。
 std::uint32_t partition(std::uint64_t raw, const std::vector<std::uint32_t>& bucket_to_partition)
 {
     if (bucket_to_partition.empty() || bucket_to_partition.size() > std::numeric_limits<std::int32_t>::max()) {
@@ -61,12 +67,14 @@ std::uint32_t partition(std::uint64_t raw, const std::vector<std::uint32_t>& buc
 
 }
 
+// 单列 BIGINT 分区入口，NULL 按 Trino 合同参与哈希为 0。
 std::uint32_t bigint_partition(std::optional<std::int64_t> key,
                                const std::vector<std::uint32_t>& bucket_to_partition)
 {
     return partition(hash_long(key.value_or(0)), bucket_to_partition);
 }
 
+// 多键 HASH 分区入口，按计划声明的键顺序合并哈希，键通道必须已绑定到当前行。
 std::uint32_t hash_partition(const std::vector<protocol::ProjectionColumn>& columns, std::size_t row,
                              const std::vector<std::size_t>& keys, const std::vector<std::uint32_t>& bucket_to_partition)
 {

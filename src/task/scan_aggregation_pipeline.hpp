@@ -12,6 +12,7 @@ namespace xduckdb::task {
 void register_scan_aggregation_functions(duckdb_connection connection);
 
 struct UnscaledSql {
+    // 未缩放 DECIMAL 表达式的 SQL 和结果精度；scale 由调用上下文另行处理。
     std::string sql;
     unsigned precision;
 };
@@ -23,6 +24,7 @@ std::optional<std::string> bind_partial_scan_input(const plan::GroupedAggregatio
     std::string_view relation);
 
 struct ScanAggregationPlan {
+    // query 包含可下推的 Parquet 约束，output 是 Trino 聚合结果的物理布局。
     iceberg::ParquetQuery query;
     std::vector<protocol::BlockType> output;
 
@@ -33,14 +35,18 @@ class ScanAggregationPipeline {
 public:
     using Status = engine::QueryPipeline::Status;
 
+    // 为一个 Iceberg split 构造扫描聚合 SQL；plan 描述完整 Task 计划中的聚合绑定。
     ScanAggregationPipeline(duckdb_connection connection, const iceberg::Split& split,
                             const plan::BigintScanPlan& input, const plan::PartitionValues& partitions,
                             const ScanAggregationPlan& plan);
     ScanAggregationPipeline(const ScanAggregationPipeline&) = delete;
     ScanAggregationPipeline& operator=(const ScanAggregationPipeline&) = delete;
 
+    // 推进一次扫描聚合；SQL 尚未提交时先完成准备和流式执行。
     Status step();
+    // 标记底层 DuckDB 查询是否已经成功提交。
     bool submitted() const { return pipeline_.has_value(); }
+    // 读取当前输出 chunk，字符串视图在下一次 step 或销毁前有效。
     iceberg::ProjectedRows output() const;
 
 private:

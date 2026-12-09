@@ -1,3 +1,6 @@
+// Trino 类型字符串、Iceberg 逻辑类型和 Trino Page Block 之间的映射合同。
+// 映射只做静态类型判断，实际数值编解码由 protocol Page 层负责。
+
 #include "plan/type/mapping.hpp"
 
 #include <charconv>
@@ -7,6 +10,7 @@ namespace xduckdb::plan::detail {
 
 using namespace protocol;
 
+// 解析 Trino/Iceberg 共用的标量类型，DECIMAL 同时保留精度和刻度。
 iceberg::ColumnProjection scan_type(std::string_view type)
 {
     using iceberg::ColumnType;
@@ -33,6 +37,7 @@ iceberg::ColumnProjection scan_type(std::string_view type)
     throw std::invalid_argument("Unsupported Trino scan type: " + std::string(type));
 }
 
+// 选择 Page 物理 Block；DECIMAL <=18 使用 BIGINT，更大精度使用 Int128。
 BlockType block_type(std::string_view type)
 {
     if (type == "varbinary") return BlockType::variable_width;
@@ -49,6 +54,7 @@ BlockType block_type(std::string_view type)
     throw std::invalid_argument("Unsupported Trino Block type");
 }
 
+// 校验线上数值 Block 的物理变体与声明类型一致，防止错误 Block 被解释成错误值。
 ProjectionColumn numeric_block(std::string_view type, std::string_view data, std::size_t count)
 {
     const auto projection = scan_type(type);

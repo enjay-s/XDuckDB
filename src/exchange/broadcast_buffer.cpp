@@ -14,6 +14,7 @@ BroadcastBuffer::BroadcastBuffer(std::size_t limit) : limit_(limit)
 
 void BroadcastBuffer::validate_update(const protocol::OutputBuffers& buffers) const
 {
+    // 版本只能前进或重放旧版本；最终配置不得删除已存在消费者，防止正在读取的下游被静默摘除。
     if (buffers.type != protocol::OutputBuffers::Type::broadcast) {
         throw std::invalid_argument("Expected Trino BROADCAST output buffers");
     }
@@ -36,6 +37,7 @@ void BroadcastBuffer::validate_update(const protocol::OutputBuffers& buffers) co
 
 void BroadcastBuffer::configure(const protocol::OutputBuffers& buffers)
 {
+    // 首次配置或更高版本才创建消费者。未封口阶段允许后加入消费者，封口后必须执行严格一致性校验。
     if (config_ && buffers.version <= config_->version) {
         return;
     }
@@ -71,6 +73,7 @@ BroadcastBuffer::Consumer& BroadcastBuffer::consumer(std::uint32_t id)
 
 bool BroadcastBuffer::push(std::string& page)
 {
+    // 所有消费者都已关闭时直接吸收页面；否则按最慢消费者的共享队列容量做背压。
     if (finished_ || aborted_ || page.empty() || page.size() > limit_) {
         throw std::invalid_argument("Invalid Trino broadcast page");
     }
@@ -88,6 +91,7 @@ bool BroadcastBuffer::push(std::string& page)
 
 ReadResult BroadcastBuffer::read(std::uint32_t id, std::uint64_t token, std::size_t max_bytes)
 {
+    // 每个消费者维护独立 token，但页面存储共享。封口且所有消费者追平后才返回 EOS。
     acknowledge(id, token);
     const auto& reader = *consumers_[id];
     if (token < reader.token) {
@@ -113,6 +117,7 @@ ReadResult BroadcastBuffer::read(std::uint32_t id, std::uint64_t token, std::siz
 
 void BroadcastBuffer::acknowledge(std::uint32_t id, std::uint64_t token)
 {
+    // 更新该消费者的读水位并尝试回收所有消费者都已越过的共享页。
     // 校验 token 后才允许结果请求登记一个新消费者。
     if (!aborted_ && token > end_) {
         throw std::invalid_argument("Trino broadcast token exceeds the published range");
@@ -137,6 +142,7 @@ void BroadcastBuffer::finish()
 
 void BroadcastBuffer::abort()
 {
+    // Task 失败或取消时丢弃共享页并关闭所有消费者；后续读取立即得到终止状态。
     aborted_ = true;
     pages_.clear();
     bytes_ = 0;
@@ -157,6 +163,7 @@ bool BroadcastBuffer::drained() const
 
 void BroadcastBuffer::reclaim()
 {
+    // 回收水位取所有未关闭消费者的最小 token；已关闭消费者不再阻挡共享页释放。
     if (!config_ || !config_->finalized) {
         return;
     }

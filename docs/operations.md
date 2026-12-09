@@ -1,14 +1,17 @@
 # XDuckDB 部署与运维
 
 本指南覆盖 Trino 484 只读 Iceberg 集群。运行能力按[兼容矩阵](compatibility.md)中冻结的提交判定。单机 Compose 可用于上手和差分验证，跨主机与生产准入采用目标环境证据。
+接口状态码和诊断头见 [HTTP 接口合同](api.md)。
 
 ## 部署准备
 
 1. 固定 Worker commit、镜像 digest 或 binary SHA256、DuckDB gitlink、Trino 484 发行物及对应 `httpfs`。使用[容器演示](../README.md#容器演示)验证构建物。
 2. 在独立 Coordinator 配置中复用仓内[协议开关](../deploy/native-iceberg/config/native.properties)及[只读访问控制](../deploy/native-iceberg/config/access-control.properties)。Java 对照使用独立集群，两组读取同一组 Iceberg 快照。
-3. 给 Worker 指定唯一 node ID、与 Coordinator 一致的 environment、固定 IPv4 和端口。非回环运行配置 `XDUCKDB_COORDINATOR_HOST`、`XDUCKDB_WORKER_HOST` 和 `XDUCKDB_EXCHANGE_PEERS`。最后一项包含所有允许作为生产者的 `IPv4:port`。
+3. 给 Worker 指定唯一 node ID、与 Coordinator 一致的 environment、固定 IPv4 和端口。非回环运行配置 `XDUCKDB_COORDINATOR_HOST`、`XDUCKDB_WORKER_HOST` 和 `XDUCKDB_EXCHANGE_PEERS`。最后一项包含所有允许作为生产者的 `IPv4:port`，并应随集群扩容同步更新。
 4. 使用部署提供的内部共享密钥。启用 HTTPS 时给 Worker 分别注入证书、私钥和 CA 文件路径，给 Coordinator 配置内部 HTTPS 和显式 truststore。Worker 证书以实际 IPv4 SAN 校验。
 5. 给每台 Worker 提供独立可写溢写目录，按容器内存、可用磁盘及并发核定预算。S3 读取身份限定到仓库前缀。Catalog 身份和 Worker 读身份分别配置，Worker 使用部署注入的只读凭据。[S3 配置](../README.md#通过-rest-catalog-规划并读取-s3-parquet)
+
+生产配置必须同时核对 cgroup 内存上限、`XDUCKDB_DUCKDB_MEMORY_BYTES`、`XDUCKDB_DUCKDB_ALLOCATION_BYTES`、`XDUCKDB_EXCHANGE_MEMORY_BYTES`、HTTP 临时副本和线程栈。未设置 `XDUCKDB_DUCKDB_ALLOCATION_BYTES` 时只使用 DuckDB `memory_limit` 和溢写额度；设置非零值会额外启用物理分配预算，显式设置为 `0` 会被启动校验拒绝，不能把两个数字相加后直接视为容器内存需求。完整变量、默认值和边界见[配置参考](configuration.md)。
 
 注册模式进程入口如下。`<catalog-id>` 使用 Coordinator 下发到 split 的实际 Iceberg catalog ID，`<warehouse>` 是本地路径授权根。
 
@@ -47,7 +50,7 @@ xduckdb-local-worker <worker-port> <catalog-id> <warehouse> \
 | Exchange Page | `XDUCKDB_EXCHANGE_MEMORY_BYTES` 管节点 Page 池，`XDUCKDB_QUERY_MAX_MEMORY_PER_NODE_BYTES` 管该节点上单个 Query 的份额。认证的 `/v1/memory` 返回池容量、保留值及 Query/Task 归属。 |
 | 进程总占用 | 从 cgroup 或进程读取内存和峰值。页预算与 DuckDB 预算之外还有 HTTP 临时副本、线程栈和运行库开销。 |
 
-`8ba8dfc` 的 `/v1/memory` 容量字段来自 DuckDB 池，实时保留值和归属字段仍为占位。先确认 Worker 制品和指标版本，再比较同一时刻的保留值、RSS、cgroup 和磁盘数据。[内存响应与记账](../src/server/local_worker.cpp)
+`/v1/memory` 的 `pool.maxBytes` 和 `reservedBytes` 描述 Exchange Page 池，`queryMemoryReservations` 与 `taskMemoryReservations` 按同一时刻的 Task 页保留汇总。它不是 DuckDB Buffer Manager 的完整内存视图，也不包含 HTTP 临时副本、线程栈和运行库开销。排障时先确认 Worker 制品和指标版本，再比较同一时刻的 Exchange 保留、DuckDB 池用量、RSS、cgroup 和磁盘数据。[内存响应与记账](../src/server/local_worker.cpp)
 
 ## 排障
 

@@ -13,18 +13,26 @@ class BroadcastBuffer {
 public:
     explicit BroadcastBuffer(std::size_t limit);
 
-    // 调用方先校验，再在同一 Task 锁下提交版本化配置。
+    // 校验新增输出缓冲配置是否符合广播合同；不修改消费者状态。
     void validate_update(const protocol::OutputBuffers& buffers) const;
+    // 在 Task 锁保护下登记或推进版本化消费者集合。
     void configure(const protocol::OutputBuffers& buffers);
+    // 判断指定分区消费者是否已经登记。
     bool has_consumer(std::uint32_t id) const;
 
     // 仅在入队时取得 page 的所有权。容量不足时返回 false，调用方继续持有原页。
     bool push(std::string& page);
+    // 从指定消费者的 token 读取页；读取同时推进该消费者的确认位置。
     ReadResult read(std::uint32_t id, std::uint64_t token, std::size_t max_bytes);
+    // 确认某消费者的页前缀；回收只在所有消费者都越过该前缀后发生。
     void acknowledge(std::uint32_t id, std::uint64_t token);
+    // 关闭一个消费者，使其不再阻塞共享页回收。
     void close(std::uint32_t id);
+    // 标记广播生产结束；已发布页仍可被未关闭消费者读取。
     void finish();
+    // Task 失败或取消时丢弃所有消费者状态和页。
     void abort();
+    // 是否仍可登记迟到的输出缓冲版本。
     bool can_add_buffers() const;
 
     // 最终消费者配置已经到达，且所有已登记消费者均已关闭。

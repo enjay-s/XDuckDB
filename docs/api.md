@@ -1,0 +1,158 @@
+# DuckWorker HTTP 接口合同
+
+本文描述当前 DuckWorker 源码暴露的 HTTP/HTTPS 接口。接口目标是兼容原版 Trino 484 的节点发现、TaskUpdate、Task 状态和 Direct Exchange 结果协议，不是另一套自定义 Worker API。
+
+能力范围、已验证版本和生产边界以[兼容性矩阵](compatibility.md)为准。运行参数和故障处置见[部署与运维](operations.md)，请求从解码到执行的调用链见[架构与执行合同](architecture.md)。
+
+## 适用模式
+
+| 模式 | Task 路径 | 认证 | 用途 |
+|---|---|---|---|
+| 注册模式 | `/v1/task/{taskId}` | 除 `/v1/info` 外校验 `X-Trino-Internal-Bearer` | Coordinator 和其他 Worker 的正式互操作 |
+| 本地回放模式 | `/v1/task/local` | 不启用 JWT | `tests/replay_trino_scan.py` 和本地组件测试 |
+
+注册模式由 `TrinoNode` 构造参数启用。HTTPS 只有在证书、私钥和 CA 三项同时配置时启用，服务端使用证书和私钥，出站客户端使用 CA 校验 Coordinator 或生产者。
+
+## 认证和传输
+
+入站认证头为：
+
+```http
+X-Trino-Internal-Bearer: <HS256 JWT>
+```
+
+JWT 使用 Trino 484 内部通信共享密钥经 HKDF-SHA256 派生的密钥签名。Worker 校验 `alg=HS256`、签名、过期时间和非空 `sub`。认证失败返回 `401`。
+
+结果接口还依赖 Task 实例 ID 和页序列头。调用方不能只根据 HTTP 200 判断数据属于当前 Task 实例，必须校验响应头。
+
+HTTP 入站请求体上限为 1 MiB。`invalid_argument` 和 token 越界映射为 `400`，未预期异常映射为 `500`；HTTP 层异常处理不会把完整内部堆栈返回给调用方。
+
+## 节点和运维接口
+
+| 方法和路径 | 访问者 | 成功响应 | 合同 |
+|---|---|---|---|
+| `POST /v1/announce` | Worker → Coordinator | `2xx` | 由 `TrinoNode::announce()` 调用，请求体是 Worker endpoint 文本，携带内部 JWT。它不是 Worker 自身监听的路由。 |
+| `GET /v1/info` | Coordinator/发现组件 | `200 application/json` | 返回 `nodeId`、`state`、`nodeVersion.version=484`、`environment`、`coordinator=false`。停机时状态为 `SHUTTING_DOWN`。 |
+| `GET /v1/memory` | Coordinator/运维 | `200 application/json` | 返回 Exchange Page 池上限、保留字节、Query/Task 预留分项。不代表 DuckDB Buffer Manager、RSS 或 cgroup 总内存。 |
+| `GET /v1/xduckdb/metrics` | 运维 | `200 application/json` | 需内部认证。返回 `task_http_503` 分类计数、预取在途字节，以及可选 DuckDB 分配器额度。 |
+
+`/v1/info` 在注册模式下不需要内部 JWT，这是 Trino 节点发现的兼容要求。其余注册模式路由都经过 pre-routing 认证。
+
+## TaskUpdate 和状态
+
+### `POST /v1/task/{taskId}`
+
+创建或更新 Task。
+
+首包必须包含 `fragment`，其值是 Trino `PlanFragment` JSON。服务端在构造 `ScanTask` 时完成协议解码和计划绑定。后续包通常只包含 `splitAssignments`、`outputIds` 和封口信息，可以省略 `fragment`。
+
+| 结果 | 语义 |
+|---|---|
+| `200` | Task 已创建或更新，响应体为 Trino `TaskInfo` JSON。 |
+| `400` | Task ID、TaskUpdate、Fragment、输出缓冲或计划形态不合法。响应体是可诊断文本。 |
+| `401` | 内部 JWT 缺失、过期或签名错误。 |
+| `503` | 活跃 Task、保留 Task、锁等待、待登记实例或停机准入触发限制。 |
+
+相同 `taskId` 的重复 POST 复用已登记 Task。重复发送 `fragment` 时，协议层要求内容一致。更新通过 Task 状态锁串行应用，随后调度器安排执行。
+
+### `GET /v1/task/{taskId}`
+
+读取完整 `TaskInfo`。支持 `X-Trino-Current-Version` 进行短轮询。若版本未变化且请求获得等待额度，服务端最多等待约 200 ms；锁繁忙时可返回已发布的原子快照。
+
+### `GET /v1/task/{taskId}/status`
+
+读取 `TaskStatus`，语义与完整 TaskInfo 相同，但响应更小，适合 Coordinator 高频轮询。
+
+### `GET /v1/task/{taskId}/exchange-timing`
+
+只读诊断接口。Task 已结束时返回交换计时 JSON；Task 仍在运行返回 `409`，Task 不存在返回 `404`。
+
+## 结果页接口
+
+### `GET /v1/task/{taskId}/results/{buffer}/{token}`
+
+从指定输出缓冲读取从 `token` 开始的页。
+
+| 状态和头 | 含义 |
+|---|---|
+| `200`，`Content-Type: application/x-trino-pages` | 响应体包含一个或多个序列化 Trino Page。 |
+| `204` | 当前没有可返回页，不代表 EOS。下一次请求仍应使用相同 `token`。 |
+| `404` | Task 或 buffer 不存在，或 buffer 编号越界。 |
+| `503` | Task 锁繁忙等可重试情况。响应仍携带当前实例和 token，调用方不应推进 token。 |
+
+关键响应头：
+
+```http
+X-Trino-Task-Instance-Id: <instance>
+X-Trino-Page-Sequence-Id: <requested-or-current-token>
+X-Trino-Page-End-Sequence-Id: <next-token>
+X-Trino-Buffer-Complete: true|false
+X-Trino-Task-Failed: true|false
+```
+
+`X-Trino-Page-End-Sequence-Id` 是下一次应请求的 token。只有成功消费并确认页前缀后才推进。`X-Trino-Buffer-Complete=true` 表示缓冲已到 EOS；`X-Trino-Task-Failed=true` 表示生产者 Task 失败或中止。
+
+请求可带 `X-Trino-Max-Size: <n>B|kB|MB` 限制单次响应大小。非法单位或非正数返回 `400`。
+
+### `GET /v1/task/{taskId}/results/{buffer}/{token}/acknowledge`
+
+确认 `token` 之前的页前缀。成功返回 `200`。ACK 用于释放广播缓冲中已被所有消费者越过的页；普通分区缓冲也可通过下一次 GET 隐式确认。
+
+### `DELETE /v1/task/{taskId}/results/{buffer}`
+
+关闭指定结果缓冲。成功或 Task 已不存在均按兼容语义返回 `204`；Task 存在但 buffer 未知或越界时返回 `404`。
+
+## Task 删除和取消
+
+### `DELETE /v1/task/{taskId}`
+
+取消或清理 Task。默认 `abort=true`，立即中止执行并释放资源。`?abort=false` 用于协作式取消路径。成功返回当前 TaskInfo。
+
+注册模式下若 Task 尚未登记，服务端会先创建一个终态取消记录，避免 Coordinator 的迟到 DELETE 得到不兼容的 404。
+
+## 预登记实例兼容
+
+Trino 484 可能先请求结果页，再发送首个 TaskUpdate。此时 Worker 为该 Task ID 保存一个短期随机实例 ID，并对 `token=0`、合法 buffer 的请求返回 `204` 和稳定实例头。首个 POST 创建 Task 时沿用该实例。
+
+预登记记录最多 128 个，有效期 5 分钟。超过上限返回 `503`，原因头为 `pending_task_limit`。
+
+## 503 原因头
+
+所有 HTTP 层准入拒绝都使用：
+
+```http
+X-XDuckDB-Unavailable-Reason: <reason>
+```
+
+当前原因值包括：
+
+| reason | 含义 |
+|---|---|
+| `active_task_limit` | 活跃 Task 数达到 `XDUCKDB_MAX_ACTIVE_TASKS`。 |
+| `retained_task_limit` | 含终态记录的 Task 注册表达到上限。 |
+| `task_not_registered` | 注册模式下查询未知 Task。 |
+| `task_lock_wait_limit` | 等待 Task 锁或长轮询额度超时。 |
+| `pending_task_limit` | 结果页先到且预登记实例过多。 |
+| `worker_shutting_down` | Worker 已进入停机排空，不接受新 Task。 |
+
+`/v1/xduckdb/metrics` 返回这些计数的累计值。计数为进程内指标，重启后清零。
+
+## 出站 HTTP client
+
+| 组件 | 入口 | 行为 |
+|---|---|---|
+| Coordinator 注册 | `server::TrinoNode::announce()` | 一次性同步 POST，连接和读取超时均为 2 秒，2xx 才成功。 |
+| Direct Exchange | `exchange::fetch_remote()` | GET 结果页，校验白名单、TLS 配置、实例、token、序列和响应头；EOS 后 DELETE 缓冲。 |
+
+可重试 HTTP 状态为 `408`、`429`、`502`、`503`、`504`。传输失败和这些状态由 Task 层按原 token 重试，并累计连续传输失败时间。`404`、协议头不匹配、TLS 身份错误、响应超限和永久认证错误不做无界重试。
+
+## 实现锚点
+
+| 主题 | 位置 |
+|---|---|
+| 路由注册和请求处理 | [local_worker.cpp](../src/server/local_worker.cpp) 的 `serve_local()` |
+| TaskUpdate 解码 | [task_update.cpp](../src/protocol/task_update.cpp) |
+| Fragment 绑定 | [fragment.cpp](../src/plan/fragment.cpp) |
+| 节点注册和 JWT | [trino_node.cpp](../src/server/trino_node.cpp) |
+| 远端页客户端 | [direct_exchange_client.cpp](../src/exchange/direct_exchange_client.cpp) |
+| 页帧编解码 | [bigint_page.cpp](../src/protocol/bigint_page.cpp) 和 [result_http.hpp](../src/protocol/result_http.hpp) |

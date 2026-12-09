@@ -5,12 +5,14 @@
 
 namespace xduckdb::iceberg {
 
+// 可嵌入 DuckDB SQL 的 Parquet 查询片段。select 是投影表达式，suffix 包含文件和删除约束。
 struct ParquetQuery {
     std::string select;
     std::string suffix;
 };
 
-// 返回绑定好文件和位置删除参数的语句。无匹配行组时返回空句柄。
+// 准备绑定好文件、位置删除和分区参数的 Parquet 查询。
+// 无匹配行组时返回空句柄；返回的 prepared statement 由调用方销毁并只在该连接上使用。
 duckdb_prepared_statement prepare_parquet_query(
     duckdb_connection connection, const Split& split, const std::vector<ColumnProjection>& columns,
     const std::optional<ColumnComparison>& predicate, const std::unordered_map<std::int32_t, protocol::Scalar>& partitions,

@@ -1,3 +1,6 @@
+// Trino 484 节点注册、内部 JWT 签发/校验和 Exchange peer 白名单。
+// 安全相关比较使用定长 HMAC 和 CRYPTO_memcmp，避免普通字符串比较提前返回。
+
 #include "server/trino_node.hpp"
 #include "protocol/ipv4.hpp"
 
@@ -21,6 +24,7 @@ namespace {
 using namespace duckdb_yyjson;
 using Key = std::array<unsigned char, 32>;
 
+// 计算 HMAC-SHA256；OpenSSL 调用失败属于启动或环境错误，不应降级为无认证。
 Key hmac(const unsigned char* key, int key_size, std::string_view message)
 {
     Key result;
@@ -32,6 +36,7 @@ Key hmac(const unsigned char* key, int key_size, std::string_view message)
     return result;
 }
 
+// 输出无填充 base64url，供 JWT header、claims 和 signature 使用。
 std::string base64url(std::string_view raw)
 {
     std::string encoded((raw.size() + 2) / 3 * 4 + 1, '\0');
@@ -44,6 +49,7 @@ std::string base64url(std::string_view raw)
     return encoded;
 }
 
+// 严格解码 base64url，并重新编码校验规范形式，拒绝非标准填充或字符。
 std::string decode_base64url(std::string_view value)
 {
     if (value.empty() || value.size() % 4 == 1) {
@@ -64,18 +70,21 @@ std::string decode_base64url(std::string_view value)
     return base64url(decoded) == value ? decoded : std::string{};
 }
 
+// 用派生密钥对 JWT signing input 计算 base64url HMAC。
 std::string signature(const Key& key, std::string_view message)
 {
     const auto raw = hmac(key.data(), key.size(), message);
     return base64url({reinterpret_cast<const char*>(raw.data()), raw.size()});
 }
 
+// 返回 Unix 秒级时间，JWT 过期判断使用系统时钟。
 std::uint64_t epoch_seconds()
 {
     return std::chrono::duration_cast<std::chrono::seconds>(
         std::chrono::system_clock::now().time_since_epoch()).count();
 }
 
+// 校验节点名只含字母、数字、下划线和连字符，并限制长度以避免进入 HTTP 头或日志时失控。
 bool node_name(std::string_view name)
 {
     return !name.empty() && name.size() <= 100 &&
@@ -87,6 +96,7 @@ bool node_name(std::string_view name)
 
 }
 
+// 构造注册客户端并解析 Coordinator、Worker、TLS 和 Exchange 白名单；配置无效时拒绝启动。
 TrinoNode::TrinoNode(int coordinator_port, std::string node_id, std::string environment,
                      std::string_view shared_secret, std::string coordinator_host, std::string worker_host,
                      std::string_view exchange_peers, TlsConfig tls)
@@ -135,6 +145,7 @@ TrinoNode::TrinoNode(int coordinator_port, std::string node_id, std::string envi
     key_ = hmac(extracted.data(), extracted.size(), "internal-communication\x01");
 }
 
+// 生成 6 分钟有效的 HS256 JWT；claims 只包含节点 ID 和过期时间。
 std::string TrinoNode::token() const
 {
     const auto claims = "{\"sub\":\"" + node_id_ + "\",\"exp\":" + std::to_string(epoch_seconds() + 360) + "}";
@@ -142,6 +153,7 @@ std::string TrinoNode::token() const
     return message + "." + signature(key_, message);
 }
 
+// 校验入站 JWT 的签名、算法、过期时间和非空 sub；任何异常输入都返回 false。
 bool TrinoNode::authenticate(std::string_view jwt) const
 {
     if (jwt.size() > 4096) {
@@ -174,6 +186,7 @@ bool TrinoNode::authenticate(std::string_view jwt) const
            yyjson_is_str(sub) && yyjson_get_len(sub) > 0;
 }
 
+// 向 Coordinator 发送一次性 /v1/announce；2xx 才视为注册成功，超时固定为 2 秒。
 bool TrinoNode::announce(int worker_port) const
 {
     duckdb_httplib_openssl::Client coordinator(endpoint(coordinator_host_, coordinator_port_));
@@ -188,16 +201,19 @@ bool TrinoNode::announce(int worker_port) const
     return result && result->status >= 200 && result->status < 300;
 }
 
+// 构造当前 Worker 的通告 URI，端口来自实际监听结果或固定配置。
 std::string TrinoNode::uri(int port) const
 {
     return endpoint(worker_host_, port);
 }
 
+// 按 TLS 配置构造 http 或 https endpoint。
 std::string TrinoNode::endpoint(const std::string& host, int port) const
 {
     return std::string(uses_tls() ? "https://" : "http://") + host + ":" + std::to_string(port);
 }
 
+// 判断远端 Exchange endpoint 是否在白名单；未配置白名单时只允许回环生产者。
 bool TrinoNode::allows_exchange(const std::string& host, int port) const
 {
     if (exchange_peers_.empty()) {
@@ -206,6 +222,7 @@ bool TrinoNode::allows_exchange(const std::string& host, int port) const
     return exchange_peers_.count(host + ":" + std::to_string(port)) != 0;
 }
 
+// 生成 /v1/info 所需的最小 Trino NodeInfo JSON；节点版本固定兼容 484。
 std::string TrinoNode::info(bool shutting_down) const
 {
     return "{\"nodeId\":\"" + node_id_ + "\",\"state\":\"" + (shutting_down ? "SHUTTING_DOWN" : "ACTIVE") +

@@ -18,6 +18,7 @@ constexpr std::size_t max_response_bytes = 32 * 1024 * 1024;
 constexpr std::uint32_t pages_magic = 0xfea4f001;
 constexpr std::uint64_t no_checksum = 0x0123456789abcdef;
 
+// 按 Trino 小端线格式写入固定宽度整数；宽度来自 Block 编码，调用方必须保证值可容纳。
 void append(std::string& output, std::uint64_t value, unsigned width)
 {
     for (unsigned byte = 0; byte < width; ++byte) {
@@ -25,6 +26,7 @@ void append(std::string& output, std::uint64_t value, unsigned width)
     }
 }
 
+// 从当前读取位置精确取走 size 字节；越界时保留输入位置，由调用方返回协议错误。
 std::string_view take(std::string_view& input, std::size_t size)
 {
     if (size > input.size()) {
@@ -35,6 +37,7 @@ std::string_view take(std::string_view& input, std::size_t size)
     return result;
 }
 
+// 读取一个无符号小端整数，并把读取位置推进到该字段之后。
 std::uint64_t read(std::string_view& input, unsigned width)
 {
     const auto bytes = take(input, width);
@@ -45,6 +48,7 @@ std::uint64_t read(std::string_view& input, unsigned width)
     return result;
 }
 
+// 对整组序列化 Page 计算 XXH64。禁用校验时返回固定占位值，避免合法摘要恰好等于占位值。
 std::uint64_t pages_checksum(std::string_view serialized_pages, bool enabled)
 {
     if (!enabled) {
@@ -54,6 +58,7 @@ std::uint64_t pages_checksum(std::string_view serialized_pages, bool enabled)
     return checksum == no_checksum ? checksum + 1 : checksum;
 }
 
+// 生成 Trino 空值位图。位图以 64 行一个 word 打包，并返回实际非空行数。
 template <typename Column>
 bool append_validity(std::string& body, const Column& values, std::size_t& valid_count)
 {
@@ -75,6 +80,7 @@ bool append_validity(std::string& body, const Column& values, std::size_t& valid
     return has_null;
 }
 
+// 编码固定宽度列的名称、空值位图和非空值；NULL 行不写入数据载荷，只由位图表达。
 template <typename Column>
 void append_fixed_column(std::string& body, std::string_view name, const Column& values)
 {
@@ -668,6 +674,7 @@ std::string encode_bigint_pages(const std::vector<BigintColumn>& pages, bool che
     return frame_serialized_pages(serialized, checksum);
 }
 
+// 为多页响应写入 magic、摘要、页数和连续 Page 载荷。摘要覆盖全部 Page，不覆盖 framing 头。
 std::string frame_serialized_pages(const std::vector<std::string>& pages, bool checksum)
 {
     std::string payload;
@@ -685,6 +692,7 @@ std::string frame_serialized_pages(const std::vector<std::string>& pages, bool c
     return body;
 }
 
+// 校验多页 framing 并切出每个独立 Page。返回的 string_view 仍指向 body，调用方必须在 body 存活期间解码。
 std::vector<std::string_view> split_serialized_pages(std::string_view body, bool checksum)
 {
     if (body.size() > max_response_bytes || read(body, 4) != pages_magic) {

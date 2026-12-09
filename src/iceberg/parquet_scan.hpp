@@ -26,14 +26,19 @@ struct ProjectedRows {
 
 class ParquetScan {
 public:
+    // 打开一个 split 的 Parquet 行组并按列投影、谓词、分区值和 LIKE 约束构造扫描。
+    // connection 必须在扫描对象生命周期内有效；调用方负责串行使用该连接。
     ParquetScan(_duckdb_connection* connection, const Split& split, const std::vector<ColumnProjection>& columns,
                 std::optional<ColumnComparison> predicate = {},
                 const std::unordered_map<std::int32_t, protocol::Scalar>& partitions = {},
                 const std::optional<LikePredicate>& like = {});
     ~ParquetScan();
+    // 读取下一批 BIGINT 列。返回 nullopt 表示 split 已读完。
     std::optional<protocol::BigintPage> next();
     // VARCHAR 视图在下一次读取或销毁 ParquetScan 前有效。
+    // byte_limit 限制本次投影编码的逻辑字节，用于和 HTTP 响应上限对齐。
     std::optional<ProjectedRows> next_columns(std::size_t byte_limit);
+    // 读取并编码一个投影批次；EncodedProjection.bytes 可直接进入 Trino Page 封装。
     std::optional<EncodedProjection> next_projection(std::size_t byte_limit);
 
 private:

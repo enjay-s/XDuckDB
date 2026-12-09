@@ -1,9 +1,12 @@
+// Iceberg split 与 Parquet row group 边界选择，保证读取范围不越过 split 文件区间。
+
 #include "iceberg/split.hpp"
 
 #include <stdexcept>
 
 namespace xduckdb::iceberg {
 
+// 根据 split 的半开字节区间选择相交 row group，并校验偏移单调和 split 边界。
 std::vector<std::uint64_t> select_row_groups(
     const Split& split, const std::vector<RowGroup>& row_groups)
 {

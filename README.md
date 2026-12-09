@@ -5,20 +5,24 @@ XDuckDB 的目标是在原版 Trino Coordinator 下运行独立的 C++ Worker。
 | 读者 | 入口 |
 |---|---|
 | 初次运行 | [双 Worker 容器演示](#容器演示)、[从源码构建](#从源码构建和验证) |
+| 理解架构 | [架构与执行合同](docs/architecture.md) |
+| 查询 HTTP 合同 | [HTTP 接口参考](docs/api.md) |
+| 查询环境变量和资源边界 | [配置参考](docs/configuration.md) |
 | 评估替换 | [版本、数据与协议兼容性](docs/compatibility.md) |
 | 部署和排障 | [启动、观测、停机与回退](docs/operations.md) |
 | 开发和复现 | [源码入口、改动与回归合同](CONTRIBUTING.md) |
+| 查看全部文档 | [文档索引](docs/README.md) |
 
 ## 当前可验证范围
 
 - 已发布能力见[兼容性矩阵](docs/compatibility.md)。本文的命令和配置随当前源码维护，运行前用 `git rev-parse HEAD` 确认版本。
 - Trino 协议源码基线为公开 release [484](https://github.com/trinodb/trino/releases/tag/484)。
 - 官方 [DuckDB v2.0.0](https://github.com/duckdb/duckdb/releases/tag/v2.0.0) 作为 `third_party/duckdb` 子模块固定到 `d54cbbe3df17e8e5ce68312f483b4155836112aa`。
-- C++ 组件解析 484 的 Iceberg v2 Parquet split，按字段 ID 和 split 半开区间读取最多 16 列。已发布版本支持 INTEGER、BIGINT、VARCHAR、DATE 和 DECIMAL 物理列。本地候选增加 BOOLEAN 物理列，覆盖投影、NULL 过滤、分组和 HASH 交换。BIGINT/VARCHAR 已覆盖 identity 分区、可空字段演进和适用的 Parquet 位置删除。[兼容矩阵](docs/compatibility.md)
+- C++ 组件解析 484 的 Iceberg v2 Parquet split，按字段 ID 和 split 半开区间读取最多 16 列。当前发布合同支持 INTEGER、BIGINT、VARCHAR、DATE、DECIMAL 和 BOOLEAN 物理列，覆盖投影、NULL 过滤、分组和 HASH 交换。BIGINT/VARCHAR 已覆盖 identity 分区、可空字段演进和适用的 Parquet 位置删除。[兼容矩阵](docs/compatibility.md)
 - 未压缩、未加密的 Trino Page 提供 Java 序列化器字节对照，覆盖多类型列、NULL、复合 HASH 和 DECIMAL 聚合中间状态。
 - 单 Fragment 的 Iceberg 扫描支持增量 split、按页拉取、应答和背压。两份原版 Coordinator 生成的扫描任务已经过本机 HTTP 回放，与 Java Worker 对账。
 - 原版 Coordinator 已直接调度两个 C++ 进程。TPC-H 覆盖扫描过滤、部分及最终聚合、分区及广播 Join、去重、TopN 和有序归并。DuckDB 执行本地扫描、Join 和外部排序，也为高基数分组提供临时表和排序。Worker 通过 HTTP 或 HTTPS 直接交换 Trino Page。跨物理主机、更多类型和 HDFS 待验收。
-- 当分布式计划给每个 Window Task 分配完整分区时，DuckDB 按 Trino 计划的排序和 NULL 规则执行 `row_number()`、`rank()` 和 `dense_rank()`。本地候选还支持 Trino 为 `INTERSECT ALL` 和 `EXCEPT ALL` 生成的多输入窗口计划，合并 RemoteSource 后对分路标记做整分区计数，再按计划谓词保留正确的行数。
+- 当分布式计划给每个 Window Task 分配完整分区时，DuckDB 按 Trino 计划的排序和 NULL 规则执行 `row_number()`、`rank()` 和 `dense_rank()`。当前实现还支持 Trino 为 `INTERSECT ALL` 和 `EXCEPT ALL` 生成的多输入窗口计划，合并 RemoteSource 后对分路标记做整分区计数，再按计划谓词保留正确的行数。
 - 普通无序 `LIMIT` 覆盖 Iceberg 扫描、过滤后扫描和经 GATHER 汇总的最终 Fragment。达到行数后，扫描 Task 停止读取剩余 split，最终 Task 发布结果并开始排空，由 Coordinator 取消仍在运行的上游 Stage。
 
 ## 从源码构建和验证
@@ -266,6 +270,7 @@ Join 用例设置 `join_distribution_type=PARTITIONED`，要求三个 Stage、�
 | 启动环境变量 | 默认值与语义 |
 |---|---|
 | `XDUCKDB_DUCKDB_MEMORY_BYTES` | `268435456`。进程共享的 DuckDB Buffer Manager 容量。 |
+| `XDUCKDB_DUCKDB_ALLOCATION_BYTES` | 未设置或空表示不启用额外物理分配预算。大于 0 时通过自定义分配器限制 DuckDB 实际物理分配；显式设置为 `0` 会被启动校验拒绝。它与 Buffer Manager 的驱逐阈值分别计量。 |
 | `XDUCKDB_EXCHANGE_MEMORY_BYTES` | 默认采用 DuckDB 内存配置的数值。限制整个 Worker 上已计入保留量的 Exchange 页，`/v1/memory` 使用该容量。与 DuckDB 算子池分别配置。 |
 | `XDUCKDB_EXCHANGE_PREFETCH` | 默认 `false`。开启后，无序分区 Join 可以提前读取另一路输入。每个 Task 最多保留一份提前响应，节点有两个独立的提前取页线程。HTTP 返回前预留最多一个响应的容量，返回后按实际页字节结算。空间不足时沿用按需取页。 |
 | `XDUCKDB_QUERY_MAX_MEMORY_PER_NODE_BYTES` | 默认使用 Exchange 节点容量。限制同一 Query 在单台 Worker 上保留的 Exchange 页总量。Trino 会话的 `query_max_memory_per_node` 可以降低这个限额。`resource_overcommit=true` 允许 Query 使用整个 Exchange 节点容量。 |
@@ -275,6 +280,10 @@ Join 用例设置 `join_distribution_type=PARTITIONED`，要求三个 Stage、�
 | `XDUCKDB_DUCKDB_SPILL_BYTES` | `2147483648`。单 Worker 实例的 DuckDB 溢写文件上限。 |
 | `XDUCKDB_DUCKDB_SPILL_DIRECTORY` | 本机默认使用 DuckDB 的 `.tmp`。显式设置时填写已存在且可写的绝对目录。TPC-H Runner 为每台 Worker 创建独立目录。 |
 | `XDUCKDB_DUCKDB_ASYNC_THREADS` | `4`。DuckDB 实例的异步 I/O 线程，允许 `1` 至 `64`。 |
+| `XDUCKDB_TRINO_SHARED_SECRET` | 注册模式必填。必须与 Coordinator 的内部通信共享密钥一致；用于派生和校验 HS256 JWT。本地回放模式不使用该变量。 |
+| `XDUCKDB_COORDINATOR_HOST` | 默认 `127.0.0.1`。Coordinator 的可达 IPv4 或主机名，注册请求发送到该地址。 |
+| `XDUCKDB_WORKER_HOST` | 默认 `127.0.0.1`。Worker 通告给 Coordinator 和其他 Worker 的地址。非回环地址必须固定端口并配置 `XDUCKDB_EXCHANGE_PEERS`。 |
+| `XDUCKDB_TLS_CERTIFICATE`、`XDUCKDB_TLS_PRIVATE_KEY`、`XDUCKDB_TLS_CA` | 三项均为 PEM 文件路径。服务端证书和私钥用于入站 HTTPS，CA 用于校验 Coordinator 与 Exchange 生产者；证书 SAN 必须覆盖实际访问地址。 |
 
 Compose YAML 为两台 Worker 各挂载一个磁盘卷并传入资源配置。资源参数在进程启动时生效。`TaskStatus` 和 `/v1/memory` 报告由 Task 保留的序列化 Exchange 应答及待发、未确认输出页。广播页只按生产者保存的一份计入，页释放后余额随之减少。`/v1/memory` 的 `maxBytes` 采用 Worker 的 Exchange 页额度。`GET /v1/xduckdb/metrics` 的 `exchange_prefetch_inflight_bytes` 报告尚在接收的预留额度。DuckDB 算子分配、缓存、HTTP 临时副本及进程 RSS 各有独立生命周期。
 

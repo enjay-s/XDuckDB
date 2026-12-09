@@ -1,3 +1,6 @@
+// 扫描聚合下沉管线和自定义 DECIMAL 状态函数。
+// DuckDB 聚合状态使用平凡可析构的 DecimalSum，状态内存由 DuckDB 分配器管理。
+
 #include "task/scan_aggregation_pipeline.hpp"
 #include "engine/expression_evaluator.hpp"
 
@@ -18,12 +21,14 @@ using Op = ScalarExpression::Op;
 using Kind = GroupedAggregationPlan::Aggregate::Kind;
 using iceberg::ColumnType;
 
+// 检查 DuckDB vector 当前行是否非 NULL。
 bool is_valid(duckdb_vector vector, idx_t row)
 {
     auto* validity = duckdb_vector_get_validity(vector);
     return !validity || duckdb_validity_row_is_valid(validity, row);
 }
 
+// 将 DuckDB vector 当前行标记为 NULL，并确保 validity 可写。
 void set_null(duckdb_vector vector, idx_t row)
 {
     duckdb_vector_ensure_validity_writable(vector);
@@ -31,6 +36,7 @@ void set_null(duckdb_vector vector, idx_t row)
 }
 
 template <typename T>
+// 将不同宽度的整数或 HUGEINT 复制为未缩放 HUGEINT，NULL 原样传递。
 void copy_unscaled(duckdb_data_chunk input, duckdb_vector source, duckdb_vector output)
 {
     const auto* values = static_cast<const T*>(duckdb_vector_get_data(source));
@@ -46,6 +52,7 @@ void copy_unscaled(duckdb_data_chunk input, duckdb_vector source, duckdb_vector 
     }
 }
 
+// xduckdb_unscaled 标量函数：把 DECIMAL 的内部整数表示统一为 HUGEINT。
 void unscaled(duckdb_function_info info, duckdb_data_chunk input, duckdb_vector output)
 {
     const auto source = duckdb_data_chunk_get_vector(input, 0);
@@ -63,11 +70,13 @@ void unscaled(duckdb_function_info info, duckdb_data_chunk input, duckdb_vector 
     }
 }
 
+// 将 DuckDB aggregate state 内存解释为 DecimalSum。
 DecimalSum& aggregate_state(duckdb_aggregate_state state)
 {
     return *reinterpret_cast<DecimalSum*>(state);
 }
 
+// 聚合更新回调：逐行累加非 NULL 值，并把溢出转换为 DuckDB 函数错误。
 void update_sum(duckdb_function_info info, duckdb_data_chunk input, duckdb_aggregate_state* states)
 {
     const auto source = duckdb_data_chunk_get_vector(input, 0);
@@ -83,6 +92,7 @@ void update_sum(duckdb_function_info info, duckdb_data_chunk input, duckdb_aggre
     }
 }
 
+// 聚合 combine 回调：合并多个局部 DecimalSum 状态。
 void combine_sum(duckdb_function_info info, duckdb_aggregate_state* source, duckdb_aggregate_state* target,
                  idx_t count)
 {
@@ -96,6 +106,7 @@ void combine_sum(duckdb_function_info info, duckdb_aggregate_state* source, duck
 }
 
 template <bool Average>
+// Finalize 回调：序列化 PARTIAL SUM/AVG 状态为 VARBINARY，空状态输出 NULL。
 void finalize_sum(duckdb_function_info info, duckdb_aggregate_state* states, duckdb_vector output,
                   idx_t count, idx_t offset)
 {
@@ -113,6 +124,7 @@ void finalize_sum(duckdb_function_info info, duckdb_aggregate_state* states, duc
 }
 
 template <bool Average>
+// 注册 PARTIAL SUM 或 AVG 的 DuckDB 聚合函数，状态大小固定为 DecimalSum。
 void register_sum(duckdb_connection connection, const char* name)
 {
     static_assert(std::is_trivially_destructible_v<DecimalSum>);
@@ -135,6 +147,7 @@ void register_sum(duckdb_connection connection, const char* name)
     }
 }
 
+// 将有符号 Int128 转为十进制文本，供生成整数 SQL 字面量使用。
 std::string integer_text(Int128 value)
 {
     using Unsigned = unsigned __int128;
@@ -150,17 +163,20 @@ std::string integer_text(Int128 value)
     return text;
 }
 
+// 生成可安全放入 SQL 的整数字面量。
 std::string integer_literal(Int128 value)
 {
     return "'" + integer_text(value) + "'::HUGEINT";
 }
 
+// 按 DECIMAL 刻度把未缩放整数转换为带小数的 SQL 文本。
 std::string scaled(const std::string& value, std::uint8_t shift)
 {
     if (!shift) return value;
     return '(' + value + " * '1" + std::string(shift, '0') + "'::HUGEINT)";
 }
 
+// 向 SQL 列表追加一项。
 void append_item(std::string& list, const std::string& value)
 {
     if (!list.empty()) list += ", ";
@@ -328,6 +344,7 @@ std::optional<UnscaledSql> bind_unscaled_sql(const ScalarExpression& expr, const
     }
 }
 
+// 注册 unscaled 标量和 PARTIAL DECIMAL 聚合函数到当前连接。
 void register_scan_aggregation_functions(duckdb_connection connection)
 {
     auto function = duckdb_create_scalar_function();
@@ -350,6 +367,7 @@ void register_scan_aggregation_functions(duckdb_connection connection)
 static std::optional<ScanAggregationPlan> bind_partial(const GroupedAggregationPlan& group,
     const std::vector<iceberg::ColumnProjection>& columns, bool parquet)
 {
+    // 仅绑定可下推的 PARTIAL 分组聚合；任何表达式、HAVING 或非 DECIMAL 复杂状态都放弃下沉。
     if (columns.empty() || !group.partial || group.raw_input || group.keys.empty() ||
         group.aggregates.empty() || group.output_filter ||
         std::any_of(group.key_expressions.begin(), group.key_expressions.end(), [](const auto& key) { return key.has_value(); })) {
@@ -403,6 +421,7 @@ static std::optional<ScanAggregationPlan> bind_partial(const GroupedAggregationP
     return result;
 }
 
+// 判断完整计划是否可使用扫描聚合 pipeline，Join、RemoteSource、TopN 等组合保持原路径。
 std::optional<ScanAggregationPlan> ScanAggregationPlan::bind(const BigintScanPlan& plan)
 {
     if (!plan.grouped_aggregation || !plan.joins.empty() || !plan.constant_rows.empty() ||
@@ -412,6 +431,7 @@ std::optional<ScanAggregationPlan> ScanAggregationPlan::bind(const BigintScanPla
     return bind_partial(*plan.grouped_aggregation, plan.columns, true);
 }
 
+// 为 Join 输入中的 PARTIAL 聚合生成子查询 SQL，并要求输出布局完全一致。
 std::optional<std::string> bind_partial_scan_input(const GroupedAggregationPlan& group,
     const std::vector<iceberg::ColumnProjection>& columns, const std::vector<BlockType>& output, std::string_view relation)
 {
@@ -421,6 +441,7 @@ std::optional<std::string> bind_partial_scan_input(const GroupedAggregationPlan&
     return std::nullopt;
 }
 
+// 用 Parquet 查询和已绑定聚合 SQL 构造流式 pipeline。
 ScanAggregationPipeline::ScanAggregationPipeline(duckdb_connection connection, const iceberg::Split& split,
                                                  const BigintScanPlan& input, const PartitionValues& partitions,
                                                  const ScanAggregationPlan& plan)
@@ -436,11 +457,13 @@ ScanAggregationPipeline::ScanAggregationPipeline(duckdb_connection connection, c
     }
 }
 
+// 推进扫描聚合 pipeline；没有 pipeline 时表示已经结束。
 ScanAggregationPipeline::Status ScanAggregationPipeline::step()
 {
     return pipeline_ ? pipeline_->step() : Status::finished;
 }
 
+// 按计划输出 Block 布局读取当前聚合 chunk。
 iceberg::ProjectedRows ScanAggregationPipeline::output() const
 {
     return pipeline_->output(plan_.output);

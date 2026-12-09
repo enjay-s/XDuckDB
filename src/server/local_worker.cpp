@@ -85,6 +85,7 @@ private:
     std::atomic<std::size_t>* acquired_ = nullptr;
 };
 
+// 先尝试无等待获取 Task 锁；锁被占用且当前线程属于可排队请求时，才消耗有限的长轮询等待名额。
 std::unique_lock<std::mutex> lock_task(std::mutex& mutex, RequestWaitSlot& wait)
 {
     std::unique_lock<std::mutex> lock(mutex, std::try_to_lock);
@@ -730,6 +731,7 @@ void TaskEntry::publish_readback()
     last_readback = Clock::now();
 }
 
+// 校验 Trino taskId 的 queryId 和三个数字片段；该 ID 同时用于日志、状态和内存按 Query 聚合。
 void validate_task_id(std::string_view id)
 {
     auto end = id.find('.');
@@ -750,6 +752,7 @@ void validate_task_id(std::string_view id)
     }
 }
 
+// 生成兼容 Trino /v1/memory 的精简 JSON。先在锁内复制有界 reservation，再在锁外拼字符串，避免 HTTP 序列化持锁。
 std::string memory_info(NodePageMemory& node_memory,
                         const std::unordered_map<std::string, std::shared_ptr<TaskEntry>>& tasks)
 {
@@ -785,6 +788,7 @@ std::string memory_info(NodePageMemory& node_memory,
     return body.str();
 }
 
+// 写入 Direct Exchange 客户端依赖的分页、实例和缓冲终态响应头。
 void set_result_headers(Response& response, const std::string& instance, std::uint64_t token,
                         std::uint64_t next_token, bool complete, bool failed)
 {
@@ -795,6 +799,7 @@ void set_result_headers(Response& response, const std::string& instance, std::ui
     response.set_header("X-Trino-Task-Failed", failed ? "true" : "false");
 }
 
+// 解析 Coordinator 长轮询携带的当前 Task version；缺失表示不做版本条件判断，非法值直接返回 400。
 std::optional<std::uint64_t> current_version(const Request& request)
 {
     const auto value = request.get_header_value("X-Trino-Current-Version");

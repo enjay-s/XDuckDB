@@ -10,11 +10,13 @@ namespace {
 
 using namespace duckdb_httplib_openssl;
 
+// 这些状态表示传输瞬时失败或上游暂时不可用；调用方保留 token 并按 Task 退避策略重试。
 bool transient_page_status(int status)
 {
     return status == 408 || status == 429 || status == 502 || status == 503 || status == 504;
 }
 
+// 把一次失败压缩成不含地址和响应正文的可观测原因；空响应对应连接层错误。
 task::RemoteFetch retry_request(const char* operation, const Result& response, std::string instance = {})
 {
     // 只保留固定的操作名和传输类别，避免把请求地址或响应正文带入 QueryInfo。
@@ -22,6 +24,7 @@ task::RemoteFetch retry_request(const char* operation, const Result& response, s
     return {std::nullopt, std::string(operation) + ": " + reason, std::move(instance)};
 }
 
+// 读取生产者状态并只抽取已验证的资源/数值错误码，避免把上游完整失败报文透传到本节点日志。
 void report_producer_failure(std::string_view body, const std::string& producer, std::string_view instance)
 {
     using namespace duckdb_yyjson;

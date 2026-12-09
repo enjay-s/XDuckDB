@@ -1,3 +1,5 @@
+// Window 节点绑定：当前只接受已实现的 ROW_NUMBER/RANK/DENSE_RANK 和少量 COUNT 形态。
+
 #include "plan/node/binding.hpp"
 
 #include "engine/remote_page_stream.hpp"
@@ -7,6 +9,7 @@
 namespace xduckdb::plan::detail {
 namespace {
 
+// 判断 SystemPartitioningHandle 是否为指定的本地 Window 分区函数。
 bool system_partitioning(yyjson_val* handle, std::string_view kind, std::string_view function)
 {
     const auto system = property(handle, "connectorHandle");
@@ -15,6 +18,7 @@ bool system_partitioning(yyjson_val* handle, std::string_view kind, std::string_
         string_field(system, "partitioning") == kind && string_field(system, "function") == function;
 }
 
+// 校验 Window 前的 LOCAL exchange 布局、分区键和符号直通关系。
 void require_local_exchange(yyjson_val* node, const std::vector<ScanSymbol>& layout,
                             std::string_view kind, std::string_view function,
                             const std::vector<std::size_t>& keys = {})
@@ -41,6 +45,7 @@ void require_local_exchange(yyjson_val* node, const std::vector<ScanSymbol>& lay
     }
 }
 
+// 将受支持 Window 函数转换为 DuckDB 函数表达式，并校验帧、参数和函数 ID。
 std::string window_function(yyjson_val* entry, const std::vector<ScanSymbol>& inputs)
 {
     const auto resolved = property(entry, "resolvedFunction");

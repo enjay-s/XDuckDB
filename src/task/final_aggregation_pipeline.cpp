@@ -1,3 +1,6 @@
+// FINAL 聚合的 DuckDB 自定义状态函数和 SQL 绑定。
+// 自定义聚合状态直接复用 DecimalSum，溢出异常必须转换为 DuckDB OutOfRange。
+
 #include "task/final_aggregation_pipeline.hpp"
 
 #include "duckdb/catalog/catalog.hpp"
@@ -21,6 +24,7 @@ constexpr auto merge_avg_name = "xduckdb_final_avg";
 constexpr auto merge_count_name = "xduckdb_final_count";
 
 template <bool Average>
+// 合并 Trino PARTIAL DECIMAL 状态并在 Finalize 时按 DECIMAL(38,s) 输出。
 struct MergeDecimal {
     static bool IgnoreNull() { return true; }
     static void Initialize(DecimalSum& state) { state = DecimalSum{}; }
@@ -69,6 +73,7 @@ struct MergeDecimal {
 };
 
 struct MergeCount {
+    // COUNT 状态为普通 int64，负数或溢出表示协议状态损坏。
     static bool IgnoreNull() { return false; }
     static void Initialize(std::int64_t& state) { state = 0; }
 
@@ -105,6 +110,7 @@ private:
     }
 };
 
+// 在系统 Catalog 中注册一个聚合函数，函数名使用 XDuckDB 内部前缀避免冲突。
 void register_aggregate(duckdb::ClientContext& client, const char* name, duckdb::AggregateFunction aggregate)
 {
     aggregate.name = duckdb::Identifier(name);
@@ -112,12 +118,14 @@ void register_aggregate(duckdb::ClientContext& client, const char* name, duckdb:
     duckdb::Catalog::GetSystemCatalog(client).CreateFunction(client, info);
 }
 
+// 追加 SQL select 项并维护逗号。
 void append_item(std::string& list, const std::string& item)
 {
     if (!list.empty()) list += ", ";
     list += item;
 }
 
+// 绑定聚合后 HAVING 比较；只支持可直接作用于聚合输出通道的简单比较。
 std::optional<std::string> bind_having(const ScalarExpression& expression, const std::vector<BlockType>& layout,
                                        std::size_t key_count)
 {
@@ -153,6 +161,7 @@ std::optional<std::string> bind_having(const ScalarExpression& expression, const
 
 }
 
+// 在当前连接上注册 FINAL SUM/AVG/COUNT 状态合并函数。
 void FinalAggregationPlan::register_functions(duckdb_connection connection)
 {
     auto& client = *reinterpret_cast<duckdb::Connection*>(connection)->context;
@@ -169,6 +178,7 @@ void FinalAggregationPlan::register_functions(duckdb_connection connection)
     });
 }
 
+// 判断计划是否可下沉为单条 FINAL 聚合 SQL，否则返回 nullopt 走本地合并路径。
 std::optional<FinalAggregationPlan> FinalAggregationPlan::bind(const BigintScanPlan& plan)
 {
     if ((plan.remote_fragment.empty() && plan.grouped_remote_inputs.empty()) ||
@@ -180,6 +190,7 @@ std::optional<FinalAggregationPlan> FinalAggregationPlan::bind(const BigintScanP
     return bind_group(*plan.grouped_aggregation, std::string(engine::RemotePageStream::function_name) + "(0)");
 }
 
+// 为指定 RemoteSource relation 生成 GROUP BY、聚合表达式和 HAVING 包装查询。
 std::optional<FinalAggregationPlan> FinalAggregationPlan::bind_group(const GroupedAggregationPlan& group,
                                                                      const std::string& relation)
 {

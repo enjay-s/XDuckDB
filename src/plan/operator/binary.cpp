@@ -1,3 +1,6 @@
+// Trino $operator$ 二元签名绑定，重点校验函数 ID、参数类型和 DECIMAL 精度公式。
+// 本文件返回内部表达式，不执行运算；执行语义由 expression evaluator 或 DuckDB SQL 负责。
+
 #include "plan/operator/binary.hpp"
 
 #include "plan/type/mapping.hpp"
@@ -17,6 +20,7 @@ constexpr std::string_view less_equal_id = "$operator$less_than_or_equal<t:order
 
 }
 
+// 按 Trino 484 精确函数 ID 绑定二元运算，并计算 DECIMAL 结果精度、刻度和缩放位移。
 ScalarExpression bind_binary_operator(std::string_view function_name, std::string_view id, std::string_view type,
                                       std::string_view left, std::string_view right)
 {
@@ -97,6 +101,7 @@ ScalarExpression bind_binary_operator(std::string_view function_name, std::strin
     return result;
 }
 
+// 识别可下推到 Parquet 扫描的 BIGINT/DATE 两列比较；非下推形态返回 nullopt 交通用表达式处理。
 std::optional<SymbolComparison> scan_column_comparison(yyjson_val* predicate)
 {
     if (string_field(predicate, "@type") != "call") {

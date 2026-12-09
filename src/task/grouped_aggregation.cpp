@@ -1,3 +1,5 @@
+// 本地分组聚合状态机。内存分组有固定上限和字节预算，超限可 spill 到 DuckDB，长 DECIMAL 保持逐行合并。
+
 #include "task/grouped_aggregation.hpp"
 #include "engine/expression_evaluator.hpp"
 
@@ -21,17 +23,20 @@ constexpr std::size_t memory_limit = 16 * 1024 * 1024;
 constexpr std::size_t max_groups = 65536;
 
 struct AggregateState {
+    // 每组的聚合状态集合，顺序与 GroupedAggregationPlan.aggregates 对齐。
     DecimalSum decimal;
     std::int64_t count = 0;
     std::optional<std::int64_t> sum;
     std::optional<Int128> extreme;
 };
 
+// 判断聚合是否属于极值或 bool_or，这些状态在输出时保留可空 Int128。
 bool is_extremum(Kind kind)
 {
     return kind == Kind::min || kind == Kind::max || kind == Kind::bool_or;
 }
 
+// 判断聚合是否能安全进入哈希 spill；BIGINT SUM 需要逐行溢出检查，长 DECIMAL 也保留内存状态。
 bool can_hash_spill(const GroupedAggregationPlan& plan)
 {
     // BIGINT SUM 的每一步都检查溢出。长 DECIMAL 和序列化状态也需要保留逐行合并。
@@ -45,11 +50,13 @@ bool can_hash_spill(const GroupedAggregationPlan& plan)
     });
 }
 
+// 判断是否为 DECIMAL SUM/AVG。
 bool is_decimal(Kind kind)
 {
     return kind == Kind::sum_decimal || kind == Kind::avg_decimal;
 }
 
+// 按 MIN/MAX 语义更新有符号 128 位极值，NULL 不进入该函数。
 void update_extremum(std::optional<Int128>& current, Int128 value, Kind kind)
 {
     if (!current) {
@@ -63,6 +70,7 @@ void update_extremum(std::optional<Int128>& current, Int128 value, Kind kind)
     }
 }
 
+// 累加 BIGINT SUM 并检查溢出。
 void add_bigint(std::optional<std::int64_t>& sum, std::int64_t value)
 {
     std::int64_t result;
@@ -72,6 +80,7 @@ void add_bigint(std::optional<std::int64_t>& sum, std::int64_t value)
     sum = result;
 }
 
+// 增加 COUNT，负数或超过 int64 都视为协议或聚合溢出。
 void increase_count(std::int64_t& count, std::int64_t delta)
 {
     if (delta < 0 || __builtin_add_overflow(count, delta, &count)) {
@@ -79,6 +88,7 @@ void increase_count(std::int64_t& count, std::int64_t delta)
     }
 }
 
+// 将统一 Int128 值按目标输出列类型收窄，BOOLEAN/INTEGER/BIGINT 均执行范围检查。
 void append_numeric(ProjectionColumn& column, const std::optional<Int128>& value)
 {
     if (auto* wide = std::get_if<Int128Column>(&column)) {
@@ -106,6 +116,7 @@ void append_numeric(ProjectionColumn& column, const std::optional<Int128>& value
 }
 
 struct GroupedAggregation::State {
+    // 构造全局聚合或分组状态容器；空分组键表示只维护一个全局组。
     explicit State(const GroupedAggregationPlan& input, duckdb_database database) : plan(input), database(database)
     {
         if (plan.keys.empty()) {
@@ -557,15 +568,18 @@ struct GroupedAggregation::State {
     bool output_started = false;
 };
 
+// 构造聚合执行器，内部 State 持有分组表、spill 句柄和输出游标。
 GroupedAggregation::GroupedAggregation(const GroupedAggregationPlan& plan, duckdb_database database)
     : state_(std::make_unique<State>(plan, database)) {}
 GroupedAggregation::~GroupedAggregation() = default;
 
+// 消费一个投影页并更新所有分组状态。
 void GroupedAggregation::add(const iceberg::ProjectedRows& rows)
 {
     state_->consume(rows.columns, rows.count);
 }
 
+// 消费无扫描输入的常量行，主要用于聚合常量或空输入语义。
 void GroupedAggregation::add_constants(const std::vector<std::vector<plan::ExpressionConstant>>& rows)
 {
     ProjectionPage columns;
@@ -588,6 +602,7 @@ void GroupedAggregation::add_constants(const std::vector<std::vector<plan::Expre
     state_->consume(columns, rows.size());
 }
 
+// 合并来自上游 Partial 聚合的序列化状态 Page。
 void GroupedAggregation::merge(std::string_view page)
 {
     const auto columns = decode_projection(page);
@@ -595,6 +610,7 @@ void GroupedAggregation::merge(std::string_view page)
     state_->consume(columns, count);
 }
 
+// 按字节上限产出下一批聚合结果，内部负责 spill 合并和输出分页。
 std::optional<iceberg::ProjectedRows> GroupedAggregation::next(std::size_t byte_limit)
 {
     return state_->next(byte_limit);

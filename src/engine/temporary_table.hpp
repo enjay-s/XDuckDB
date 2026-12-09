@@ -13,6 +13,7 @@ void write_projection_chunk(duckdb_data_chunk chunk, const protocol::ProjectionP
 
 class TemporaryTable {
 public:
+    // 在调用方连接上创建临时表和 Appender。layout 决定 DuckDB 存储类型和列顺序。
     TemporaryTable(duckdb_connection connection, const std::string& name,
                    const std::vector<protocol::BlockType>& layout);
     ~TemporaryTable();
@@ -34,6 +35,7 @@ private:
 
 class ProjectionStream {
 public:
+    // 准备并启动流式查询；输出布局用于把 DuckDB chunk 转成 Trino ProjectionPage。
     ProjectionStream(duckdb_connection connection, const std::string& sql,
                      std::vector<protocol::BlockType> layout);
     ~ProjectionStream();

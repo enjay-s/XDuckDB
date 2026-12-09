@@ -1,3 +1,6 @@
+// PlanFragment symbol 的读取和唯一通道绑定。
+// yyjson 节点归属于 TaskUpdate 文档，本层只保存 string_view，调用期间文档必须存活。
+
 #include "plan/symbols.hpp"
 
 #include "plan/type/mapping.hpp"
@@ -10,6 +13,7 @@ namespace xduckdb::plan::detail {
 using namespace protocol::json;
 using protocol::max_bigint_channels;
 
+// 读取并校验早期 BIGINT 计划使用的命名符号。
 std::string_view bigint_symbol(yyjson_val* value)
 {
     const auto name = string_field(value, "name");
@@ -19,6 +23,7 @@ std::string_view bigint_symbol(yyjson_val* value)
     return name;
 }
 
+// 批量读取 BIGINT 符号并限制通道规模，避免异常 Fragment 触发过大分配。
 std::vector<std::string_view> bigint_symbols(yyjson_val* object, const char* key)
 {
     const auto values = array_field(object, key);
@@ -34,6 +39,7 @@ std::vector<std::string_view> bigint_symbols(yyjson_val* object, const char* key
     return symbols;
 }
 
+// 读取输出符号及其 Trino 类型；varbinary 和 boolean 由后续 Block 映射处理。
 std::vector<ScanSymbol> scan_symbols(yyjson_val* object, const char* key, bool allow_empty)
 {
     const auto values = array_field(object, key);
@@ -57,6 +63,7 @@ std::vector<ScanSymbol> scan_symbols(yyjson_val* object, const char* key, bool a
     return symbols;
 }
 
+// 将符号名绑定到输出布局中的唯一通道，重名或缺失都属于计划合同错误。
 std::size_t channel_of(const std::vector<std::string_view>& layout, std::string_view symbol)
 {
     const auto channel = std::find(layout.begin(), layout.end(), symbol);
@@ -66,16 +73,19 @@ std::size_t channel_of(const std::vector<std::string_view>& layout, std::string_
     return std::distance(layout.begin(), channel);
 }
 
+// 生成包含类型和名称的稳定符号键，用于 JSON assignment 查找。
 std::string symbol_key(ScanSymbol symbol)
 {
     return std::to_string(symbol.type.size()) + "|" + std::string(symbol.type) + "|" + std::string(symbol.name);
 }
 
+// 读取不做类型转换的符号引用。
 ScanSymbol read_symbol(yyjson_val* node)
 {
     return {string_field(node, "name"), string_field(node, "type")};
 }
 
+// 将数值表达式引用绑定到输入布局，要求符号在布局中恰好出现一次。
 std::size_t numeric_channel(const std::vector<ScanSymbol>& inputs, ScanSymbol reference)
 {
     const auto position = std::find(inputs.begin(), inputs.end(), reference);

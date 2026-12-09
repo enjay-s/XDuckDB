@@ -4,6 +4,9 @@
 
 | 要改什么 | 从哪里开始 |
 |---|---|
+| 查 HTTP 路由、状态码和响应头 | [HTTP 接口合同](docs/api.md) |
+| 查环境变量、默认值和配置校验 | [配置参考](docs/configuration.md) |
+| 先理解整体链路和所有权 | [架构与执行合同](docs/architecture.md) |
 | HTTP 服务、认证与 Task 生命周期 | [server/local_worker.cpp](src/server/local_worker.cpp) 接收 Coordinator 的 Task 请求和下游取页请求。 |
 | HTTP 客户端 | [server/trino_node.cpp](src/server/trino_node.cpp) 向 Coordinator 注册，[exchange/direct_exchange_client.cpp](src/exchange/direct_exchange_client.cpp) 从上游 Task 取页并在 EOS 后关闭缓冲。 |
 | TaskUpdate JSON、输出缓冲描述和 Trino Page | [protocol/task_update.cpp](src/protocol/task_update.cpp)、[protocol/bigint_page.cpp](src/protocol/bigint_page.cpp) |
@@ -17,9 +20,22 @@
 | split、文件范围、字段与位置删除 | [iceberg/split.cpp](src/iceberg/split.cpp)、[iceberg/parquet_scan.cpp](src/iceberg/parquet_scan.cpp) |
 | 输出分区、取页、确认和回收 | [exchange/bigint_partition.cpp](src/exchange/bigint_partition.cpp)、[exchange/direct_exchange_client.cpp](src/exchange/direct_exchange_client.cpp)、[exchange/result_buffer.cpp](src/exchange/result_buffer.cpp)、[exchange/broadcast_buffer.cpp](src/exchange/broadcast_buffer.cpp) |
 
+参考 `code/tls-search-6.11.2/src/Plan/Trino/Parser` 的分类方式，DuckWorker 不新建同名 Parser 目录，而是把 JSON 解码、计划绑定和执行 lowering 分层保留在现有 owner 中。
+
+| tls-search 6.11.2 分类 | DuckWorker 对应入口 | 职责差异 |
+|---|---|---|
+| `PlanNode/` | [plan/node](src/plan/node) | 按 TableScan、Filter/Project、Join、Aggregation、Sort/TopN/Limit、Window、RemoteSource 绑定当前支持的节点形态。 |
+| `Expression/` 与 `ExpressionParser` | [plan/expression](src/plan/expression)、[engine/expression_evaluator.cpp](src/engine/expression_evaluator.cpp) | 先把 Trino expression JSON 绑定为内部表达式模型，再由 DuckDB SQL 或本地求值路径执行。 |
+| `Function/` 与 FunctionRegistry | [plan/function](src/plan/function) | 用标量和聚合签名白名单校验当前能力，不提供完整函数注册框架。 |
+| `Operator/` 与 OperatorParser | [plan/operator/binary.cpp](src/plan/operator/binary.cpp) | 单独处理 `$operator$...` 的类型、精度和可下推比较条件。 |
+| `Aggregation/` | [plan/node/aggregation.cpp](src/plan/node/aggregation.cpp)、[plan/function/aggregate.cpp](src/plan/function/aggregate.cpp)、[task](src/task) 聚合实现 | 区分部分聚合状态、最终合并和专用 DECIMAL/BIGINT lowering。 |
+| `TypeSignature` / SourceSchema | [plan/type/mapping.cpp](src/plan/type/mapping.cpp)、[protocol/bigint_page.cpp](src/protocol/bigint_page.cpp) | 逻辑类型、Iceberg 类型和 Trino Block 物理编码必须分别校验。 |
+| `OutputLayoutParser` | [protocol/task_update.cpp](src/protocol/task_update.cpp) 的 `decode_output_buffers()`、[plan/node/ordering.cpp](src/plan/node/ordering.cpp) | 校验输出缓冲类型、分区编号、封口状态和计划要求的分区布局。 |
+| `PlanNodeParser` 总入口 | [plan/fragment.cpp](src/plan/fragment.cpp) 的 `decode_bigint_scan_plan()` | DuckWorker 用一个 Fragment 绑定入口按根节点分派，避免为尚未支持的形态建立空壳目录。 |
+
 Task 首包绑定 `PlanFragment`。后续更新复用绑定结果，以 `planNodeId` 和 split sequence 去重，使用 `noMoreSplits` 封口。`SplitQueue::input_complete()` 描述队列封口及待处理项是否已取空，已取出的 split 和远端 EOS 由 Task 跟踪。[ScanTask 构造与更新](src/task/scan_task.cpp) · [SplitQueue](src/task/split_queue.cpp)
 
-计划节点绑定行集的执行结构，例如 Join 输入和聚合阶段。表达式中的比较和算术以 Trino 484 的 `call` 形式进入标量函数绑定。入口检查内置函数身份和参数个数，再由运算符模块校验 `$operator$…` 标识与类型，由表达式解析递归绑定参数。布尔组合、`CAST`、`CASE` 和 `IN` 直接由表达式解析处理。扩展数据类型时分别检查逻辑类型、扫描表示和 Page 编码，例如 DATE 和 INTEGER 可以用同一个 Block。[具体绑定条件](docs/compatibility.md#本地候选的计划形态)
+计划节点绑定行集的执行结构，例如 Join 输入和聚合阶段。表达式中的比较和算术以 Trino 484 的 `call` 形式进入标量函数绑定。入口检查内置函数身份和参数个数，再由运算符模块校验 `$operator$…` 标识与类型，由表达式解析递归绑定参数。布尔组合、`CAST`、`CASE` 和 `IN` 直接由表达式解析处理。扩展数据类型时分别检查逻辑类型、扫描表示和 Page 编码，例如 DATE 和 INTEGER 可以用同一个 Block。[具体绑定条件](docs/compatibility.md#计划形态)
 
 ### TaskUpdate 调用链
 
@@ -79,6 +95,20 @@ HTTP 线程完成新 Task 的登记或已有 Task 的输入更新，然后把 Ta
 2. 在计划层校验签名和输入输出布局。将逻辑类型、执行表示和 Trino Block 编码分别核对。`INTEGER` 与 `DATE` 共享物理 Block，逻辑类型决定比较与转换。DECIMAL 需要同时核对精度、刻度和溢出。
 3. 在执行层处理等待、取消、上游失败和输出背压。注释说明谁持有连接、数据页或字符串视图，锁在哪一层，以及何时允许释放、重试或推进 token。
 4. 使用同一个计划形态覆盖接受和拒绝路径。比较结果类型、NULL、重复行、顺序及数据 Stage 落点。有 pipeline 开关的路径回读对应 Task 标记，并验证关掉开关后的执行。
+
+## 注释与函数合同
+
+注释说明不能从函数名直接看出的合同，不逐行复述代码。公开头文件优先说明输入所有权、字符串或 Page 视图生命周期、失败异常、线程和锁边界。`.cpp` 实现优先说明协议口径、数值精度、资源记账、状态转换和回滚条件。
+
+新增或修改函数时至少回答以下问题：
+
+- 输入 JSON、`string_view`、Page 或 DuckDB chunk 归谁所有，调用返回后是否仍有效。
+- 非法输入、溢出、OOM、spill、上游失败和取消分别抛出或返回什么。
+- 函数是否加锁，是否在持锁期间执行 HTTP、DuckDB 或磁盘 I/O。
+- 谁负责释放 C API 句柄、临时表、Appender、Page 和远端响应。
+- 注释中的阈值、默认值和错误码必须与当前实现一致，不能只写设计意图。
+
+纯 getter、简单遍历和类型映射保持短注释或不注释。复杂算法、协议编解码、并发状态和资源生命周期必须有函数级合同。修改注释后运行注释剥离等价审计，确认没有顺带改变代码 token。
 
 ## 回归矩阵
 

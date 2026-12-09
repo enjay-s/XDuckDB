@@ -1,3 +1,6 @@
+// 远端排序、TopN 和合并排序执行器。
+// 单页内存有显式预算，入选 TopN 的字符串会复制到 Page 自有 buffer，避免引用已释放输入页。
+
 #include "task/ordered_projection.hpp"
 
 #include "engine/temporary_table.hpp"
@@ -20,11 +23,13 @@ constexpr std::size_t merge_memory_limit = 32 * 1024 * 1024;
 constexpr std::size_t max_merge_sources = 128;
 
 struct Page {
+    // 持有序列化 Page 并立即解码；buffer 与 columns 中的 string_view 共存。
     explicit Page(std::string_view wire) : buffer(wire), columns(decode_projection(buffer)),
         rows(std::visit([](const auto& values) { return values.size(); }, columns.front())) {}
 
     explicit Page(iceberg::ProjectedRows input) : columns(std::move(input.columns)), rows(input.count) {}
 
+    // 复制 TopN 入选行；变长字符串复制到自有 buffer 后重绑视图。
     Page(const Page& input, std::size_t row)
         : columns(empty_projection(input.columns)), rows(1)
     {
@@ -46,6 +51,7 @@ struct Page {
         }
     }
 
+    // 估算该页仍占有的内存，包含 buffer、列容器和 optional 数值槽。
     std::size_t resident_bytes() const
     {
         return buffer.capacity() + sizeof(Page) + columns.capacity() * sizeof(ProjectionColumn) +
@@ -59,11 +65,13 @@ struct Page {
 };
 
 struct Row {
+    // Row 只保存页指针和行号，比较期间 Page 必须保持存活。
     const Page* page;
     std::size_t index;
 };
 
 template <typename Value>
+// 比较两个可比较值，Int128 先比较 high 再比较 low。
 int compare(const Value& left, const Value& right)
 {
     if constexpr (std::is_same_v<Value, Int128>) {
@@ -74,6 +82,7 @@ int compare(const Value& left, const Value& right)
     }
 }
 
+// 按 SortKey 顺序和 NULL 顺序判断 left 是否排在 right 前面。
 bool precedes(const Row& left, const Row& right, const std::vector<SortKey>& keys)
 {
     for (const auto& key : keys) {
@@ -100,6 +109,7 @@ bool precedes(const Row& left, const Row& right, const std::vector<SortKey>& key
 
 class OutputPage {
 public:
+    // 构造受字节上限约束的输出页，channels 决定最终投影顺序。
     OutputPage(std::size_t byte_limit, const std::vector<std::size_t>& channels)
         : limit_(byte_limit), channels_(channels) {}
 
@@ -324,10 +334,12 @@ struct OrderedProjection::State {
     bool sorted = false;
 };
 
+// 构造排序状态；TopN 和 merge 模式使用有界内存，普通排序可走 DuckDB 外部排序。
 OrderedProjection::OrderedProjection(const RemoteProjectionPlan& plan, duckdb_database database)
     : state_(std::make_unique<State>(plan, database)) {}
 OrderedProjection::~OrderedProjection() = default;
 
+// 注册一个合并排序生产者，来源数量和重复生产者均受限制。
 void OrderedProjection::add_source(const std::string& producer)
 {
     if (state_->mode == Mode::merge &&
@@ -336,6 +348,7 @@ void OrderedProjection::add_source(const std::string& producer)
     }
 }
 
+// 接收并解码一个生产者 Page，按 TopN、merge 或本地外部排序路径处理。
 void OrderedProjection::append(const std::string& producer, std::string_view bytes)
 {
     auto page = std::make_unique<Page>(bytes);
@@ -365,6 +378,7 @@ void OrderedProjection::append(const std::string& producer, std::string_view byt
     state_->sort->table->append(page->columns);
 }
 
+// 标记某个合并排序生产者已经到达 EOS。
 void OrderedProjection::finish(const std::string& producer)
 {
     if (state_->mode == Mode::merge) {
@@ -372,12 +386,14 @@ void OrderedProjection::finish(const std::string& producer)
     }
 }
 
+// 检查生产者是否还有可合并页；调度器据此决定是否继续取远端数据。
 bool OrderedProjection::needs_input(const std::string& producer) const
 {
     const auto it = state_->streams.find(producer);
     return it == state_->streams.end() || it->second.pages.empty();
 }
 
+// 产出下一批编码结果；不同模式分别进入 merge、TopN 或外部排序。
 std::optional<iceberg::EncodedProjection> OrderedProjection::next(std::size_t byte_limit)
 {
     if (state_->mode == Mode::merge) return state_->merge(byte_limit);

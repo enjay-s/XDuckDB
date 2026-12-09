@@ -49,6 +49,7 @@ std::string binding_key(std::int64_t channel)
 struct RemotePageStream::State {
     explicit State(std::vector<protocol::BlockType> types) : layout(std::move(types)) {}
 
+    // 在 DuckDB 执行线程中推进当前 Page。无数据时保存 InterruptState 并返回 BLOCKED，取页线程 push 后负责唤醒。
     void read(duckdb::TableFunctionInput& input, duckdb::DataChunk& output)
     {
         const std::lock_guard<std::mutex> lock(mutex);
@@ -197,6 +198,7 @@ RemotePageWork RemotePageStream::work() const
 
 void RemotePageStream::push(std::string body, std::uint64_t page_count, const protocol::PageProjection* projection)
 {
+    // 仅在 DuckDB 已注册等待点时接受响应。锁内替换 body 和 page views，锁外回调，避免在状态锁上唤醒 DuckDB。
     std::optional<duckdb::InterruptState> waiter;
     {
         const std::lock_guard<std::mutex> lock(state_->mutex);
@@ -218,6 +220,7 @@ void RemotePageStream::push(std::string body, std::uint64_t page_count, const pr
 
 void RemotePageStream::finish()
 {
+    // 标记 EOS 并唤醒可能阻塞的 DuckDB 读取；重复 finish 只影响是否还有 waiter。
     std::optional<duckdb::InterruptState> waiter;
     {
         const std::lock_guard<std::mutex> lock(state_->mutex);
@@ -229,6 +232,7 @@ void RemotePageStream::finish()
 
 void RemotePageStream::push(iceberg::ProjectedRows rows)
 {
+    // 本地扫描批次走同一等待/唤醒协议，但直接持有已解码列，避免再经过 HTTP Page 生命周期。
     protocol::require_projection_layout(rows.columns, state_->layout);
     std::optional<duckdb::InterruptState> waiter;
     {

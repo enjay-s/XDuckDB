@@ -15,7 +15,8 @@ class Executor {
 public:
     explicit Executor(std::size_t threads);
     ~Executor();
-    // 作业在队列锁之外执行，执行失败由作业自身收束。停止后提交的作业直接丢弃。
+    // 作业在调度锁之外执行，执行失败由作业自身收束。
+    // delay 小于等于零表示尽快执行；stop 后提交的作业直接丢弃。
     void submit(std::function<void()> job, std::chrono::milliseconds delay);
 
     // 由生命周期 owner 调用，丢弃尚未开始的作业并等待已开始的作业退出。

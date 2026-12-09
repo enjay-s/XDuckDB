@@ -8,6 +8,7 @@ namespace xduckdb::plan::detail {
 struct ProjectionScope;
 
 struct LikeFilter {
+    // 可直接下推的 LIKE 约束；column 指向输入符号，pattern/escape 保留 Trino 字面量语义。
     ScanSymbol column;
     std::string pattern;
     std::optional<std::string> escape;

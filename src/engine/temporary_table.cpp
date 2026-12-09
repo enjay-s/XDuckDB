@@ -1,3 +1,6 @@
+// 将 Trino 投影页写入 DuckDB 临时表，或从流式 DuckDB 结果读取为 Trino 投影页。
+// 写入按批拆分并检查行字节预算，读取产生的字符串视图只在返回页存活期间有效。
+
 #include "engine/temporary_table.hpp"
 #include "engine/duckdb_error.hpp"
 
@@ -12,9 +15,10 @@ namespace {
 
 using namespace protocol;
 
-// Appender 的暂存分配独立于 DuckDB Buffer Manager，按批提交。
+// 单次 Appender 提交的目标字节预算；Appender 暂存分配独立于 DuckDB Buffer Manager。
 constexpr std::size_t batch_bytes = 1024 * 1024;
 
+// 统一销毁 duckdb_result 并把 OOM/spill 错误映射到资源分类。
 [[noreturn]] void result_failure(duckdb_result& result, const char* phase)
 {
     try {
@@ -32,6 +36,7 @@ struct StorageType {
     const char* sql;
 };
 
+// Trino Block 到 DuckDB 临时表存储类型的映射点。
 StorageType storage_type(BlockType type)
 {
     switch (type) {
@@ -45,6 +50,7 @@ StorageType storage_type(BlockType type)
 }
 
 template <typename T>
+// 向 DuckDB vector 写入一个非 NULL 值，字符串按字节复制到 vector 自身存储。
 void set_value(duckdb_vector vector, std::size_t row, T value)
 {
     if constexpr (std::is_same_v<T, std::string_view>) {
@@ -57,6 +63,7 @@ void set_value(duckdb_vector vector, std::size_t row, T value)
 }
 
 template <typename T>
+// 从 DuckDB vector 读取值；字符串视图指向 DuckDB result chunk，生命周期不超过该 chunk。
 T get_value(void* data, std::size_t row)
 {
     if constexpr (std::is_same_v<T, std::string_view>) {
@@ -72,11 +79,13 @@ T get_value(void* data, std::size_t row)
 
 }
 
+// 临时表列名使用稳定 c0、c1 通道命名，避免计划符号进入 SQL 标识符。
 std::string column_name(std::size_t channel)
 {
     return "c" + std::to_string(channel);
 }
 
+// 创建布局匹配的临时表、输入 chunk 和 Appender；任一步失败都清理已创建的 C 资源。
 TemporaryTable::TemporaryTable(duckdb_connection connection, const std::string& name,
                                const std::vector<BlockType>& layout)
     : layout_(layout)
@@ -113,12 +122,14 @@ TemporaryTable::TemporaryTable(duckdb_connection connection, const std::string& 
 
 TemporaryTable::~TemporaryTable()
 {
+    // 析构路径只清理资源，不抛出异常；未 finish 的 Appender 由 DuckDB 清理未提交内容。
     if (appender_) {
         duckdb_appender_clear(appender_);
         duckdb_appender_destroy(&appender_);
     }
 }
 
+// 校验整页布局和列长度，按字节预算拆批写入；单行超过预算时拒绝而不是无限缓存。
 void TemporaryTable::append(const ProjectionPage& page)
 {
     if (!appender_) {
@@ -156,6 +167,7 @@ void TemporaryTable::append(const ProjectionPage& page)
     }
 }
 
+// 提交当前 Appender 批次并重置待写字节记账。
 void TemporaryTable::flush()
 {
     if (duckdb_appender_flush(appender_) != DuckDBSuccess) {
@@ -164,6 +176,7 @@ void TemporaryTable::flush()
     pending_bytes_ = 0;
 }
 
+// 刷新并关闭 Appender，成功后调用方不得再追加。
 void TemporaryTable::finish()
 {
     flush();
@@ -172,6 +185,7 @@ void TemporaryTable::finish()
     }
 }
 
+// 读取 Appender 的错误数据并转换为资源异常或通用写入失败。
 void TemporaryTable::fail(const char* operation)
 {
     auto error = duckdb_appender_error_data(appender_);
@@ -185,6 +199,7 @@ void TemporaryTable::fail(const char* operation)
     throw std::runtime_error(std::string("DuckDB ") + operation + " failed");
 }
 
+// 准备本地算子 SQL 并启动流式结果；PreparedStatement 在执行后立即销毁，result 保持读取状态。
 ProjectionStream::ProjectionStream(duckdb_connection connection, const std::string& sql,
                                    std::vector<BlockType> layout)
     : layout_(std::move(layout))
@@ -209,10 +224,12 @@ ProjectionStream::ProjectionStream(duckdb_connection connection, const std::stri
 
 ProjectionStream::~ProjectionStream()
 {
+    // chunk 先于 result 销毁，避免读取视图所依赖的结果存储提前释放。
     duckdb_destroy_data_chunk(&chunk_.handle);
     duckdb_destroy_result(&result_);
 }
 
+// 取下一个 DuckDB chunk；返回 nullopt 表示 EOS，错误状态转换为资源或运行时异常。
 std::optional<iceberg::ProjectedRows> ProjectionStream::next()
 {
     duckdb_destroy_data_chunk(&chunk_.handle);
@@ -227,6 +244,7 @@ std::optional<iceberg::ProjectedRows> ProjectionStream::next()
     return read_projection_chunk(chunk_.handle, layout_);
 }
 
+// 将一页 Trino 列写入指定 chunk 区间，并显式设置 NULL validity。
 void write_projection_chunk(duckdb_data_chunk chunk, const ProjectionPage& columns,
                             std::size_t start, std::size_t count)
 {
@@ -246,6 +264,7 @@ void write_projection_chunk(duckdb_data_chunk chunk, const ProjectionPage& colum
     duckdb_data_chunk_set_size(chunk, count);
 }
 
+// 将 DuckDB chunk 转换为 Trino 投影页，布局和列数不一致属于内部合同错误。
 iceberg::ProjectedRows read_projection_chunk(duckdb_data_chunk chunk, const std::vector<BlockType>& layout)
 {
     if (duckdb_data_chunk_get_column_count(chunk) != layout.size()) {

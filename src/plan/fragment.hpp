@@ -12,6 +12,8 @@ namespace xduckdb::plan {
 using protocol::BlockType;
 using protocol::Scalar;
 
+// Join 的一侧输入绑定。fragment 用于匹配 RemoteSplit 的 producer Stage，
+// width/layout 用于校验远端 Trino Page 的物理列顺序。
 struct JoinInput {
     std::string node;
     std::string fragment;
@@ -22,6 +24,7 @@ struct JoinInput {
     bool broadcast = false;
 };
 
+// 一个已绑定的等值 Join。projection 是输出通道映射，filter/match_filter 保存剩余谓词。
 struct BigintJoinPlan {
     enum class Kind { inner, left, right, full };
 
@@ -36,12 +39,14 @@ struct BigintJoinPlan {
     bool previous_output_on_right = false;
 };
 
+// DECIMAL PARTIAL 聚合的输入表达式、剩余过滤和可下推扫描约束。
 struct DecimalPartialPlan {
     ScalarExpression value;
     std::optional<ScalarExpression> filter;
     std::vector<ScanDomain> constraints;
 };
 
+// 排序键；NULL 顺序必须与 Trino 计划声明一致。
 struct SortKey {
     std::size_t channel;
     bool descending;
@@ -52,6 +57,7 @@ struct SortKey {
     }
 };
 
+// RemoteSource 的投影、排序、合并或 TopN 计划。
 struct RemoteProjectionPlan {
     enum class Mode { pass, sort, merge, top_n };
     Mode mode;
@@ -62,6 +68,7 @@ struct RemoteProjectionPlan {
     std::size_t top_count = 0;
 };
 
+// 分组聚合计划，覆盖 PARTIAL/FINAL、聚合函数、键表达式和输出投影。
 struct GroupedAggregationPlan {
     struct Aggregate {
         enum class Kind { sum_decimal, avg_decimal, count, sum_bigint, min, max, bool_or };
@@ -89,6 +96,7 @@ struct GroupedAggregationPlan {
     bool raw_input = false;
 };
 
+// 多路远端输入中的一个来源，可携带分支投影和局部/最终聚合绑定。
 struct GroupedRemoteInput {
     struct LocalAggregation {
         GroupedAggregationPlan final;
@@ -105,6 +113,7 @@ struct ProjectionBinding {
     std::optional<ScalarExpression> expression;
 };
 
+// 窗口函数计划。当前合同要求 Task 收到完整窗口分区。
 struct WindowPlan {
     std::string sql;
     std::vector<BlockType> input_layout;
@@ -113,6 +122,8 @@ struct WindowPlan {
     std::optional<ScalarExpression> filter;
 };
 
+// Trino PlanFragment 在本 Worker 中的可执行绑定模型。
+// 名称保留 BigintScan 历史命名；它也承载 Join、聚合、窗口和集合运算计划。
 struct BigintScanPlan {
     enum class Operation { scan, partial_sum, final_sum, partial_distinct, final_distinct, partial_group_sum,
                            final_group_sum, join, partial_decimal_sum, final_decimal_sum };

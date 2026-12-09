@@ -7,6 +7,7 @@
 namespace xduckdb::task {
 
 struct FinalAggregationPlan {
+    // sql 消费 RemoteSource 状态列，intermediate 是上游 Trino Block 布局，output 描述最终投影。
     std::string sql;
     std::vector<protocol::BlockType> intermediate;
     std::vector<plan::ProjectionBinding> output;

@@ -4,14 +4,14 @@ XDuckDB 在原版 Trino 484 的专用只读集群中替换计算 Worker。客户
 
 ## 已发布基线
 
-下表以 [XDuckDB `8ba8dfc`](https://github.com/enjay-s/XDuckDB/commit/8ba8dfcddce6c42e4e61316607bdc3a20cc696db) 为准。它固定 [Trino 484](https://github.com/trinodb/trino/releases/tag/484) 和 DuckDB `d54cbbe3df17e8e5ce68312f483b4155836112aa`。变更 Trino 版本或 DuckDB gitlink 时，须重新核对任务协议、Block 编解码和真实 Stage 路由。
+下表以 [XDuckDB `323cd45`](https://github.com/enjay-s/XDuckDB/commit/323cd457d87ad8c13eff68b019b1b1afc4527264) 为准。它固定 [Trino 484](https://github.com/trinodb/trino/releases/tag/484) 和 DuckDB `d54cbbe3df17e8e5ce68312f483b4155836112aa`。该提交的 GitHub Actions Run [48249572527](https://github.com/enjay-s/XDuckDB/actions/runs/48249572527) 已通过三个 Job、SF1 串行 22/22 和四并发 32/32。变更 Trino 版本或 DuckDB gitlink 时，须重新核对任务协议、Block 编解码和真实 Stage 路由。
 
 | 维度 | 已验收的范围 |
 |---|---|
 | 拓扑 | 原版 Trino Coordinator 与两台 XDuckDB，Java Worker 单独运行作对照。Compose 使用 Linux x86-64。 |
 | 表与文件 | Iceberg v2、Parquet，支持本地文件和固定 S3 前缀。以 Parquet 顶层字段 ID 和 split 范围选列及行组。 |
 | 删除与演进 | 覆盖 Parquet 位置删除、顶层字段改名、新增无初始默认值的可空列，以及 BIGINT/VARCHAR identity 分区。 |
-| 类型 | Iceberg 物理扫描覆盖 `INTEGER`、`BIGINT`、`VARCHAR`、`DATE`、`DECIMAL`。表达式投影及交换还覆盖 `BOOLEAN`。`VARBINARY` 在特定 Trino 中间状态中使用。 |
+| 类型 | Iceberg 物理扫描覆盖 `INTEGER`、`BIGINT`、`VARCHAR`、`DATE`、`DECIMAL`、`BOOLEAN`。`VARBINARY` 在特定 Trino 中间状态中使用，不作为 Iceberg 物理扫描类型。 |
 | 计划 | 已对账的 TPC-H 形态包括扫描、Filter/Project、广播及分区 Join、分阶段聚合、DISTINCT、有序归并、排序和 TopN。同一 SQL 在配置、Catalog 或版本变化后可能生成不同 Fragment。 |
 | 交换 | Direct Exchange 通过 HTTP 或 HTTPS 按 token 读取未加密、未压缩的 Trino Page。管线输出覆盖 `PARTITIONED`、`ARBITRARY` 和 `BROADCAST`。 |
 | 恢复 | `retry-policy=NONE` 时，Worker 掉线可使在途查询失败。替代 Worker 注册后，新查询可恢复。 |
@@ -22,12 +22,14 @@ XDuckDB 在原版 Trino 484 的专用只读集群中替换计算 Worker。客户
 ## 主要 HTTP 合同
 
 下表使用注册模式的路径。回环回放模式把 Task 路径固定为 `/v1/task/local`，调用者和配置见[回放说明](../README.md#回放原版-taskupdate)。
+请求从解码到执行的分层见[架构与执行合同](architecture.md#taskupdate-在哪里解析)。
+逐路由的状态码、响应头和重试语义见 [HTTP 接口合同](api.md)。
 
 | 方向 | 请求 | 合同 |
 |---|---|---|
 | Worker → Coordinator | `POST /v1/announce` | 携带内部认证，通告 Worker 地址。节点版本固定为 484。 |
 | Trino → Worker | `GET /v1/info` | 读取节点身份和 `ACTIVE`、`SHUTTING_DOWN`。此路由供节点发现读取。 |
-| Trino → Worker | `GET /v1/memory` | `8ba8dfc` 通告 DuckDB 池配置值，占用与 Query/Task 分项仍是占位。 |
+| Trino → Worker | `GET /v1/memory` | 通告 Exchange Page 池容量、实时保留字节以及 Query/Task 保留分项。DuckDB 受管内存和进程 RSS 需另从指标、DuckDB 日志或 cgroup 核对。 |
 | Trino → Worker | `POST /v1/task/{taskId}` | 首包绑定 `PlanFragment`，后续包复用计划，应用 `splitAssignments`、`noMoreSplits` 和版本化 `outputIds`。成功返回 TaskInfo。 |
 | Trino → Worker | `GET /v1/task/{taskId}` 和 `/status` | 分别读取 TaskInfo 和 TaskStatus。轮询可使用 `X-Trino-Current-Version`，忙时可收到此前发布的快照。 |
 | 消费者 → 生产者 | `GET /v1/task/{taskId}/results/{buffer}/{token}` | `200` 携带 Page，`204` 为空。`X-Trino-Buffer-Complete` 区分仍待输出与 EOS，`X-Trino-Task-Failed` 传递失败。 |
@@ -48,16 +50,16 @@ XDuckDB 在原版 Trino 484 的专用只读集群中替换计算 Worker。客户
 | `INTEGER`、`DATE` | `INT_ARRAY` | 支持 | 共享物理编码，按各自逻辑类型绑定 Parquet、比较和转换。 |
 | `DECIMAL(p,s)` | `p ≤ 18` 使用 `LONG_ARRAY`，其余使用 `INT128_ARRAY` | 支持 `1 ≤ p ≤ 38`、`0 ≤ s ≤ p` | 扫描和计算保留 `p` 与 `s`。`SUM`、`AVG` 的 PARTIAL 状态使用 `VARBINARY`。 |
 | `VARCHAR` | `VARIABLE_WIDTH` | 支持 | 按绑定的物理列和表达式处理。 |
-| `BOOLEAN` | `BIT_ARRAY` | 本地候选支持顶层 Parquet BOOLEAN | 区分 TRUE、FALSE 和 NULL。已对照物理列投影、筛选、分组、HASH 交换和 COUNT。identity 分区类型仍为 BIGINT、VARCHAR。 |
+| `BOOLEAN` | `BIT_ARRAY` | 支持顶层 Parquet BOOLEAN | 区分 TRUE、FALSE 和 NULL。已对照物理列投影、筛选、分组、HASH 交换和 COUNT。identity 分区类型仍为 BIGINT、VARCHAR。 |
 | `VARBINARY` | `VARIABLE_WIDTH` | 拒绝 | 用于指定的 Trino 中间状态，例如 DECIMAL 部分聚合。 |
 
-## 本地开发候选
+## 当前计划能力
 
-发布身份以 Git commit 及制品校验和为准。开发候选扩展了节点与 Query 的 Exchange 页记账、分区 Join 预取、排名窗口、普通 LIMIT、`UNION ALL` 聚合，以及 Trino 484 将 `INTERSECT ALL` 和 `EXCEPT ALL` 规划为多路 Exchange、整分区计数窗口和重数过滤的执行形态。读取候选结果时核对 binary 与实际载入的 DuckDB 库 SHA256、运行开关和实际 Fragment。[源码定位与回归矩阵](../CONTRIBUTING.md)
+发布身份以 Git commit 及制品校验和为准。当前合同包含节点与 Query 的 Exchange 页记账、分区 Join 预取、排名窗口、普通 LIMIT、`UNION ALL` 聚合，以及 Trino 484 将 `INTERSECT ALL` 和 `EXCEPT ALL` 规划为多路 Exchange、整分区计数窗口和重数过滤的执行形态。读取结果时核对 binary 与实际载入的 DuckDB 库 SHA256、运行开关和实际 Fragment。[源码定位与回归矩阵](../CONTRIBUTING.md)
 
 候选通过内部认证的 `GET /v1/task/{taskId}/exchange-timing` 提供终态交换计时。已登记但未到终态的 Task 返回 `409`，记录不存在时返回 `404`。[终态回读](../src/server/local_worker.cpp)
 
-### 本地候选的计划形态
+### 计划形态
 
 Worker 根据 Trino 484 发来的 Fragment 决定是否能执行。评估新查询时，先看 `EXPLAIN (TYPE DISTRIBUTED)` 里的输入来源、分区方式、表达式和聚合阶段，再回读实际 Task 路由与结果。
 

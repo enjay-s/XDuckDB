@@ -5,6 +5,7 @@
 
 namespace xduckdb::engine {
 
+// DuckDB C API chunk 句柄的 RAII 包装；禁止复制，析构时释放 DuckDB 分配。
 struct DataChunk {
     duckdb_data_chunk handle = nullptr;
     ~DataChunk() { duckdb_destroy_data_chunk(&handle); }
@@ -14,6 +15,8 @@ struct DataChunk {
     DataChunk& operator=(const DataChunk&) = delete;
 };
 
+// 将一个 DuckDB chunk 的 BIGINT 列复制为协议页。
+// NULL validity 转为 std::nullopt；返回值拥有独立内存，可在 chunk 销毁后继续使用。
 inline protocol::BigintPage read_bigint_chunk(duckdb_data_chunk chunk)
 {
     const auto count = duckdb_data_chunk_get_size(chunk);

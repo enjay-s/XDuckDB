@@ -1,0 +1,143 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="780" viewBox="0 0 1200 780" role="img" aria-labelledby="title desc">
+  <title id="title">DuckWorker 运行时架构与数据合同</title>
+  <desc id="desc">原版 Trino Coordinator 下发 TaskUpdate。DuckWorker 的 HTTP 层完成认证和 Task 登记，协议层解码 TaskUpdate，计划层绑定 PlanFragment。Scheduler 驱动 ScanTask，分别从 Iceberg 存储和远端 Worker 取得输入，经 DuckDB 或专用算子执行，再把 Trino Page 写入 ResultBuffer 或 BroadcastBuffer。消费者通过 token 和 ACK 读取、确认并释放页。内存预算区分 DuckDB、额外分配器、Exchange Page 和进程总占用。</desc>
+  <defs>
+    <marker id="arrow-blue" markerWidth="10" markerHeight="10" refX="8" refY="5" orient="auto">
+      <path d="M0 0 L10 5 L0 10 Z" fill="#2f7fc1"/>
+    </marker>
+    <marker id="arrow-teal" markerWidth="10" markerHeight="10" refX="8" refY="5" orient="auto">
+      <path d="M0 0 L10 5 L0 10 Z" fill="#2a9d8f"/>
+    </marker>
+    <marker id="arrow-purple" markerWidth="10" markerHeight="10" refX="8" refY="5" orient="auto">
+      <path d="M0 0 L10 5 L0 10 Z" fill="#7b61b3"/>
+    </marker>
+    <marker id="arrow-orange" markerWidth="10" markerHeight="10" refX="8" refY="5" orient="auto">
+      <path d="M0 0 L10 5 L0 10 Z" fill="#d9822b"/>
+    </marker>
+    <marker id="arrow-green" markerWidth="10" markerHeight="10" refX="8" refY="5" orient="auto">
+      <path d="M0 0 L10 5 L0 10 Z" fill="#5b9b55"/>
+    </marker>
+    <marker id="arrow-red" markerWidth="10" markerHeight="10" refX="8" refY="5" orient="auto">
+      <path d="M0 0 L10 5 L0 10 Z" fill="#c94f4f"/>
+    </marker>
+  </defs>
+
+  <style>
+    text { font-family: "Noto Sans CJK SC", "PingFang SC", "Microsoft YaHei", sans-serif; fill: #17324d; }
+    .title { font-size: 28px; font-weight: 800; }
+    .subtitle { font-size: 15px; fill: #52677a; }
+    .box-title { font-size: 18px; font-weight: 700; }
+    .body { font-size: 14px; }
+    .small { font-size: 12.5px; fill: #52677a; }
+    .mono { font-family: "IBM Plex Mono", "SFMono-Regular", Consolas, monospace; font-size: 12.5px; }
+    .lane { fill: #f7fafc; stroke: #d7e2ea; stroke-width: 1.5; }
+    .control { fill: #e8f1fb; stroke: #2f7fc1; stroke-width: 2; }
+    .protocol { fill: #e8f7f4; stroke: #2a9d8f; stroke-width: 2; }
+    .plan { fill: #f3ecfb; stroke: #7b61b3; stroke-width: 2; }
+    .task { fill: #fff3df; stroke: #d9822b; stroke-width: 2; }
+    .engine { fill: #eaf5e8; stroke: #5b9b55; stroke-width: 2; }
+    .exchange { fill: #fdecec; stroke: #c94f4f; stroke-width: 2; }
+    .store { fill: #eef4ff; stroke: #5279c6; stroke-width: 2; }
+    .arrow { fill: none; stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round; }
+    .dashed { stroke-dasharray: 7 6; }
+  </style>
+
+  <rect width="1200" height="780" rx="20" fill="#fbfdfe"/>
+  <text x="600" y="42" text-anchor="middle" class="title">DuckWorker 运行时架构与数据合同</text>
+  <text x="600" y="67" text-anchor="middle" class="subtitle">Trino 484 控制面保持不变，DuckWorker 负责计划绑定、本地/远端输入、DuckDB 执行和 Trino Page 输出</text>
+
+  <!-- Coordinator -->
+  <rect x="380" y="88" width="440" height="94" rx="14" class="control"/>
+  <text x="600" y="121" text-anchor="middle" class="box-title">原版 Trino Coordinator</text>
+  <text x="600" y="145" text-anchor="middle" class="body">SQL、Catalog、Iceberg 快照、优化、Stage 与 Task 调度</text>
+  <text x="600" y="166" text-anchor="middle" class="mono" font-size="11.5">POST /v1/task/{taskId} · fragment / splits / outputIds</text>
+
+  <!-- Worker boundary -->
+  <rect x="40" y="205" width="1120" height="430" rx="18" class="lane"/>
+  <text x="62" y="232" class="box-title">DuckWorker 进程</text>
+  <text x="1138" y="232" text-anchor="end" class="small">HTTP、计算、远端取页、预取线程和 Scheduler 共享 Task 注册表</text>
+
+  <!-- HTTP -->
+  <rect x="70" y="252" width="250" height="104" rx="12" class="control"/>
+  <text x="195" y="279" text-anchor="middle" class="box-title">HTTP 与认证</text>
+  <text x="195" y="303" text-anchor="middle" class="body">local_worker.cpp / trino_node.cpp</text>
+  <text x="195" y="325" text-anchor="middle" class="small">HS256 JWT · TLS · peer 白名单</text>
+  <text x="195" y="344" text-anchor="middle" class="small">info / memory / task / results / metrics</text>
+
+  <!-- Protocol -->
+  <rect x="350" y="252" width="250" height="104" rx="12" class="protocol"/>
+  <text x="475" y="279" text-anchor="middle" class="box-title">协议解码</text>
+  <text x="475" y="303" text-anchor="middle" class="body">task_update.cpp / json_fields</text>
+  <text x="475" y="325" text-anchor="middle" class="small">SplitAssignment · OutputBuffers</text>
+  <text x="475" y="344" text-anchor="middle" class="small">bigint_page · token · checksum</text>
+
+  <!-- Plan -->
+  <rect x="630" y="252" width="250" height="104" rx="12" class="plan"/>
+  <text x="755" y="279" text-anchor="middle" class="box-title">Fragment 绑定</text>
+  <text x="755" y="303" text-anchor="middle" class="body">fragment.cpp → plan/node</text>
+  <text x="755" y="325" text-anchor="middle" class="small">expression · function · operator</text>
+  <text x="755" y="344" text-anchor="middle" class="small">type mapping → BigintScanPlan</text>
+
+  <!-- Task -->
+  <rect x="910" y="252" width="220" height="104" rx="12" class="task"/>
+  <text x="1020" y="279" text-anchor="middle" class="box-title">ScanTask 状态机</text>
+  <text x="1020" y="303" text-anchor="middle" class="body">SplitQueue + Scheduler</text>
+  <text x="1020" y="325" text-anchor="middle" class="small">update · step · fetch · cancel</text>
+  <text x="1020" y="344" text-anchor="middle" class="small">锁内快照，锁外网络等待</text>
+
+  <!-- arrows top row -->
+  <path class="arrow" d="M500 182 V218 H195 V252" stroke="#2f7fc1" marker-end="url(#arrow-blue)"/>
+  <path class="arrow" d="M320 304 H350" stroke="#2a9d8f" marker-end="url(#arrow-teal)"/>
+  <path class="arrow" d="M600 304 H630" stroke="#7b61b3" marker-end="url(#arrow-purple)"/>
+  <path class="arrow" d="M880 304 H910" stroke="#d9822b" marker-end="url(#arrow-orange)"/>
+
+  <!-- Inputs -->
+  <rect x="70" y="410" width="250" height="92" rx="12" class="store"/>
+  <text x="195" y="438" text-anchor="middle" class="box-title">Iceberg / Parquet 输入</text>
+  <text x="195" y="462" text-anchor="middle" class="body">split 范围 · field ID · 删除文件</text>
+  <text x="195" y="484" text-anchor="middle" class="small">本地文件或受控 S3 / httpfs</text>
+
+  <rect x="350" y="410" width="250" height="92" rx="12" class="store"/>
+  <text x="475" y="438" text-anchor="middle" class="box-title">RemoteSource 输入</text>
+  <text x="475" y="462" text-anchor="middle" class="body">Direct Exchange GET · token</text>
+  <text x="475" y="484" text-anchor="middle" class="small">408/429/5xx 有界重试，404 失败</text>
+
+  <!-- Engine -->
+  <rect x="620" y="402" width="270" height="112" rx="12" class="engine"/>
+  <text x="755" y="430" text-anchor="middle" class="box-title">DuckDB 执行与专用算子</text>
+  <text x="755" y="454" text-anchor="middle" class="body">QueryPipeline / RemotePageStream</text>
+  <text x="755" y="476" text-anchor="middle" class="body">Join · Aggregation · Sort · Window</text>
+  <text x="755" y="498" text-anchor="middle" class="small">TemporaryTable + spill · 每 Task 连接</text>
+
+  <!-- Output -->
+  <rect x="910" y="402" width="220" height="112" rx="12" class="exchange"/>
+  <text x="1020" y="430" text-anchor="middle" class="box-title">Exchange Buffer</text>
+  <text x="1020" y="454" text-anchor="middle" class="body">ResultBuffer / Broadcast</text>
+  <text x="1020" y="476" text-anchor="middle" class="small">HASH · ARBITRARY · BROADCAST</text>
+  <text x="1020" y="498" text-anchor="middle" class="small">ACK 前缀回收 · EOS 后关闭</text>
+
+  <!-- task to inputs/engine/output -->
+  <path class="arrow" d="M960 356 C850 382 330 366 220 410" stroke="#5279c6" marker-end="url(#arrow-blue)"/>
+  <path class="arrow" d="M950 356 C850 380 610 372 500 410" stroke="#5279c6" marker-end="url(#arrow-blue)"/>
+  <path class="arrow" d="M1020 356 V402" stroke="#5b9b55" marker-end="url(#arrow-green)"/>
+  <path class="arrow" d="M890 458 H910" stroke="#c94f4f" marker-end="url(#arrow-red)"/>
+  <path class="arrow" d="M600 456 H620" stroke="#2a9d8f" marker-end="url(#arrow-teal)"/>
+
+  <!-- Memory strip -->
+  <rect x="70" y="548" width="1060" height="68" rx="12" fill="#fff8e8" stroke="#d4a017" stroke-width="1.8"/>
+  <text x="92" y="574" class="box-title">资源分账</text>
+  <text x="92" y="597" class="body">DuckDB memory_limit 与 Buffer Manager · 可选 allocation budget · Exchange Page 池和 Query/Task 保留 · HTTP 副本、线程栈、RSS 与 cgroup 单独核对</text>
+
+  <!-- Consumers / peer workers -->
+  <rect x="70" y="670" width="430" height="70" rx="14" class="exchange"/>
+  <text x="285" y="698" text-anchor="middle" class="box-title">下游 Trino / DuckWorker 消费者</text>
+  <text x="285" y="720" text-anchor="middle" class="small">GET results/{buffer}/{token} · acknowledge · DELETE</text>
+
+  <rect x="700" y="670" width="430" height="70" rx="14" class="store"/>
+  <text x="915" y="698" text-anchor="middle" class="box-title">其他 Worker / Coordinator</text>
+  <text x="915" y="720" text-anchor="middle" class="small">注册发现、RemoteSplit 主机白名单与 TLS 校验</text>
+
+  <path class="arrow" d="M1020 514 V532 H1145 V650 H285 V670" stroke="#c94f4f" marker-end="url(#arrow-red)"/>
+  <path class="arrow dashed" d="M930 514 V522 H1155 V628 H915 V670" stroke="#5279c6" marker-end="url(#arrow-blue)"/>
+  <path class="arrow dashed" d="M700 705 H506" stroke="#7b61b3" marker-end="url(#arrow-purple)"/>
+</svg>

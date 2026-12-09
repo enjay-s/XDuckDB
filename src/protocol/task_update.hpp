@@ -13,13 +13,16 @@
 namespace xduckdb::protocol {
 
 inline constexpr std::string_view trino_release = "484";
+// Trino pipelined output buffer 的数量上限，协议解析、bitset 和分区编码共用该合同。
 inline constexpr std::uint32_t max_output_partitions = 32;
 
+// Iceberg split 的协议序号和文件范围，sequence 用于重复更新去重。
 struct IcebergSplit {
     std::uint64_t sequence;
     iceberg::Split file;
 };
 
+// Direct Exchange split；host/port 访问前还要经过 TrinoNode 的 peer 白名单校验。
 struct RemoteSplit {
     std::uint64_t sequence;
     std::string producer;
@@ -37,12 +40,14 @@ struct RemoteSplit {
 
 using Split = std::variant<IcebergSplit, RemoteSplit>;
 
+// 一个 planNodeId 对应的 split 批次；no_more_splits 封住该节点的后续输入。
 struct SplitAssignment {
     std::string plan_node;
     std::vector<Split> splits;
     bool no_more_splits;
 };
 
+// 解码后的 TaskUpdate；fragment 拥有独立存储，可在原始 HTTP body 释放后继续绑定。
 struct TaskUpdate {
     std::optional<std::string> fragment;
     std::vector<SplitAssignment> assignments;

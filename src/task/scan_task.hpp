@@ -89,6 +89,8 @@ struct ScanTiming {
 // 调用方串行化状态访问与 step。DuckDB 连接归此 Task 的计算路径。
 class ScanTask {
 public:
+    // 根据首个 TaskUpdate 绑定 PlanFragment，并应用其中的 split 和输出缓冲。
+    // connection 归当前 Task 的计算路径所有，database 用于共享 DuckDB 实例。
     ScanTask(_duckdb_connection* connection, std::string catalog_id, std::filesystem::path warehouse,
              std::string_view first_update, std::size_t buffer_bytes, std::string task_id = {}, FetchRemote fetch = {},
              std::string s3_prefix = {}, _duckdb_database* database = nullptr, bool scan_aggregation = false,
@@ -99,16 +101,21 @@ public:
     ~ScanTask();
     // 在首次绑定的计划上校验并应用 split 与输出缓冲更新。
     void update(std::string_view request);
-    // 推进一次计算。返回需要取页或等待输出空间时由执行器重新调度。
+    // 推进一次计算。返回等待远端输入或输出空间等状态时，由调度器安排重试。
     ScanState step();
-    // 调用者持有状态锁。HTTP 等待期间释放锁，返回后持锁交给计算线程。
+    // 由 Exchange 取页线程调用。调用者持有状态锁，网络等待期间应释放锁。
     void fetch_remote_page(std::unique_lock<std::mutex>& state_lock);
+    // 返回传输失败后的建议重试间隔；成功空页不会累计无进展超时。
     std::chrono::milliseconds remote_retry_delay();
+    // 判断当前输入是否允许提前取一页，用于分区 Join 的有界预取。
     bool can_prefetch();
     // 对分区 Join 的非等待输入最多保留一个预取响应。页交给输入后才推进 token。
     void prefetch_remote_page(std::unique_lock<std::mutex>& state_lock);
+    // 读取默认输出缓冲。空页且 complete=false 表示暂时无数据，不表示 EOS。
     exchange::ReadResult results(std::uint64_t token, std::size_t max_bytes);
+    // 确认默认缓冲中不超过 token 的页前缀并释放已消费数据。
     void acknowledge(std::uint64_t token);
+    // 标记默认缓冲生产结束；已经发布的页仍允许消费者读取。
     void finish_results();
     // 释放 Task 计算和缓冲状态。正在执行的 HTTP 请求返回后由 I/O 路径丢弃响应。
     void cancel(bool abort = false);

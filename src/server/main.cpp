@@ -17,6 +17,7 @@
 
 namespace {
 
+// 解析监听端口。0 表示由操作系统分配，其余值必须落在合法 TCP 端口范围内。
 int parse_port(const char* input)
 {
     std::size_t consumed = 0;
@@ -27,12 +28,14 @@ int parse_port(const char* input)
     return port;
 }
 
+// 读取可选环境变量；未设置与显式空值都返回空字符串，由调用方决定默认语义。
 std::string environment(const char* name)
 {
     const auto value = std::getenv(name);
     return value ? value : "";
 }
 
+// 解析严格布尔开关，只接受空值（false）、true 和 false，避免模糊字符串被误当作开启。
 bool boolean_setting(const char* name)
 {
     const auto input = environment(name);
@@ -41,6 +44,7 @@ bool boolean_setting(const char* name)
     throw std::invalid_argument(std::string(name) + " must be true or false");
 }
 
+// 解析正整数配置；未设置时使用 fallback，显式 0、溢出或超过 maximum 都作为启动配置错误拒绝。
 std::uint64_t positive_setting(const char* name, std::uint64_t fallback, std::uint64_t maximum,
                                const char* constraint)
 {
@@ -57,6 +61,7 @@ std::uint64_t positive_setting(const char* name, std::uint64_t fallback, std::ui
     return value;
 }
 
+// 将外部配置值安全转义为 DuckDB SQL 字符串字面量；当前只处理单引号，调用方不得传入 SQL 片段。
 std::string sql_string(std::string_view input)
 {
     std::string quoted = "'";
@@ -69,6 +74,7 @@ std::string sql_string(std::string_view input)
     return quoted + '\'';
 }
 
+// 加载本地签名 httpfs 扩展并创建限定 S3 prefix 的临时凭据。密钥只进入 DuckDB 临时状态，不写入日志或命令行。
 void configure_s3(duckdb_database database, const std::string& prefix)
 {
     const auto path = std::filesystem::path(environment("XDUCKDB_HTTPFS_EXTENSION"));
@@ -111,6 +117,7 @@ void configure_s3(duckdb_database database, const std::string& prefix)
     }
 }
 
+// 通过运行期 SET 同步 DuckDB 实例和 BufferManager 的溢写目录上限；启动配置本身不能可靠更新后者。
 void configure_spill(duckdb_database database, std::uint64_t bytes)
 {
     // 固定版本打开实例时未将启动配置的溢写额度同步到 BufferManager。运行期 SET 会同步两处。

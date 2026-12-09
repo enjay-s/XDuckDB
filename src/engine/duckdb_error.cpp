@@ -5,6 +5,7 @@
 
 namespace xduckdb::engine {
 
+// 将 DuckDB C API 错误分类收敛为 Worker 资源错误。只有 OOM 类错误继续区分内存和 spill，其他错误保持普通失败。
 void check_duckdb_resource_error(duckdb_error_type type, const char* error, std::string_view phase)
 {
     if (type != DUCKDB_ERROR_OUT_OF_MEMORY) return;
@@ -18,6 +19,7 @@ void check_duckdb_resource_error(duckdb_error_type type, const char* error, std:
             std::string(phase), spill ? Kind::duckdb_spill : Kind::duckdb_memory);
 }
 
+// PreparedStatement 在 C API 返回失败时仍可能持有详细错误；这里直接读取固定版本错误数据并做同一分类。
 void check_duckdb_prepare_resource_error(duckdb_prepared_statement statement, std::string_view phase)
 {
     const auto* prepared = reinterpret_cast<const duckdb::PreparedStatementWrapper*>(statement);

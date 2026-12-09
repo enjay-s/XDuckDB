@@ -6,6 +6,8 @@
 
 namespace xduckdb::protocol {
 
+// 校验 RemoteSplit host 是数字 IPv4 且不是 0.0.0.0 或组播/保留地址。
+// 该函数只验证语法和地址类别；实际访问仍由 TrinoNode::allows_exchange 做白名单授权。
 inline bool valid_ipv4(const std::string& host)
 {
     in_addr address{};

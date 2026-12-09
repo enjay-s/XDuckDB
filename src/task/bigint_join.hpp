@@ -16,8 +16,10 @@ constexpr std::uint64_t unique_row_id_limit = std::uint64_t{1} << 40;
 // 每个 Join Task 有独立 DuckDB 连接和两张临时输入表。
 class BigintJoin {
 public:
+    // 在 Task 拥有的 DuckDB 连接上创建 Join 状态；connection 必须在对象生命周期内有效。
     BigintJoin(_duckdb_connection* connection, const plan::BigintJoinPlan& plan);
     ~BigintJoin();
+    // 向指定侧追加一个投影页；left 区分左输入和右输入。
     void append(bool left, const protocol::ProjectionPage& page);
     // 变长结果引用 DuckDB chunk，调用方在下一次 next() 前消费。
     std::optional<iceberg::ProjectedRows> next();
@@ -28,6 +30,7 @@ private:
 };
 
 struct JoinPipelinePlan {
+    // SQL 和来源通道由绑定层生成，plan_ 在 JoinPipeline 生命周期内保持有效。
     std::string sql;
     std::vector<plan::JoinInput> sources;
     std::vector<protocol::BlockType> output;
@@ -44,11 +47,16 @@ struct JoinPipelinePlan {
 
 class JoinPipeline {
 public:
+    // 按绑定计划创建多路 RemoteSource 和一条 DuckDB Join 查询。
     JoinPipeline(duckdb_connection connection, const JoinPipelinePlan& plan);
 
+    // 返回指定来源的页流，供 Task 取页线程写入 HTTP 响应。
     engine::RemotePageStream& source(std::size_t channel) { return *sources_.at(channel); }
+    // 任一来源等待 DuckDB 输入时，pipeline 也应返回等待状态。
     bool waiting() const;
+    // 所有来源当前持有的 HTTP 响应体字节总和。
     std::size_t retained_page_bytes() const;
+    // 汇总各来源的帧、解码和展开计时。
     engine::RemotePageWork input_work() const;
     engine::QueryPipeline::Status step() { return pipeline_->step(); }
     iceberg::ProjectedRows output() const { return pipeline_->output(plan_.output); }

@@ -12,9 +12,13 @@ public:
     explicit OrderedProjection(const plan::RemoteProjectionPlan& plan, _duckdb_database* database = nullptr);
     ~OrderedProjection();
 
+    // 登记一个远端生产者；有序归并必须等待所有登记输入封口。
     void add_source(const std::string& producer);
+    // 加入某生产者的一个 Trino Page；page 字符串在调用返回后可释放。
     void append(const std::string& producer, std::string_view page);
+    // 标记某生产者的输入已经到达 EOS。
     void finish(const std::string& producer);
+    // 判断该生产者是否还有未处理页或尚未封口。
     bool needs_input(const std::string& producer) const;
     // 有序归并只在 Coordinator 已登记所有输入后拉取输出。
     std::optional<iceberg::EncodedProjection> next(std::size_t byte_limit);

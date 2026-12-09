@@ -1,3 +1,5 @@
+// TableScan 绑定：校验 Iceberg v2 句柄、字段 ID、类型和可下推 ScanDomain。
+
 #include "plan/node/binding.hpp"
 
 #include "plan/expression/parser.hpp"
@@ -11,6 +13,7 @@ using protocol::decode_scalar_block;
 using protocol::decode_variable_block;
 using protocol::require_empty_scalar_block;
 
+// 校验扫描句柄属于当前 Catalog、是 Iceberg v2 DATA 表且存储格式为 Parquet。
 yyjson_val* read_only_iceberg_handle(yyjson_val* scan, std::string_view catalog_id,
                                      std::optional<std::uint64_t> row_limit)
 {
@@ -35,6 +38,7 @@ yyjson_val* read_only_iceberg_handle(yyjson_val* scan, std::string_view catalog_
     return handle;
 }
 
+// 从 assignment 读取顶层 Iceberg 字段身份并转换为内部列投影。
 iceberg::ColumnProjection iceberg_field(yyjson_val* assignments, ScanSymbol symbol)
 {
     const auto assignment = property(assignments, symbol_key(symbol).c_str());
@@ -52,6 +56,7 @@ iceberg::ColumnProjection iceberg_field(yyjson_val* assignments, ScanSymbol symb
     return result;
 }
 
+// 解码 Iceberg sortedRanges 约束为执行层 ScanDomain 端点，用于后续文件或 row group 裁剪。
 ScanDomain decode_scan_domain(yyjson_val* item, const std::vector<iceberg::ColumnProjection>& columns,
                               const std::vector<ScanSymbol>& inputs)
 {

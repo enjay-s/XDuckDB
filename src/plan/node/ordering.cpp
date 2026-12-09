@@ -1,9 +1,12 @@
+// 输出分区桶映射、HASH 通道、排序键以及 TopN/Limit/RemoteProjection 绑定。
+
 #include "plan/node/binding.hpp"
 
 #include "plan/type/mapping.hpp"
 
 namespace xduckdb::plan::detail {
 
+// 解析并校验 outputPartitioningScheme 的桶映射，SINGLE/BROADCAST 可返回空映射。
 std::vector<std::uint32_t> output_buckets(yyjson_val* scheme)
 {
     const auto partitioning = property(scheme, "partitioning");
@@ -47,6 +50,7 @@ std::vector<std::uint32_t> output_buckets(yyjson_val* scheme)
     return mapping;
 }
 
+// 将 HASH partitioning arguments 绑定到输出布局中的唯一通道。
 std::vector<std::size_t> hash_channels(yyjson_val* partitioning, const std::vector<ScanSymbol>& layout)
 {
     const auto arguments = array_field(partitioning, "arguments");
@@ -66,6 +70,7 @@ std::vector<std::size_t> hash_channels(yyjson_val* partitioning, const std::vect
     return channels;
 }
 
+// 绑定排序符号、方向和 NULL 顺序，并拒绝重复排序通道。
 std::vector<SortKey> sort_keys(yyjson_val* node, const std::vector<ScanSymbol>& layout)
 {
     const auto scheme = property(node, "orderingScheme");
@@ -90,6 +95,7 @@ std::vector<SortKey> sort_keys(yyjson_val* node, const std::vector<ScanSymbol>& 
     return keys;
 }
 
+// 识别 Sort/Gather/TopN 投影链，提取可由远端或本地排序执行的模式。
 std::optional<RemoteProjectionPlan> remote_projection(yyjson_val*& node, const std::vector<ScanSymbol>& layout)
 {
     using Mode = RemoteProjectionPlan::Mode;

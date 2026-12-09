@@ -1,3 +1,6 @@
+// Trino 聚合函数签名白名单和部分/最终阶段输出类型绑定。
+// 当前只接受执行层已有专用实现或 DuckDB 聚合路径的函数，不做通用函数注册。
+
 #include "plan/function/aggregate.hpp"
 
 #include "plan/type/mapping.hpp"
@@ -7,6 +10,7 @@ namespace xduckdb::plan::detail {
 using namespace duckdb_yyjson;
 using namespace protocol::json;
 
+// 校验聚合调用的 catalog、函数种类、参数数量、DISTINCT/FILTER/ORDER 限制，并映射到内部 Kind。
 AggregateCall aggregate_call(yyjson_val* entry, bool partial)
 {
     using Kind = GroupedAggregationPlan::Aggregate::Kind;
@@ -57,6 +61,7 @@ AggregateCall aggregate_call(yyjson_val* entry, bool partial)
     throw std::invalid_argument("Unsupported Trino grouped aggregate function");
 }
 
+// 返回聚合在指定阶段的物理类型；DECIMAL SUM/AVG 的部分状态以 VARBINARY 传递。
 std::string_view aggregate_output_type(const AggregateCall& call, bool partial)
 {
     using Kind = GroupedAggregationPlan::Aggregate::Kind;

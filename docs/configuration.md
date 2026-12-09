@@ -1,0 +1,99 @@
+# DuckWorker 配置参考
+
+本文按当前 `src/server/main.cpp` 的启动解析记录环境变量、默认值和硬边界。命令行位置参数仍以进程用法为准，部署文档中的资源核算见[部署与运维](operations.md)，HTTP 合同见 [API 参考](api.md)。
+
+## 命令行
+
+本地回放模式：
+
+```text
+xduckdb-local-worker <port or 0> <Iceberg catalog ID> <warehouse>
+```
+
+注册模式：
+
+```text
+xduckdb-local-worker <port or 0> <Iceberg catalog ID> <warehouse> \
+  <coordinator port> <node ID> <environment>
+```
+
+参数数量必须是 4 或 7。端口 `0` 表示由操作系统分配监听端口，随后 Worker 可通过注册流程通告实际端口。注册模式下，非回环 `XDUCKDB_WORKER_HOST` 要求固定端口且必须配置 `XDUCKDB_EXCHANGE_PEERS`。
+
+## 节点、认证和传输
+
+| 环境变量 | 默认值 | 边界和语义 |
+|---|---|---|
+| `XDUCKDB_TRINO_SHARED_SECRET` | 空 | 注册模式必需。用于 Trino 484 内部 JWT 的 HKDF-SHA256 派生；长度不超过 4096。 |
+| `XDUCKDB_COORDINATOR_HOST` | `127.0.0.1` | 必须是数字 IPv4。 |
+| `XDUCKDB_WORKER_HOST` | `127.0.0.1` | 必须是数字 IPv4；非回环时要求固定端口和 Exchange 白名单。 |
+| `XDUCKDB_EXCHANGE_PEERS` | 空 | 逗号分隔的 `IPv4:port` 白名单，总长度不超过 4096。为空时只允许回环生产者。 |
+| `XDUCKDB_TLS_CERTIFICATE` | 空 | PEM 服务证书路径，必须是常规文件。 |
+| `XDUCKDB_TLS_PRIVATE_KEY` | 空 | PEM 私钥路径，必须是常规文件。 |
+| `XDUCKDB_TLS_CA` | 空 | 受信 CA PEM 路径，必须是常规文件。 |
+
+TLS 三项必须同时为空或同时非空。启用后入站服务使用证书和私钥，出站注册与 Direct Exchange 使用 CA 校验对端。
+
+## DuckDB、内存和溢写
+
+| 环境变量 | 默认值 | 边界和语义 |
+|---|---|---|
+| `XDUCKDB_DUCKDB_MEMORY_BYTES` | `268435456` | 正整数，写入 DuckDB `memory_limit`，作为 Buffer Manager 和可驱逐缓存预算。 |
+| `XDUCKDB_DUCKDB_ALLOCATION_BYTES` | 未设置时不启用 | 正整数，启用自定义物理分配记账。缺失或空字符串表示关闭；显式设置为 `0` 会被当前启动校验拒绝。 |
+| `XDUCKDB_DUCKDB_SPILL_BYTES` | `2147483648` | 正整数，通过 `max_temp_directory_size` 设置溢写额度。 |
+| `XDUCKDB_DUCKDB_SPILL_DIRECTORY` | DuckDB 默认临时目录 | 非空时必须是已存在的绝对目录。 |
+| `XDUCKDB_DUCKDB_ASYNC_THREADS` | `4` | 1 到 64。DuckDB 单连接执行线程固定为 `1`，异步线程用于 DuckDB 内部并行能力。 |
+
+`XDUCKDB_DUCKDB_MEMORY_BYTES` 与 `XDUCKDB_DUCKDB_ALLOCATION_BYTES` 不是同一个分母。前者是 DuckDB 受管内存和驱逐阈值，后者是额外的物理分配限制。容器容量还必须覆盖 HTTP 临时副本、线程栈、运行库和 RSS。
+
+## Exchange、Task 和 HTTP
+
+| 环境变量 | 默认值 | 边界和语义 |
+|---|---|---|
+| `XDUCKDB_EXCHANGE_MEMORY_BYTES` | 等于 `XDUCKDB_DUCKDB_MEMORY_BYTES` | 正整数，节点级序列化 Page 池上限。 |
+| `XDUCKDB_QUERY_MAX_MEMORY_PER_NODE_BYTES` | 等于 Exchange 池大小 | 正整数且不得超过 Exchange 池，作为单 Query 在本节点的 Page 份额。 |
+| `XDUCKDB_MAX_ACTIVE_TASKS` | `16` | 1 到 4096，控制活跃 Task 准入。终态记录另有最多 4096 条的注册表上限。 |
+| `XDUCKDB_EXCHANGE_REQUEST_BYTES` | `65536` | 1 到 1048576，出站单次响应大小提示。实际服务端页缓冲上限为 1 MiB。 |
+| `XDUCKDB_HASH_OUTPUT_BUFFER_BYTES` | `1048576` | 1048576 到 16777216，HASH 输出页缓冲相关额度。 |
+
+HTTP 线程池固定 8 个线程，任务队列容量 32。最多 4 个请求可进入阻塞等待，POST 更新额外保留 1 个等待名额。请求体上限为 1 MiB，读写超时为 5 秒，keep-alive 最大复用次数为 1。
+
+## 停机
+
+| 环境变量 | 默认值 | 边界和语义 |
+|---|---|---|
+| `XDUCKDB_SHUTDOWN_TIMEOUT_SECONDS` | `30` | 1 到 3600，等待已登记 Task 排空的主期限。 |
+| `XDUCKDB_SHUTDOWN_GRACE_SECONDS` | `12` | 1 到 3600，排空后的状态观察宽限。 |
+
+进程捕获 `SIGTERM` 和 `SIGINT`。HTTP/算子清理还有内部 10 秒上限，容器停止宽限应覆盖排空、观察和清理三段时间。
+
+## 执行开关
+
+布尔变量只接受未设置/空、`false` 或 `true`；其他值会导致启动失败。
+
+| 环境变量 | 默认值 | 语义 |
+|---|---|---|
+| `XDUCKDB_SCAN_AGGREGATION` | `false` | 将受支持的扫描、过滤、投影和 PARTIAL 聚合放入 DuckDB pipeline。 |
+| `XDUCKDB_FINAL_AGGREGATION` | `false` | 将受支持的 RemoteSource 和 FINAL 聚合放入 DuckDB pipeline。 |
+| `XDUCKDB_JOIN_PIPELINE` | `false` | 将受支持的等值 Join 链绑定为单条 DuckDB 查询。 |
+| `XDUCKDB_EXCHANGE_PREFETCH` | `false` | 为无序分区 Join 提前读取一个有界远端响应，开启后另有 2 个预取线程。 |
+
+这些开关只改变执行实现，不改变 Trino 计划合同、结果语义或路由要求。
+
+## S3/REST Catalog
+
+启用 `XDUCKDB_S3_PREFIX` 后，启动时会加载本地签名 `XDUCKDB_HTTPFS_EXTENSION` 并创建 DuckDB S3 secret。
+
+| 环境变量 | 要求 |
+|---|---|
+| `XDUCKDB_S3_PREFIX` | 必须是 `s3://bucket/prefix/` 形态。 |
+| `XDUCKDB_HTTPFS_EXTENSION` | 必须是存在的绝对路径扩展文件。 |
+| `XDUCKDB_S3_ENDPOINT` | 仅允许主机和端口字符。 |
+| `AWS_ACCESS_KEY_ID`、`AWS_SECRET_ACCESS_KEY`、`AWS_REGION` | S3 初始化必需。 |
+| `AWS_SESSION_TOKEN` | 可选，临时凭据时提供。 |
+| `XDUCKDB_S3_USE_SSL` | 空、`true` 或 `false`。 |
+
+凭据只从部署环境或受控 secret 注入，不写入仓内配置、日志或文档。
+
+## 启动失败语义
+
+配置解析失败会向 stderr 输出具体变量或参数错误并返回非零退出码。端口绑定失败返回 `1`。配置通过后 DuckDB 打开、扩展加载或 S3 secret 初始化失败也会在启动阶段退出，不会以半初始化状态注册到 Coordinator。

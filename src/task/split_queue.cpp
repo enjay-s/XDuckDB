@@ -1,3 +1,6 @@
+// SplitQueue 负责 TaskUpdate 中 split 的去重、顺序校验、封口和待执行队列。
+// 所有状态由同一把 mutex 保护；本队列不跟踪已取出 split 的执行或远端 EOS。
+
 #include "task/split_queue.hpp"
 
 #include <stdexcept>
@@ -6,6 +9,7 @@
 namespace xduckdb::task {
 namespace {
 
+// 比较 Iceberg split 的全部执行相关字段，确保同一 sequence 不能复用为不同输入。
 bool same_file(const iceberg::Split& a, const iceberg::Split& b)
 {
     return a.path == b.path && a.start == b.start && a.length == b.length && a.file_size == b.file_size &&
@@ -13,6 +17,7 @@ bool same_file(const iceberg::Split& a, const iceberg::Split& b)
            a.spec_id == b.spec_id && a.partition_blocks == b.partition_blocks;
 }
 
+// 按 split 变体比较内容，Iceberg 与 Remote split 即使 sequence 相同也不能混用。
 bool same_split(const protocol::Split& a, const protocol::Split& b)
 {
     if (a.index() != b.index()) {
@@ -24,6 +29,7 @@ bool same_split(const protocol::Split& a, const protocol::Split& b)
     return std::get<protocol::RemoteSplit>(a) == std::get<protocol::RemoteSplit>(b);
 }
 
+// 读取不同 split 变体共有的 sequenceId。
 std::uint64_t sequence(const protocol::Split& split)
 {
     return std::visit([](const auto& value) { return value.sequence; }, split);
@@ -31,6 +37,7 @@ std::uint64_t sequence(const protocol::Split& split)
 
 }
 
+// 用 Fragment 中出现的 planNodeId 集合初始化来源状态。
 SplitQueue::SplitQueue(std::unordered_set<std::string> sources)
 {
     for (const auto& source : sources) {
@@ -38,6 +45,7 @@ SplitQueue::SplitQueue(std::unordered_set<std::string> sources)
     }
 }
 
+// 原子应用一整批 TaskUpdate；先完成全部校验和 pending 构造，再提交队列和封口状态。
 void SplitQueue::apply(const protocol::TaskUpdate& update)
 {
     const std::lock_guard<std::mutex> lock(mutex_);
@@ -92,6 +100,7 @@ void SplitQueue::apply(const protocol::TaskUpdate& update)
     }
 }
 
+// 取出队首待执行 split；调用方负责后续执行和失败重试，队列不再保留该工作项。
 std::optional<WorkItem> SplitQueue::try_pop()
 {
     const std::lock_guard<std::mutex> lock(mutex_);
@@ -103,6 +112,7 @@ std::optional<WorkItem> SplitQueue::try_pop()
     return item;
 }
 
+// 判断所有来源均封口且队列为空；已取出但仍在执行的 split 不影响该队列口径。
 bool SplitQueue::input_complete() const
 {
     const std::lock_guard<std::mutex> lock(mutex_);
@@ -120,12 +130,14 @@ bool SplitQueue::input_complete() const
     return true;
 }
 
+// 查询指定来源是否已收到 noMoreSplits，未知来源由上层保证不会查询。
 bool SplitQueue::source_sealed(const std::string& node) const
 {
     const std::lock_guard<std::mutex> lock(mutex_);
     return sources_.at(node).no_more_splits;
 }
 
+// 取消后丢弃全部待执行和已记录 split；正在执行的工作由 ScanTask 单独取消。
 void SplitQueue::cancel()
 {
     const std::lock_guard<std::mutex> lock(mutex_);

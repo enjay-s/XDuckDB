@@ -124,6 +124,7 @@ JoinSplitInput join_split_input(const plan::BigintScanPlan& plan, std::string_vi
     throw std::invalid_argument("Unexpected join source node");
 }
 
+// 将 Iceberg split 的本地路径限制在配置 warehouse 内，并拒绝符号链接、父目录逃逸和非 Parquet 文件。
 std::filesystem::path authorized_file(const std::filesystem::path& warehouse, const std::string& location)
 {
     if (location.find('\0') != std::string::npos) {
@@ -148,6 +149,7 @@ std::filesystem::path authorized_file(const std::filesystem::path& warehouse, co
     return file;
 }
 
+// 校验本地文件或 S3 前缀形式的 split 授权。S3 路径只做前缀和字符边界检查，实际对象权限由部署凭据负责。
 void authorize_parquet(std::string& path, std::uint64_t file_size, const std::filesystem::path& warehouse,
                        std::string_view s3_prefix)
 {

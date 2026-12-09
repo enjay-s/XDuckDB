@@ -14,6 +14,7 @@ ResultBuffer::ResultBuffer(std::size_t max_buffered_bytes) : limit_(max_buffered
 
 bool ResultBuffer::try_push(std::string page)
 {
+    // 单页不得超过缓冲上限；总字节不足时返回 false 形成背压，而不是截断页面。
     const std::lock_guard<std::mutex> lock(mutex_);
     if (finished_ || destroyed_) {
         throw std::logic_error("Cannot write to a closed Trino result buffer");
@@ -31,6 +32,7 @@ bool ResultBuffer::try_push(std::string page)
 
 ReadResult ResultBuffer::read(std::uint64_t token, std::size_t max_bytes)
 {
+    // GET 与 ACK 共用 token。先推进确认水位，再按 max_bytes 组装连续页，避免已确认页继续占用内存。
     const std::lock_guard<std::mutex> lock(mutex_);
     acknowledge_locked(token);
     if (token < first_token_) {
@@ -60,6 +62,7 @@ void ResultBuffer::acknowledge(std::uint64_t token)
 
 void ResultBuffer::acknowledge_locked(std::uint64_t token)
 {
+    // token 必须落在已发布页范围内。丢弃已确认页并累计确认字节，供 Exchange 时序和资源回收使用。
     if (destroyed_ || token <= first_token_) {
         return;
     }

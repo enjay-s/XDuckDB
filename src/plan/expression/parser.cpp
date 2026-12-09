@@ -1,3 +1,6 @@
+// Trino 表达式 JSON 到内部 ScalarExpression 的递归绑定。
+// 深度和分支数量有上限；所有子表达式都按声明类型校验，避免执行期才发现类型不一致。
+
 #include "plan/expression/parser.hpp"
 
 #include "plan/function/scalar.hpp"
@@ -11,6 +14,7 @@ using namespace duckdb_yyjson;
 using namespace protocol::json;
 using protocol::decode_variable_block;
 
+// 读取表达式静态返回类型；CASE/COALESCE 从分支推导，逻辑表达式固定为 BOOLEAN。
 std::string_view expression_type(yyjson_val* node, unsigned depth)
 {
     if (depth >= 12) {
@@ -32,6 +36,7 @@ std::string_view expression_type(yyjson_val* node, unsigned depth)
     return string_field(node, "type");
 }
 
+// 递归解码一个表达式节点，并把 reference 绑定到当前输入符号布局或投影作用域。
 ScalarExpression decode_expression(yyjson_val* node, std::string_view type,
                                    const std::vector<ScanSymbol>& inputs, unsigned depth, const ProjectionScope* scope)
 {
@@ -156,6 +161,7 @@ ScalarExpression decode_expression(yyjson_val* node, std::string_view type,
     return decode_scalar_call(node, type, inputs, depth, scope);
 }
 
+// 按输出布局批量绑定投影；unique 列由 AssignUniqueId 特殊处理，无 assignment 时视为直通输入列。
 std::vector<ProjectionBinding> bind_projection(yyjson_val* assignments, const std::vector<ScanSymbol>& outputs,
                                                 const std::vector<ScanSymbol>& inputs,
                                                 std::optional<ScanSymbol> unique, const ProjectionScope* scope)

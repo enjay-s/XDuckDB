@@ -29,19 +29,24 @@ class ResultBuffer {
 public:
     explicit ResultBuffer(std::size_t max_buffered_bytes);
 
-    // false 表示已发布的未确认页占满额度。调用方保留自己的原页并在确认后重试。
+    // 入队一页。false 表示已发布但未确认的页占满额度；调用方保留原页，待消费者确认后重试。
     bool try_push(std::string page);
 
     // 读取也会确认 token 之前的页。返回值拥有页副本，第一张完整页允许超过 max_bytes。
-    // 读到已回收的位置返回未完成空页，超过已发布范围则拒绝。
+    // token 位于已回收位置时返回未完成空页；token 超过已发布范围时抛出协议错误。
     ReadResult read(std::uint64_t token, std::size_t max_bytes);
+    // 确认 token 之前的所有页并回收其字节和 deque 存储。
     void acknowledge(std::uint64_t token);
 
     // 停止生产，已发布的页继续可读。destroy 会立即释放缓冲中的页。
     void finish();
+    // Task 终止时销毁全部缓冲，不等待消费者确认。
     void destroy();
+    // 当前仍保留的未确认页字节数。
     std::size_t buffered_bytes() const;
+    // 下一个仍可读取的 token；已确认前缀会推进该值。
     std::uint64_t first_token() const;
+    // 返回确认字节数和首尾确认时间，供 exchange-timing 诊断使用。
     ResultAcknowledgements acknowledgements() const;
 
 private:

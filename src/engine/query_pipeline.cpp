@@ -1,3 +1,6 @@
+// DuckDB 流式查询管线的 C API 状态桥接和错误分类。
+// 本文件只推进一个已准备语句并把 DuckDB 状态映射为 Task 可处理的运行、等待或输出。
+
 #include "engine/query_pipeline.hpp"
 #include "engine/duckdb_error.hpp"
 
@@ -11,6 +14,7 @@
 namespace xduckdb::engine {
 namespace {
 
+// 将 DuckDB 异常转换为 Worker 资源错误或数值溢出错误，其余错误保留为通用管线失败。
 [[noreturn]] void throw_query_error(const duckdb::ErrorData& error, std::string_view phase)
 {
     const auto type = error.Type();
@@ -27,6 +31,7 @@ namespace {
 }
 
 struct QueryPipeline::State {
+    // 从固定版本 C API 语句取得内部 PreparedStatement，立即提交并持有流式结果。
     explicit State(duckdb_prepared_statement statement)
     {
         // 绑定参数由 C API 构造。仅此处依赖固定 DuckDB gitlink 的桥接类型。
@@ -42,9 +47,11 @@ struct QueryPipeline::State {
     duckdb::unique_ptr<duckdb::DataChunk> chunk;
 };
 
+// 接管由调用方准备好的语句，构造后语句句柄生命周期转移到 State。
 QueryPipeline::QueryPipeline(duckdb_prepared_statement statement)
     : state_(std::make_unique<State>(statement)) {}
 
+// 创建并准备 SQL；保留 Join 顺序时临时关闭 DuckDB 优化器并在构造结束恢复原设置。
 QueryPipeline::QueryPipeline(duckdb_connection connection, const std::string& sql, Planning planning)
 {
     // 流式输入的基数在编译时未知。保留 Coordinator 选择的 Join 树和 build/probe 方向。
@@ -79,6 +86,7 @@ QueryPipeline::QueryPipeline(duckdb_connection connection, const std::string& sq
 
 QueryPipeline::~QueryPipeline() = default;
 
+// 推进一次流式执行。BLOCKED 或 NOT_READY 会尝试执行任务，调用方应稍后再次调用而不是阻塞等待。
 QueryPipeline::Status QueryPipeline::step()
 {
     using State = duckdb::QueryResultState;
@@ -104,6 +112,7 @@ QueryPipeline::Status QueryPipeline::step()
     throw std::logic_error("Unknown DuckDB query state");
 }
 
+// 读取当前 chunk 并校验 DuckDB 物理类型与 Trino 计划 Block 匹配后转换为投影页。
 iceberg::ProjectedRows QueryPipeline::output(const std::vector<protocol::BlockType>& layout) const
 {
     const auto& types = state_->stream->GetTypes();

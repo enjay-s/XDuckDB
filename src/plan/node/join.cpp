@@ -1,3 +1,6 @@
+// Join 节点绑定：校验分布类型、等值键、LOCAL exchange、RemoteSource、过滤和输出布局。
+// 不支持的 Join 形态必须在首包绑定阶段拒绝，不能进入执行后产生错误结果。
+
 #include "plan/node/binding.hpp"
 
 #include "plan/expression/parser.hpp"
@@ -6,6 +9,7 @@
 
 namespace xduckdb::plan::detail {
 
+// 校验 Join 输入前的 LOCAL exchange 不改变符号，并确认 HASH 仅使用 Join 键。
 std::vector<ScanSymbol> join_exchange_layout(yyjson_val* node, const std::vector<ScanSymbol>& join_keys,
                                            bool distinct)
 {
@@ -37,6 +41,7 @@ std::vector<ScanSymbol> join_exchange_layout(yyjson_val* node, const std::vector
     return layout;
 }
 
+// 跳过可选 LOCAL exchange 后要求节点是指定 exchangeType 且 retryPolicy=NONE 的 RemoteSource。
 yyjson_val* join_remote(yyjson_val* node, std::string_view exchange, bool distinct = false,
                        const std::vector<ScanSymbol>& join_keys = {})
 {
@@ -54,6 +59,7 @@ yyjson_val* join_remote(yyjson_val* node, std::string_view exchange, bool distin
     return node;
 }
 
+// 合并左右 Join 输出符号并限制总通道数。
 std::vector<ScanSymbol> join_outputs(yyjson_val* join)
 {
     auto outputs = scan_symbols(join, "leftOutputSymbols", true);
@@ -65,6 +71,7 @@ std::vector<ScanSymbol> join_outputs(yyjson_val* join)
     return outputs;
 }
 
+// 解码 Join 类型、分布、等值条件、非等值 residual 和可选输入布局。
 BigintJoinPlan decode_join(yyjson_val* join, const std::vector<ScanSymbol>& output,
                           yyjson_val* left_input = nullptr, const std::vector<ScanSymbol>& left_input_layout = {},
                           yyjson_val* residual = nullptr, bool partitioned_local_input = false,
