@@ -114,6 +114,9 @@ jobs:
             --source-schema tiny
       - name: REST/S3 上的 TPC-H SF1
         env:
+          # Run 5 在 4x8 末批的 q08/q10 遇到 256 MiB 共享池边界；该复合 Gate
+          # 同时承载串行全量、并发、内存限额和探针，CI 合同显式保留 512 MiB。
+          XDUCKDB_DUCKDB_MEMORY_BYTES: '536870912'
           XDUCKDB_MAX_ACTIVE_TASKS: '48'
           XDUCKDB_EXCHANGE_REQUEST_BYTES: '1048576'
           XDUCKDB_SCAN_AGGREGATION: 'true'
