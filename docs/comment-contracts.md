@@ -34,7 +34,11 @@
 
 ## 当前范围
 
-`7afb13d` 已完成第一批 16 个核心头文件和 `docs/architecture.md` 的合同强化。后续 R138 继续补齐共享数据结构、资源预算、查询 pipeline、Iceberg 查询、扫描计时和 split 工作项的函数级边界。企业级覆盖不以“每个函数都有注释”为目标，而以协议、并发、资源和生命周期关键路径无合同盲区为目标。
+核心合同已经覆盖 HTTP 入站与注册、TaskUpdate JSON 解码、yyjson 视图生命周期、Trino Page/Block 编解码、Fragment 绑定、Split 队列、Task 状态机、DuckDB pipeline、RemoteSource、Parquet 扫描、结果缓冲、Direct Exchange、DECIMAL 数值口径和资源错误映射。
+
+协议 JSON 访问器必须明确返回的 `yyjson_val*` 和 `string_view` 只在 JSON document 存活期间有效。`ResultBuffer`、`BroadcastBuffer`、`Executor`、`QueryPipeline` 和 `RemotePageStream` 等共享对象必须说明锁、串行调用、C API 句柄和字符串视图的失效边界。
+
+企业级覆盖不以“每个函数都有注释”为目标，而以协议、并发、资源和生命周期关键路径无合同盲区为目标。新增模块或改变所有权边界时，应在同一变更中补齐对应合同。
 
 ## 验收边界
 
