@@ -11,6 +11,7 @@ namespace xduckdb::plan::detail {
 using namespace protocol;
 
 // 解析 Trino/Iceberg 共用的标量类型，DECIMAL 同时保留精度和刻度。
+// 精度范围为 1..38 且 scale 不得超过 precision；非法字符串抛错，不使用默认类型静默降级。
 iceberg::ColumnProjection scan_type(std::string_view type)
 {
     using iceberg::ColumnType;
@@ -38,6 +39,7 @@ iceberg::ColumnProjection scan_type(std::string_view type)
 }
 
 // 选择 Page 物理 Block；DECIMAL <=18 使用 BIGINT，更大精度使用 Int128。
+// 该映射必须与 Trino Page serializer 和执行器的数值解释保持一致。
 BlockType block_type(std::string_view type)
 {
     if (type == "varbinary") return BlockType::variable_width;
@@ -55,6 +57,7 @@ BlockType block_type(std::string_view type)
 }
 
 // 校验线上数值 Block 的物理变体与声明类型一致，防止错误 Block 被解释成错误值。
+// count 是调用方根据计划列和批次长度确定的元素数；解码层负责实际宽度和 NULL 位图校验。
 ProjectionColumn numeric_block(std::string_view type, std::string_view data, std::size_t count)
 {
     const auto projection = scan_type(type);

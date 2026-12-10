@@ -21,6 +21,7 @@ constexpr std::string_view less_equal_id = "$operator$less_than_or_equal<t:order
 }
 
 // 按 Trino 484 精确函数 ID 绑定二元运算，并计算 DECIMAL 结果精度、刻度和缩放位移。
+// functionId 是最终兼容边界，不能只凭函数名判断；精度公式必须复算结果声明，防止溢出或缩放语义偏离 Trino。
 ScalarExpression bind_binary_operator(std::string_view function_name, std::string_view id, std::string_view type,
                                       std::string_view left, std::string_view right)
 {
@@ -102,6 +103,7 @@ ScalarExpression bind_binary_operator(std::string_view function_name, std::strin
 }
 
 // 识别可下推到 Parquet 扫描的 BIGINT/DATE 两列比较；非下推形态返回 nullopt 交通用表达式处理。
+// 这里只做识别和符号复制，不读取数据；常量比较、复杂表达式和不支持类型必须保留给通用执行路径。
 std::optional<SymbolComparison> scan_column_comparison(yyjson_val* predicate)
 {
     if (string_field(predicate, "@type") != "call") {

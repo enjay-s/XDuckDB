@@ -57,6 +57,7 @@ std::pair<std::string, std::optional<char>> decode_like_pattern(yyjson_val* patt
 }
 
 // 识别直接作用于 VARCHAR 列的 LIKE/NOT LIKE，并把编译期模式保存为本地过滤条件。
+// 返回 nullopt 表示该调用不是可下推的列 LIKE，调用方仍可走通用标量绑定；签名损坏或模式编码非法时抛错。
 std::optional<LikeFilter> like_filter(yyjson_val* node)
 {
     if (string_field(node, "@type") != "call") return std::nullopt;
@@ -85,6 +86,8 @@ std::optional<LikeFilter> like_filter(yyjson_val* node)
 }
 
 // 绑定白名单标量调用；二元运算最终委托 operator/binary 精确校验签名。
+// 本函数只接受当前执行层有对应 Op 的内置函数；未登记函数、参数数量、类型或签名不一致均拒绝，
+// 避免把 DuckDB 恰好存在但 Trino 语义未验证的函数误判为兼容。
 ScalarExpression decode_scalar_call(yyjson_val* node, std::string_view type,
                                     const std::vector<ScanSymbol>& inputs, unsigned depth,
                                     const ProjectionScope* scope)

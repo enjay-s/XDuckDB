@@ -11,6 +11,7 @@ using namespace duckdb_yyjson;
 using namespace protocol::json;
 
 // 校验聚合调用的 catalog、函数种类、参数数量、DISTINCT/FILTER/ORDER 限制，并映射到内部 Kind。
+// partial 阶段允许出现聚合状态参数，FINAL 阶段只应接收一个状态列；当前不支持 mask、filter、ordering 和 distinct。
 AggregateCall aggregate_call(yyjson_val* entry, bool partial)
 {
     using Kind = GroupedAggregationPlan::Aggregate::Kind;
@@ -62,6 +63,7 @@ AggregateCall aggregate_call(yyjson_val* entry, bool partial)
 }
 
 // 返回聚合在指定阶段的物理类型；DECIMAL SUM/AVG 的部分状态以 VARBINARY 传递。
+// 该视图只用于绑定期间的类型比较和计划构造，不得在 Fragment JSON 释放后继续持有。
 std::string_view aggregate_output_type(const AggregateCall& call, bool partial)
 {
     using Kind = GroupedAggregationPlan::Aggregate::Kind;
