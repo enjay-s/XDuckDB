@@ -30,7 +30,19 @@
 
 ## 审计方式
 
-注释修改必须保持非注释 token 等价。审计时先剥离 C/C++ 注释和空白，再比较修改前后的 token 流；文档链接、`git diff --check`、聚焦 Python 合同、增量构建和 CTest 按风险执行。纯注释提交仍会触发精确 SHA CI，不能把旧 SHA 的成功迁移到新 SHA。
+注释修改必须保持非注释 token 等价。审计时使用
+[`tests/comment_token_audit.py`](../tests/comment_token_audit.py) 剥离 C/C++ 注释和空白，
+保留字符串、字符常量和原始字符串字面量，再比较修改前后的 token 流：
+
+```sh
+python3 tests/comment_token_audit.py /path/to/before/src /path/to/after/src
+```
+
+单文件或目录都可以作为参数。工具退出码 `0` 表示 token 流一致，`1` 表示存在可执行 token
+差异，`2` 表示输入文件集合或词法状态不合法。工具保留普通字符串、字符常量、C++ 编码前缀和原始
+字符串字面量；`tests/comment_token_audit_test.py` 固定这些词法边界。CI 的 supply-chain Job 会运行
+该工具的聚焦单元测试和 `src` 自比较。文档链接、`git diff --check`、聚焦 Python 合同、增量构建和
+CTest 仍按风险执行。纯注释提交仍会触发精确 SHA CI，不能把旧 SHA 的成功迁移到新 SHA。
 
 ## 当前范围
 

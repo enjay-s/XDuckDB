@@ -21,6 +21,10 @@ jobs:
           python3 -m json.tool docs/dependency-manifest.json >/dev/null
           python3 -m json.tool docs/direct-dependencies.spdx.json >/dev/null
           python3 tests/supply_chain_manifest.py
+      - name: 核对注释 token 审计工具
+        run: |
+          PYTHONDONTWRITEBYTECODE=1 python3 -m unittest tests.comment_token_audit_test
+          PYTHONDONTWRITEBYTECODE=1 python3 tests/comment_token_audit.py src src
 
   test:
     runs-on: ubuntu-24.04

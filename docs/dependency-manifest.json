@@ -1,13 +1,20 @@
 {
   "schema": "xduckdb.dependency-manifest/v1",
-  "generated_at": "2026-12-10T16:56:00+08:00",
+  "generated_at": "2026-12-11T01:13:15+08:00",
   "status": "partial_direct_dependency_manifest",
   "scope": "Direct source, container, Compose, and CI/test dependencies visible in the repository at the review baseline. This is not a complete SBOM and does not enumerate all transitive packages.",
   "review_baseline": {
     "xduckdb_commit": "82cec68ecef6d3be9b6b829a154fc31ed6edb197",
-    "review_baseline_note": "该提交是 R56 供应链人工核对基线；当前已推送并通过 Run71 的代码身份是 915ed35fb023d1cbe099fcce74832e63e1b94f5b。SeaweedFS 4.57 与 nameMapping 候选在提交前属于工作树身份，不能把 R56 的依赖审计或 Run71 的代码验证互相迁移。",
+    "review_baseline_note": "该提交是 R56 供应链人工核对历史基线；当前已推送并通过 Run72 三件 Artifact 校验的代码身份是 5fdd5c63e98159f4d77ad8997d82c049755bfc48。SeaweedFS 4.57 pin 已由 debdbb36af26c63701809694ecd47d92bb9a8238 落地并包含在当前 HEAD 中；不能把 R56 的依赖审计或 Run72 的代码验证互相迁移。",
     "trino_commit": "e2d50bb733e193607c44be84ad80ce2430ba1d01",
     "duckdb_commit": "d54cbbe3df17e8e5ce68312f483b4155836112aa"
+  },
+  "current_verified_baseline": {
+    "xduckdb_commit": "5fdd5c63e98159f4d77ad8997d82c049755bfc48",
+    "run_id": 48591512812,
+    "run_number": 72,
+    "run_conclusion": "success_html_terminal",
+    "artifact_digest_content_verified": true
   },
   "components": [
     {

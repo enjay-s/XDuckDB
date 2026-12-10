@@ -3,11 +3,11 @@
 本文件记录 XDuckDB 当前公开仓库直接使用、构建或测试引用的主要第三方组件。它是工程可审计入口，
 不是完整法律意见，也不替代容器镜像、系统包、传递依赖和二进制发行物的专业许可证审计。
 
-最近一次供应链人工核对基线是 DuckWorker
+供应链人工核对历史基线是 DuckWorker
 `main@82cec68ecef6d3be9b6b829a154fc31ed6edb197`。该 SHA 用于固定早期清单和漏洞证据；
-当前已推送并通过 Run71 的代码身份是
-`915ed35fb023d1cbe099fcce74832e63e1b94f5b`，SeaweedFS 4.57 与 `nameMappingJson`
-兼容候选在提交前仍属于工作树。Trino
+当前已推送并通过 Run72 三件 Artifact 校验的代码身份是
+`5fdd5c63e98159f4d77ad8997d82c049755bfc48`，SeaweedFS 4.57 pin 已由
+`debdbb36af26c63701809694ecd47d92bb9a8238` 落地并包含在当前 HEAD 中。Trino
 `484@e2d50bb733e193607c44be84ad80ce2430ba1d01`，DuckDB
 `v2.0.0@d54cbbe3df17e8e5ce68312f483b4155836112aa` 是本轮依赖合同基线。
 
