@@ -27,9 +27,11 @@ struct ShutdownConfig {
     std::chrono::seconds drain_timeout;
 };
 
-// 启动入站 HTTP 服务并阻塞到停机流程完成。
-// node 为空时运行本地回放模式，Task ID 固定为 local 且不启用内部认证。
-// allocation 由 main 持有，HTTP、调度和计算线程只通过 DuckDB 分配器使用该预算。
+// 启动入站 HTTP/HTTPS 服务并阻塞到停机流程完成。
+// node 为空时运行本地回放模式，Task ID 固定为 local 且不启用内部认证；
+// node 非空时启用 Trino 注册模式、内部 JWT 和 Exchange peer 校验。
+// allocation 由 main 持有并在 serve_local 返回后释放，HTTP、调度和计算线程
+// 只通过 DuckDB 分配器使用该预算，不能保存 allocation 指针跨越进程停机。
 int serve_local(_duckdb_database* database, std::string catalog_id,
                 std::filesystem::path warehouse, int port, const TrinoNode* node, const std::string& s3_prefix,
                 std::uint64_t exchange_memory_bytes, std::uint64_t query_memory_bytes,

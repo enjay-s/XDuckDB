@@ -47,7 +47,8 @@ struct SplitAssignment {
     bool no_more_splits;
 };
 
-// 解码后的 TaskUpdate；fragment 拥有独立存储，可在原始 HTTP body 释放后继续绑定。
+// 解码后的 TaskUpdate 是协议层自有对象；fragment 复制为独立字符串，split 中的
+// host、路径和凭据字段也在此时完成复制，因此 HTTP body 释放后仍可用于 Task 构造。
 struct TaskUpdate {
     std::optional<std::string> fragment;
     std::vector<SplitAssignment> assignments;

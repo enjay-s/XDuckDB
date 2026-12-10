@@ -94,6 +94,7 @@ struct ScanTiming {
 class ScanTask {
 public:
     // 根据首个 TaskUpdate 绑定 PlanFragment，并应用其中的 split 和输出缓冲。
+    // first_update 仅在构造调用期间有效；实现内部复制 Fragment 和 split 字段。
     // connection 归当前 Task 的计算路径所有，database 用于共享 DuckDB 实例。
     ScanTask(_duckdb_connection* connection, std::string catalog_id, std::filesystem::path warehouse,
              std::string_view first_update, std::size_t buffer_bytes, std::string task_id = {}, FetchRemote fetch = {},
@@ -103,7 +104,8 @@ public:
     // TaskUpdate 前到达的取消只保留终态，尚无计划、连接或数据缓冲。
     explicit ScanTask(ScanState state);
     ~ScanTask();
-    // 在首次绑定的计划上校验并应用 split 与输出缓冲更新。
+    // 在首次绑定的计划上校验并应用 split 与输出缓冲更新。request 只在调用期间
+    // 有效；重复 Fragment 必须与首包序列化内容一致，增量 split 按 sequence 去重。
     void update(std::string_view request);
     // 推进一次计算。返回等待远端输入或输出空间等状态时，由调度器安排重试。
     ScanState step();
