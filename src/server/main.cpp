@@ -135,6 +135,8 @@ void configure_spill(duckdb_database database, std::uint64_t bytes)
 
 }
 
+// 进程入口负责解析参数、建立信号屏蔽、加载 DuckDB/配置和 TrinoNode，再阻塞运行 HTTP 服务。
+// 返回非零只表示启动或停机失败；运行期 Task 错误由 Task 状态和错误码承载，不直接终止整个 Worker。
 int main(int argc, char** argv)
 {
     if (argc != 4 && argc != 7) {

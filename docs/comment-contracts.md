@@ -68,6 +68,18 @@
 | `task::Executor::stop()` / `submit()` | `stop()` 幂等、清空未开始作业并 join 工作线程；停止后的 submit 静默丢弃，调用方不能依赖停机后延迟回调执行。 |
 | `engine::matches()` | 私有 ScanDomain 行过滤必须保留 NULL 的 `null_allowed` 语义和每个区间端点的开闭边界。 |
 | `exchange::fetch_remote()` | 一次调用只做一次有界 GET；重试、退避和 token 推进留在 `ScanTask`，返回 body 归 `RemotePage`。 |
+| `engine::evaluate_numeric()` | 返回未缩放整数；NULL 转 `nullopt`，DECIMAL 的 precision/scale 仍由表达式合同持有，调用方不能把整数直接当十进制结果。 |
+| `engine::matches_scan()` | 先 AND 所有 ScanDomain，再求 residual；FALSE 与 UNKNOWN 都不保留，运行期不重新解释 Trino 表达式。 |
+| `plan::detail::aggregate_outputs()` | 按 groupingSets 和 aggregations 的 JSON 顺序生成输出；返回的 `string_view` 只在绑定文档存活期有效。 |
+| `plan::detail::decode_decimal_sum()` | `nullopt` 表示不是该专用形态；识别成功但布局非法时必须抛错，不能退回普通聚合产生错误状态。 |
+| `plan::detail::bind_bigint_aggregation()` | 只接受已证明的 BIGINT 全局 SUM、单键分组 SUM 和单键 DISTINCT；通过输出 operation 固定 PARTIAL/FINAL 路径。 |
+| `plan::detail::bind_null_aware_anti_join()` | 同时验证 REPLICATED、NOT(semi marker)、键类型和广播 RemoteSource，不能只按 Join 节点名绑定。 |
+| `plan::detail::decode_top_n()` | 嵌套 TopN 必须具有相同 count、排序键和一致 Local Exchange；通道映射到最终输出后才允许执行。 |
+| `plan::detail::decode_limit()` | 拒绝 TIES 和预排序输入；最终 Limit 必须 SINGLE，PARTIAL Limit 只能随 TableScan 下推。 |
+| `server::state_name()` / `response_limit()` / `thread_cpu_time()` | 分别固定 Trino 状态映射、Max-Size 单位与硬上限、线程 CPU 采样失败语义；未知状态必须 fail fast。 |
+| `server::TaskScheduler` | 计算、Exchange、Prefetch 是独立有界线程池；`stop()` join 回调，调度作业内部重新取得 Task 锁。 |
+| `server::task_status()` / `task_info()` / `task_timing()` / `exchange_timing()` | 状态 JSON 按首个权威错误分类，计时允许并行且有界；只输出脱敏诊断，不输出凭据或完整 QueryInfo。 |
+| `server::main()` | 负责信号屏蔽、配置加载、DuckDB/TrinoNode 装配和 HTTP 生命周期；运行期 Task 错误不直接终止进程。 |
 | `plan::BigintScanPlan` | 长期计划只保存复制值和类型枚举，不保存 `yyjson_val*`、`string_view` 或 HTTP body 指针。 |
 
 新增公开函数时，如果它返回借用视图、接受 `yyjson_val*`、管理 C API 句柄、执行阻塞 I/O 或改变共享缓冲水位，头文件注释必须至少覆盖所有权、异常和锁三项。简单 getter 可以只写语义，避免复述函数名。

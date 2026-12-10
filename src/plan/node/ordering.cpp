@@ -179,6 +179,8 @@ std::optional<RemoteProjectionPlan> remote_projection(yyjson_val*& node, const s
     return result;
 }
 
+// 绑定 TopN 链并验证嵌套 PARTIAL TopN 的 count、排序键和 Local Exchange 必须一致。
+// 函数返回的排序/投影通道已映射到最终 outputs；无法证明“各分区 TopN 合并等于全局 TopN”时拒绝。
 BigintScanPlan decode_top_n(yyjson_val* root, yyjson_val* node, const std::vector<ScanSymbol>& outputs,
                             std::string_view catalog_id)
 {
@@ -267,6 +269,8 @@ BigintScanPlan decode_top_n(yyjson_val* root, yyjson_val* node, const std::vecto
     return plan;
 }
 
+// 绑定无 TIES、无预排序要求的 Limit。最终 Limit 必须落在 SINGLE Task；PARTIAL Limit 只允许
+// 随 TableScan 下推，不能直接覆盖 RemoteSource，否则无法保证跨分区行数和顺序语义。
 BigintScanPlan decode_limit(yyjson_val* fragment, yyjson_val* node, const std::vector<ScanSymbol>& outputs,
                             const std::vector<std::string_view>& output_names, std::string_view catalog_id)
 {

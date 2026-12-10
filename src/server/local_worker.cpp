@@ -137,6 +137,8 @@ private:
     std::array<std::atomic<std::uint64_t>, names_.size()> counts_;
 };
 
+// 映射为 Trino TaskStatus.state 字符串。多个本地执行状态对外合并为 RUNNING，
+// FLUSHING 用于输出排空；未知状态说明状态机遗漏分支，必须 fail fast 而不是伪造 RUNNING。
 const char* state_name(ScanState state)
 {
     switch (state) {
@@ -160,6 +162,8 @@ const char* state_name(ScanState state)
     throw std::logic_error("Unknown local task state");
 }
 
+// 解析 X-Trino-Max-Size 并转换为字节目标。该值只是单页响应的目标大小，最终还受协议硬上限约束；
+// 缺省、非法数值或未知单位属于请求合同错误，由路由层转换为 400。
 std::size_t response_limit(const Request& request)
 {
     // X-Trino-Max-Size 是消费者声明的单次取页目标大小，不是硬上限。
@@ -205,6 +209,8 @@ std::string instant(WallClock::time_point time)
     return value.str();
 }
 
+// 读取当前 HTTP/调度工作线程的 CPU 时间。clock_gettime 不可用时返回 nullopt，
+// 诊断 JSON 因此省略或保留旧值，不能把一次失败采样写成零 CPU。
 std::optional<Nanoseconds> thread_cpu_time()
 {
     timespec time{};
@@ -486,11 +492,14 @@ private:
 
 class TaskScheduler {
 public:
+    // 构造计算、Direct Exchange 和可选预取三组串行作业池；线程数是进程内固定资源预算。
     explicit TaskScheduler(bool enable_prefetch)
     {
         if (enable_prefetch) prefetch_.emplace(2);
     }
 
+    // 按计算、远端取页、预取顺序停止。Executor::stop() 会 join 已出队回调，
+    // 因此返回后不能再有调度器回调访问 Task 或其 DuckDB 连接。
     void stop()
     {
         // 首先拒绝新的计算作业，再回收所有可能唤醒计算的 I/O 作业。
@@ -499,7 +508,8 @@ public:
         if (prefetch_) prefetch_->stop();
     }
 
-    // 调用方持有 Task 锁，同一 Task 最多登记一个作业。
+    // 调用方必须持有 Task 锁；同一 Task 最多登记一个执行作业。调度锁只在 Executor 内部保护队列，
+    // 实际 step/fetch 在回调取得 Task 锁后执行，避免慢操作阻塞注册表和其他 Task。
     void schedule(const std::shared_ptr<TaskEntry>& task, std::chrono::milliseconds delay = std::chrono::milliseconds(0))
     {
         const auto state = task->scan.state();
@@ -597,6 +607,8 @@ private:
     std::optional<task::Executor> prefetch_;
 };
 
+// 序列化 Trino TaskStatus。错误分支按数值、除零、交换超时、资源、计划拒绝、上游失败和通用失败
+// 的优先级选择首个权威原因；所有消息只含分类诊断，不输出凭据、完整 QueryInfo 或存储地址。
 std::string task_status(const task::ScanTask& scan, const TaskWire& wire, std::string_view node,
                         std::string_view worker_uri, std::string_view instance)
 {
@@ -657,6 +669,8 @@ std::string task_status(const task::ScanTask& scan, const TaskWire& wire, std::s
     return json.str();
 }
 
+// 在已生成 TaskStatus 外补充 Trino TaskInfo 的心跳、输出缓冲、统计和无更多 split 列表。
+// 本函数只读取 ScanTask 的锁内快照和 TaskWire 原子/统计字段，不触发执行或网络访问。
 std::string task_info(const task::ScanTask& scan, const TaskWire& wire, std::string_view status)
 {
     const auto heartbeat = instant(WallClock::now());
@@ -715,6 +729,7 @@ std::string task_info(const task::ScanTask& scan, const TaskWire& wire, std::str
     return json.str();
 }
 
+// 输出 Task 级脱敏计时。累计时间允许与墙钟并行，不能相加；进行中的阶段用当前时间补算区间。
 std::string task_timing(const task::ScanTiming& timing, const TaskWire& wire)
 {
     const auto until = wire.end.value_or(Clock::now());
@@ -735,6 +750,8 @@ std::string task_timing(const task::ScanTiming& timing, const TaskWire& wire)
     return json.str();
 }
 
+// 输出有界 Exchange 诊断，包括分区首输出、ACK 区间和每个 RemoteSplit 的时间线。
+// 来源数量超过上限时只保留计数和 inputs_truncated，避免状态接口随 Query 规模无限增长。
 std::string exchange_timing(const task::ScanTiming& timing, const TaskWire& wire, std::string_view node)
 {
     const auto stamp = [&](const task::TaskTime& time) {

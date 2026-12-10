@@ -434,6 +434,8 @@ void bind_join(BigintScanPlan& plan, yyjson_val* root, yyjson_val* join,
     plan.joins.push_back(decode_join(join, outputs, left, projected, residual));
 }
 
+// 绑定 Trino null-aware anti join 的 REPLICATED semi-mark 形态。这里不只检查节点名，还确认
+// 谓词是 NOT(semiJoinMarker)、两侧键类型相同且右侧是指定的广播 RemoteSource；任何不满足都拒绝。
 std::vector<ScanSymbol> bind_null_aware_anti_join(BigintScanPlan& plan, yyjson_val* root, yyjson_val* node,
                                                  yyjson_val* predicate, std::string_view catalog_id)
 {

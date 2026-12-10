@@ -295,6 +295,8 @@ ExpressionValue evaluate_expression(const ScalarExpression& expression, const pr
     }
 }
 
+// 把已校验表达式求值为未缩放整数。NULL 与可表示为 NULL 的数值结果统一返回 nullopt；
+// DECIMAL 调用方仍需结合表达式的 precision/scale，不能把返回整数直接当作 SQL 十进制值。
 std::optional<Int128> evaluate_numeric(const ScalarExpression& expression, const protocol::ProjectionPage& columns,
                                       std::size_t row)
 {
@@ -324,6 +326,8 @@ bool matches(const plan::ScanDomain& domain, const std::vector<ProjectionColumn>
 
 }
 
+// 先执行各 ScanDomain 的 AND 约束，再求值 residual filter。NULL 和 SQL UNKNOWN 都不保留；
+// constraints 已由计划绑定层转换为可直接比较的区间，运行期不重新解释 Trino 表达式。
 bool matches_scan(const std::optional<ScalarExpression>& filter,
                   const std::vector<plan::ScanDomain>& constraints,
                   const protocol::ProjectionPage& columns, std::size_t row)

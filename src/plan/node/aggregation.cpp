@@ -190,6 +190,8 @@ std::vector<ScanSymbol> bind_multi_source_exchange(BigintScanPlan& plan, yyjson_
     return layout;
 }
 
+// 按 groupingSets 的声明顺序收集分组键，再按 aggregations 对象顺序收集聚合输出。
+// partial 只影响聚合签名和输出类型选择，不改变输出符号名称；返回的 string_view 借用当前 JSON。
 std::vector<ScanSymbol> aggregate_outputs(yyjson_val* node, bool partial)
 {
     auto outputs = scan_symbols(property(node, "groupingSets"), "groupingKeys", true);
@@ -520,6 +522,8 @@ std::optional<BigintScanPlan> decode_grouped_aggregation(yyjson_val* root, yyjso
     return plan;
 }
 
+// 识别全局无过滤 DECIMAL SUM 的 PARTIAL/FINAL 专用状态链。返回 nullopt 表示应交给其他聚合解码器；
+// 一旦 functionId、阶段、RemoteSource 或精度匹配但布局不合法，就抛出绑定错误，避免静默走普通聚合。
 std::optional<BigintScanPlan> decode_decimal_sum(yyjson_val* root, yyjson_val* node, ScanSymbol output,
                                                 std::string_view catalog_id)
 {
@@ -604,6 +608,8 @@ std::optional<BigintScanPlan> decode_decimal_sum(yyjson_val* root, yyjson_val* n
     return plan;
 }
 
+// 绑定历史 BIGINT 聚合链，支持全局 SUM、单键分组 SUM 和单键 DISTINCT。scan 是可推进的借用语义节点；
+// 成功时把 scan 移到 source，并通过 operation/output 告知调用方应使用 PARTIAL/FINAL 哪条执行路径。
 std::optional<BigintScanPlan> bind_bigint_aggregation(yyjson_val* root, yyjson_val*& scan,
                                                      std::vector<std::string_view>& output,
                                                      BigintScanPlan::Operation& operation,
