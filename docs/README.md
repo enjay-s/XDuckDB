@@ -33,12 +33,6 @@
 
 [运行时架构图](assets/duckworker-runtime-architecture.svg) 展示进程边界、控制面、数据面、线程和资源 owner。[TaskUpdate 解析与执行分层图](assets/taskupdate-parsing-flow.svg) 展示 HTTP、协议解码、Fragment 绑定、Task 执行和错误分流。图中的版本和验收状态以兼容性矩阵为准。
 
-## 工作区长期文档
+## 外部验收证据
 
-跨仓库分析、整体快照和测试证据位于内部 Codex 工作区，不随公开 XDuckDB 仓发布，也不应复制到本仓：
-
-- 系统实施页：`docs/Systems/DuckWorker/README.md`
-- 最新测试报告：`test/docs/XDuckDB/LATEST.md`
-- 不可变证据：`test/detail/duckworker/`
-
-这些路径用于内部恢复和审计，记录工作区身份、CI/E2E 结果和完整功能收口状态。外部使用者以本仓 `docs/`、README、兼容性矩阵和 GitHub Actions 结果为准；本仓文档只维护产品本身的稳定合同和使用方法。
+使用者应以本仓 `docs/`、README、兼容性矩阵、发布准出清单和 GitHub Actions 结果为准。CI Artifact、TPC-H 对账结果和 Compose 日志用于核对精确提交；问题复现时应提供可脱敏的命令、输入摘要、退出码、QueryId、Task ID 和制品校验和，不要提交凭据、完整 QueryInfo 或私有环境日志。
