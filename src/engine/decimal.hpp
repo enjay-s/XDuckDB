@@ -11,7 +11,9 @@ using UnsignedWide = unsigned __int128;
 // 以下函数只处理未缩放 DECIMAL 整数和 Trino VARBINARY 状态中的 128 位补码。
 // 调用方必须先校验精度、刻度和溢出合同，不把浮点舍入混入 DECIMAL 路径。
 UnsignedWide bits(Int128 value);
+// 从 Trino VARBINARY 中的 128 位补码位模式恢复 DECIMAL 整数，不解释为浮点。
 Int128 from_bits(UnsignedWide value);
+// 把无符号位模式转换为有符号 128 位值，供舍入和溢出检查使用。
 Wide signed_value(Int128 value);
 // 判断有符号高位表示是否处于 precision 个十进制位允许的绝对值范围。
 bool fits_decimal(Int128 value, std::uint8_t precision);

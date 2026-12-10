@@ -7,6 +7,7 @@ namespace xduckdb::engine {
 
 // 表名和查询由执行器生成，列名固定为 c0、c1 等。
 std::string column_name(std::size_t channel);
+// 读取一个 DuckDB chunk 并按输出布局复制为投影行；返回值拥有独立内存，可在 chunk 销毁后使用。
 iceberg::ProjectedRows read_projection_chunk(duckdb_data_chunk chunk, const std::vector<protocol::BlockType>& layout);
 void write_projection_chunk(duckdb_data_chunk chunk, const protocol::ProjectionPage& columns,
                             std::size_t start, std::size_t count);

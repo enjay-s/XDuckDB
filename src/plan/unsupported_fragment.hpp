@@ -10,6 +10,7 @@ namespace xduckdb::plan {
 // 后者仍按同步 HTTP 400 拒绝，避免把非法请求伪装成执行失败。
 class UnsupportedFragment : public std::invalid_argument {
 public:
+    // message 只描述可公开的计划能力边界，不携带请求体、凭据或内部连接信息。
     explicit UnsupportedFragment(std::string message)
         : std::invalid_argument(std::move(message)) {}
 };

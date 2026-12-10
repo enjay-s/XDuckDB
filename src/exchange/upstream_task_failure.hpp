@@ -14,6 +14,7 @@ namespace xduckdb::exchange {
 // XDuckDBUpstreamTaskFailure，并继续映射为 REMOTE_TASK_ERROR / 65542。
 class UpstreamTaskFailure : public std::runtime_error {
 public:
+    // 保存已经过 Task 身份和终态核验的错误名与脱敏消息，供下游映射原始错误码。
     UpstreamTaskFailure(std::string error_name, std::string message)
         : std::runtime_error(std::move(message)), error_name_(std::move(error_name)) {}
 

@@ -13,6 +13,7 @@ namespace xduckdb::task {
 // 按 steady_clock 到期时间调度作业。队列容量由调用方的 Task 准入和去重约束。
 class Executor {
 public:
+    // 启动固定数量的调度线程；线程在 stop() 前持续等待到期作业。
     explicit Executor(std::size_t threads);
     // 析构等价于先 stop()，等待工作线程退出后再释放调度队列。
     ~Executor();

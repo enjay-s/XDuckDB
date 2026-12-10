@@ -263,6 +263,7 @@ private:
     void record_remote_input(const RemoteInput& input, const RemotePage& response, std::size_t body_size);
     // 登记一个 Producer/Buffer 输入的诊断槽位；重复输入复用同一槽位，超过上限时截断明细但不阻断执行。
     std::optional<std::size_t> register_exchange_input(const protocol::RemoteSplit& input);
+    // 记录首个输出页的生产时间；partition 为空时记录 Task 级时间，否则记录指定输出分区。
     void record_first_output(TaskTime* partition);
     // 根据 Join 索引、左右输入和计划宽度推导输出通道号，供诊断和页布局校验使用。
     static std::size_t join_channel(const RemoteInput& input);

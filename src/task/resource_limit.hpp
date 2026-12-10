@@ -11,6 +11,7 @@ public:
     // kind 用于把异常映射到 Worker 的可观测错误码和运维分类。
     enum class Kind { worker_memory, duckdb_memory, duckdb_spill, upstream_memory, upstream_spill };
     using std::runtime_error::runtime_error;
+    // kind 标明资源 owner，message 由调用方脱敏；异常只用于状态映射，不记录凭据或完整查询数据。
     ResourceLimitExceeded(std::string message, Kind kind)
         : std::runtime_error(message), kind_(kind) {}
 

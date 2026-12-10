@@ -11,6 +11,7 @@ namespace xduckdb::exchange {
 // 由 Task 锁串行保护。每页只保存一份，所有消费者从 token 0 开始。
 class BroadcastBuffer {
 public:
+    // 创建共享广播页存储；limit 是所有消费者共同保留页的字节上限，必须为正数。
     explicit BroadcastBuffer(std::size_t limit);
 
     // 校验新增输出缓冲配置是否符合广播合同；不修改消费者状态。
