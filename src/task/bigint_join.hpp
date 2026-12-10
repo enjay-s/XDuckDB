@@ -18,11 +18,14 @@ class BigintJoin {
 public:
     // 在 Task 拥有的 DuckDB 连接上创建 Join 状态；connection 必须在对象生命周期内有效。
     BigintJoin(_duckdb_connection* connection, const plan::BigintJoinPlan& plan);
-    // 释放 Join 临时表和 pipeline 状态；connection 仍由 ScanTask 或其连接 owner 释放。
+    // 释放 Join 临时表和 pipeline 状态；调用方必须先消费完 next() 返回的变长视图。
+    // connection 仍由 ScanTask 或其连接 owner 释放，本对象不负责关闭连接。
     ~BigintJoin();
-    // 向指定侧追加一个投影页；left 区分左输入和右输入。
+    // 向指定侧追加一个投影页；left 区分左输入和右输入。page 在调用返回后可释放，
+    // 广播侧可能被复制到临时表，内部不会保留调用方的 Page 内存。
     void append(bool left, const protocol::ProjectionPage& page);
-    // 变长结果引用 DuckDB chunk，调用方在下一次 next() 前消费。
+    // 推进并取出一批 Join 结果；VARCHAR 视图引用当前 DuckDB chunk，
+    // 调用方必须在下一次 next() 前完成编码或复制。
     std::optional<iceberg::ProjectedRows> next();
 
 private:

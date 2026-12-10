@@ -47,6 +47,12 @@ DuckWorker 同时包含入站 HTTP server 和出站 HTTP client，但二者职�
 
 ## 设计改动落点与 Trino 边界
 
+### 企业级收口状态
+
+当前代码已经把“协议兼容”和“生产替换”分成两个验收层级。`main` 的公开文档、核心头文件合同和聚焦本地 Gate 已覆盖 HTTP 生命周期、TaskUpdate 分层、Page 所有权、Direct Exchange 重试、输出缓冲回收、资源错误映射和停机排空。最新已推送身份是 `2040ec1307f44ca37cb7015b0ffbb4b4885b00f3`，但精确 SHA 的 GitHub Actions 终态、跨物理主机、生产 Catalog/HDFS/真实数据、长稳泄漏和等资源性能仍需独立验收，因此当前结论是“专用 Trino 484 只读集群的高完成度兼容 Worker”，不是无条件企业生产平替。
+
+本章节只记录设计落点和边界。运行状态、Artifact 和测试数字以 [兼容性矩阵](compatibility.md) 与内部证据报告为准；文档提交会触发新的精确 SHA CI，旧 Run 的成功不能迁移到新 SHA。
+
 这套方案的改动全部落在 DuckWorker 进程内。`code/trino` 保持 Trino 484 官方发布提交 `e2d50bb733e193607c44be84ad80ce2430ba1d01`，本地分支为 `codex/trino-484`，工作树干净。DuckWorker 只实现 Trino 484 已公开的 Worker 线协议，不修改 Coordinator 的 SQL 解析、Catalog、优化器、Stage 切分或调度逻辑。
 
 | 设计问题 | DuckWorker 改动落点 | 复用或兼容的 Trino 合同 |

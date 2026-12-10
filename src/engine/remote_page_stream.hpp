@@ -37,6 +37,7 @@ public:
 
     // 创建命名输入通道并登记到 DuckDB 连接状态。
     // layout 是远端 Trino Page 的物理 Block 顺序，channel 区分同一 Fragment 的多路输入。
+    // 通道名称由 channel 决定，析构时会先从连接状态注销，再释放共享状态和响应体。
     RemotePageStream(duckdb_connection connection, std::vector<protocol::BlockType> layout, std::size_t channel = 0);
     // 从 DuckDB 连接状态移除通道并释放当前响应体；不得在 DuckDB 执行该通道时析构。
     ~RemotePageStream();
@@ -52,7 +53,8 @@ public:
     // 接管 Trino 响应体，校验页数并唤醒 DuckDB。
     // projection 为空时使用默认 ProjectionPage 解码；指针由 Task 计划持有并须存活到处理完成。
     void push(std::string body, std::uint64_t page_count, const protocol::PageProjection* projection = nullptr);
-    // 调用方保留字符串存储，直到输入再次进入 waiting 或销毁。
+    // 注入本地 Iceberg 批次。rows 中的字符串视图由调用方保留，直到本通道再次进入
+    // waiting、push 下一批或对象销毁；不得在 DuckDB 仍可能读取时释放底层扫描缓冲。
     void push(iceberg::ProjectedRows rows);
     // 所有上游结束后封闭输入，并唤醒仍在等待的 DuckDB 算子。
     void finish();

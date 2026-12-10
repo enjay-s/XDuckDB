@@ -206,28 +206,42 @@ private:
     struct ScanConnection;
     struct JoinExecution;
     struct GroupedRemoteAggregation;
+    // 单个输出分区的生产队列和背压状态。buffer 保存已发布页，pending 保存尚未成功写入的编码页。
     struct Output {
         Output(std::size_t capacity, std::size_t page_limit) : buffer(capacity), limit(page_limit) {}
         exchange::ResultBuffer buffer;
+        // 单页序列化上限；超过该值的完整页仍允许发布，但后续批次需按字节阈值拆分。
         std::size_t limit;
+        // 已编码但还未进入 ResultBuffer 的页；ResultBuffer 容量不足时保留到下一次 flush。
         struct Page {
             std::string bytes;
             std::size_t rows;
         };
         std::deque<Page> pending;
+        // 生产端是否已 finish；closed 只表示本 Task 不再向该分区追加页，不代表消费者已读完。
         bool closed = false;
     };
+    // 一个 RemoteSplit 在当前 Task 中的取页游标、实例身份和重试计时。
+    // token 是下一次请求位置，instance 随生产者 Task 重试更新；网络请求期间不持有 Task 锁。
     struct RemoteInput {
         protocol::RemoteSplit split;
+        // Join 执行器使用的左右侧标记，仅用于选择消费路径和诊断。
         bool left = false;
         std::uint64_t token = 0;
+        // 最近一次成功响应核验出的生产者实例；空值表示尚未建立实例。
         std::string instance;
+        // 连续传输失败的起点；成功响应清空，超过无进展阈值后转换为 Task 失败。
         std::optional<std::chrono::steady_clock::time_point> transport_failure_since;
+        // 退避后的最早重试时间，调度器不得提前发起请求。
         std::chrono::steady_clock::time_point retry_at{};
+        // 该输入在专用 Join 执行器中的通道或侧别索引。
         std::size_t join_index = 0;
+        // ScanTiming.inputs 的诊断槽位；超过上限后允许为空并截断明细。
         std::optional<std::size_t> timing_index;
+        // 多路分组远端聚合中的输入槽位；普通 RemoteSource 不使用。
         std::optional<std::size_t> grouped_input;
     };
+    // 一次后台取页尝试的结果及异常。failure 保存可跨锁传递的异常，由 Task 在锁内统一分类。
     struct RemoteResponse {
         RemoteInput input;
         RemoteFetch fetch;
