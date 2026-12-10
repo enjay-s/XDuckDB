@@ -1782,9 +1782,13 @@ void parquet(duckdb_connection connection)
         "root":{"@type":"tableScan","id":"17","updateTarget":false,
             "outputSymbols":[{"name":"id","type":"bigint"}],
             "table":{"catalogHandle":"lake:normal:example","connectorHandle":{
-                "tableType":"DATA","formatVersion":2,"limit":null,"nameMappingJson":null,
+                "tableType":"DATA","formatVersion":2,"limit":null,
+                "nameMappingJson":"{\"fields\":[{\"names\":[\"id\"],\"field-id\":17}]}",
                 "enforcedPredicate":{"columnDomains":[]},"unenforcedPredicate":{"columnDomains":[]},
-                "storageProperties":{}
+                "storageProperties":{
+                    "schema.name-mapping.default":"[{\"names\":[\"id\"],\"field-id\":17}]",
+                    "write.format.default":"PARQUET","write.parquet.compression-codec":""
+                }
             }},
             "assignments":{"6|bigint|id":{"type":"bigint","baseType":"bigint","path":[],
                 "baseColumnIdentity":{"id":17,"typeCategory":"PRIMITIVE"}}}
@@ -1792,12 +1796,38 @@ void parquet(duckdb_connection connection)
     })";
     const auto schema_plan = [&](std::string_view field_properties) {
         auto with_schema = fragment;
-        const std::string marker = "\"storageProperties\":{}";
+        const std::string marker = "\"storageProperties\":{";
         const std::string schema = R"("tableSchemaJson":"{\"type\":\"struct\",\"fields\":[{\"id\":17,\"type\":\"long\",)" +
-            std::string(field_properties) + R"(}]}","storageProperties":{})";
+            std::string(field_properties) + R"(}]}","storageProperties":{)";
         with_schema.replace(with_schema.find(marker), marker.size(), schema);
         return xduckdb::plan::decode_bigint_scan_plan(with_schema, "lake:normal:example");
     };
+    auto reject_storage_properties = [&](const std::string& properties) {
+        auto request = fragment;
+        const std::string marker = "\"storageProperties\":{";
+        const auto begin = request.find(marker);
+        const auto value_begin = begin + marker.size();
+        auto depth = 1;
+        auto value_end = value_begin;
+        while (depth > 0) {
+            if (request[value_end] == '{') {
+                ++depth;
+            } else if (request[value_end] == '}') {
+                --depth;
+            }
+            ++value_end;
+        }
+        request.replace(begin, value_end - begin, "\"storageProperties\":" + properties);
+        try {
+            xduckdb::plan::decode_bigint_scan_plan(request, "lake:normal:example");
+        } catch (const std::invalid_argument&) {
+            return;
+        }
+        throw std::runtime_error("Unsupported Iceberg storage properties were accepted");
+    };
+    reject_storage_properties(R"({"write.format.default":"ORC"})");
+    reject_storage_properties(R"({"unknown.property":"value"})");
+    reject_storage_properties(R"({"write.format.default":42})");
     require(schema_plan(R"(\"required\":false)").columns.at(0).missing_is_null &&
             !schema_plan(R"(\"required\":true)").columns.at(0).missing_is_null &&
             !schema_plan(R"(\"required\":false,\"initial-default\":42)").columns.at(0).missing_is_null,

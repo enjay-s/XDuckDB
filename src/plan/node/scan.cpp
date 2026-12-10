@@ -13,6 +13,35 @@ using protocol::decode_scalar_block;
 using protocol::decode_variable_block;
 using protocol::require_empty_scalar_block;
 
+// 校验 Trino 484 REST Catalog 透传的表级存储属性。读路径以每个 split 的 fileFormat 和
+// Parquet footer 为准，因此这里只确认不会把默认数据文件改成非 Parquet，并拒绝无法安全
+// 忽略的未知写入属性。属性值必须是字符串，避免把异常协议形态静默当成可忽略元数据。
+void validate_storage_properties(yyjson_val* storage)
+{
+    if (!storage || yyjson_is_null(storage)) {
+        return;
+    }
+    if (!yyjson_is_obj(storage)) {
+        throw std::invalid_argument("Unsupported Iceberg storage properties");
+    }
+    std::size_t index, count;
+    yyjson_val *key, *value;
+    yyjson_obj_foreach(storage, index, count, key, value) {
+        const auto name = value_string(key, "storage property name");
+        const auto property_value = value_string(value, "storage property value");
+        if (name == "write.format.default") {
+            if (property_value != "PARQUET") {
+                throw std::invalid_argument("Unsupported Iceberg storage properties");
+            }
+        } else if (name == "schema.name-mapping.default" || name == "write.parquet.compression-codec") {
+            // 这两个属性只描述列名映射提示或写入压缩设置；当前扫描仍按 field ID 和
+            // Parquet footer 读取，因此保留字符串合同但不改变执行计划。
+        } else {
+            throw std::invalid_argument("Unsupported Iceberg storage properties");
+        }
+    }
+}
+
 // 校验扫描句柄属于当前 Catalog、是 Iceberg v2 DATA 表且存储格式为 Parquet。
 yyjson_val* read_only_iceberg_handle(yyjson_val* scan, std::string_view catalog_id,
                                      std::optional<std::uint64_t> row_limit)
@@ -20,21 +49,16 @@ yyjson_val* read_only_iceberg_handle(yyjson_val* scan, std::string_view catalog_
     const auto table = property(scan, "table");
     const auto handle = property(table, "connectorHandle");
     if (string_field(table, "catalogHandle") != catalog_id ||
-        string_field(handle, "tableType") != "DATA" || uint_field(handle, "formatVersion") != 2 ||
-        present(handle, "nameMappingJson")) {
-        throw std::invalid_argument("Expected an Iceberg v2 data table without name mapping");
+        string_field(handle, "tableType") != "DATA" || uint_field(handle, "formatVersion") != 2) {
+        throw std::invalid_argument("Expected an Iceberg v2 data table");
     }
+    // Trino 484 会在 REST Catalog 表句柄里携带 nameMappingJson。当前执行层仍只按 Iceberg field ID
+    // 绑定 Parquet 顶层列；如果实际文件缺少 field ID，Parquet schema 校验会失败，不在此处误判支持按名字补 ID。
     // Iceberg 484 仅用此提示裁剪 split 规划。显式 LimitNode 仍负责输出行数。
     if (present(handle, "limit") && (!row_limit || uint_field(handle, "limit") != *row_limit)) {
         throw std::invalid_argument("Iceberg pushed limit does not match the bound LimitNode");
     }
-    const auto storage = yyjson_obj_get(handle, "storageProperties");
-    if (storage && !yyjson_is_null(storage) &&
-        (!yyjson_is_obj(storage) ||
-         (yyjson_obj_size(storage) != 0 &&
-          (yyjson_obj_size(storage) != 1 || string_field(storage, "write.format.default") != "PARQUET")))) {
-        throw std::invalid_argument("Unsupported Iceberg storage properties");
-    }
+    validate_storage_properties(yyjson_obj_get(handle, "storageProperties"));
     return handle;
 }
 
