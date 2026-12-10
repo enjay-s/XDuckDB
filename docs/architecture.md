@@ -45,6 +45,29 @@ DuckWorker 同时包含入站 HTTP server 和出站 HTTP client，但二者职�
 
 回环回放模式把 Task 路由固定为 `/v1/task/local`，不启用注册模式的内部 JWT 流程。注册模式使用 `/v1/task/{taskId}`，并由 `TrinoNode` 校验入站 JWT、TLS 和 Exchange 主机白名单。
 
+## 设计改动落点与 Trino 边界
+
+这套方案的改动全部落在 DuckWorker 进程内。`code/trino` 保持 Trino 484 官方发布提交 `e2d50bb733e193607c44be84ad80ce2430ba1d01`，本地分支为 `codex/trino-484`，工作树干净。DuckWorker 只实现 Trino 484 已公开的 Worker 线协议，不修改 Coordinator 的 SQL 解析、Catalog、优化器、Stage 切分或调度逻辑。
+
+| 设计问题 | DuckWorker 改动落点 | 复用或兼容的 Trino 合同 |
+|---|---|---|
+| 进程启动和依赖装配 | [`main.cpp`](../src/server/main.cpp) 的 `main()` | 命令行只配置 DuckDB、Catalog、端口、资源、TLS 和功能开关。 |
+| 入站 Worker API | [`local_worker.cpp`](../src/server/local_worker.cpp) 的 `serve_local()` | `/v1/info`、`/v1/memory`、`/v1/task/{taskId}`、status、results、ACK 和 DELETE。 |
+| 节点发现和内部认证 | [`trino_node.cpp`](../src/server/trino_node.cpp) 的 `TrinoNode::announce()` | Trino `/v1/announce`、内部 JWT、节点版本 `484` 和 TLS 配置。 |
+| TaskUpdate 协议解码 | [`task_update.cpp`](../src/protocol/task_update.cpp) 的 `decode_iceberg_task_update()` | `TaskUpdateRequest`、`PlanFragment`、`splitAssignments`、`outputIds` 和凭据字段。 |
+| Fragment 绑定和能力分类 | [`fragment.cpp`](../src/plan/fragment.cpp) 与 `src/plan/{node,expression,function,operator,type}` | Trino PlanNode、Expression、Function、Operator、TypeSignature 和 OutputLayout。 |
+| Split 准入和增量合并 | [`split_queue.cpp`](../src/task/split_queue.cpp) 的 `SplitQueue::apply()` | Iceberg split 与 `RemoteSplit` 的形状、去重、封口和分区归属。 |
+| Task 执行和状态机 | [`scan_task.cpp`](../src/task/scan_task.cpp) 的 `ScanTask::update()`、`step()` 和 `fetch_remote_page()` | TaskInfo、TaskStatus、`REMOTE_TASK_ERROR`、错误码和 Task 实例身份。 |
+| Page 编解码 | [`bigint_page.cpp`](../src/protocol/bigint_page.cpp) 与 [`result_http.hpp`](../src/protocol/result_http.hpp) | Trino Block 物理编码、单 Page 布局和 `application/x-trino-pages` framing。 |
+| Direct Exchange 客户端 | [`direct_exchange_client.cpp`](../src/exchange/direct_exchange_client.cpp) 的 `fetch_remote()` | Trino Direct Exchange GET、token、响应头、EOS、ACK 和 DELETE。 |
+| 输出缓冲 | [`result_buffer.cpp`](../src/exchange/result_buffer.cpp) 与 [`broadcast_buffer.cpp`](../src/exchange/broadcast_buffer.cpp) | `ResultBuffer` 的固定分区、ARBITRARY 和 BROADCAST 消费者合同。 |
+| Iceberg 读取 | `src/iceberg/` 与 [`parquet_scan.cpp`](../src/iceberg/parquet_scan.cpp) | Iceberg v2、Parquet 字段 ID、split 范围、position delete 和分区值。 |
+| DuckDB 执行适配 | `src/engine/` 与 `src/task/` | DuckDB 是本地执行引擎，不暴露给 SQL 客户端，也不改变 Coordinator 生成的计划语义。 |
+
+没有 Trino 侧补丁时，Coordinator 仍按原版流程生成计划并向 DuckWorker 下发任务。DuckWorker 能接入的前提是它对 Trino 484 线协议、Page 字节布局、错误码和输出缓冲语义保持兼容。超出当前白名单的 Fragment 会在注册模式形成稳定的 `FAILED` Task，不会静默返回错误结果。
+
+因此“不改 Trino 也能支持”的准确含义是，不改 Trino 源码即可接入已冻结的 Trino 484 专用只读集群。它不表示任意 Trino 版本、任意 Connector 或任意 SQL 形态都已兼容。升级 Trino 版本时必须重新取得真实 TaskUpdate、Page oracle 和端到端路由证据。
+
 ## 目录职责
 
 | 目录 | 职责 |
