@@ -1008,6 +1008,10 @@ int serve_local(duckdb_database database, std::string catalog_id,
             response.set_content("Task execution failed", "text/plain");
         }
     });
+    // POST 是 TaskUpdate 的唯一写入入口。首包在登记锁内完成 Task ID/容量检查、
+    // 实例选择和 TaskEntry 构造；构造函数解码并绑定 Fragment，同时应用首批 split。
+    // 已登记 Task 则在 Task 锁内调用 ScanTask::update()，复用首包计划并原子应用增量。
+    // 这里只负责登记和版本推进，真正的调度在锁外由 TaskScheduler 执行。
     server.Post(route, [&](const Request& request, Response& response) {
         const auto id = task_id(request);
         if (node) validate_task_id(id);
