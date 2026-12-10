@@ -44,6 +44,26 @@
 
 企业级覆盖不以“每个函数都有注释”为目标，而以协议、并发、资源和生命周期关键路径无合同盲区为目标。新增模块或改变所有权边界时，应在同一变更中补齐对应合同。
 
+## 关键入口合同索引
+
+| 入口 | 必须让调用方直接确认的合同 |
+|---|---|
+| `protocol::decode_iceberg_task_update()` | 输入 `string_view` 只在调用内使用；返回的 `TaskUpdate` 拥有 Fragment 和 split 字符串；不发起网络或文件访问；畸形请求抛 `invalid_argument`。 |
+| `protocol::decode_output_buffers()` | 只解析 `outputIds` 合同；非广播消费者必须连续、封口且从 0 开始；广播消费者可独立编号但初始 token 为 0。 |
+| `protocol::decode_query_memory_limit()` | 无 Session 覆盖时返回节点默认额度；非法内存量不回退为无限额度；`resource_overcommit=true` 才允许使用节点容量。 |
+| `plan::decode_bigint_scan_plan()` | 输入 Fragment 是已复制字符串；返回计划复制符号、常量、精度和字符串；JSON 合同错误与 `UnsupportedFragment` 分开。 |
+| `plan::detail::decode_expression()` | `yyjson_val*` 和类型视图只在绑定调用内有效；`ScalarExpression` 只保存通道、枚举和常量副本。 |
+| `plan::detail::aggregate_call()` | `AggregateCall` 是绑定中间态，`input_type`、`result_type` 和 `argument` 不得逃逸到长期计划。 |
+| `exchange::ResultBuffer` | 内部 mutex 保护 token、页队列和字节预算；GET 隐式 ACK；`destroy()` 不等消费者，调用方必须先排除并发读取。 |
+| `exchange::BroadcastBuffer` | 共享页只存一份；回收水位取所有未关闭消费者的最小 token；`abort()` 立即终止所有消费者。 |
+| `exchange::fetch_remote()` | 同步一次有界 HTTP GET；返回 `RemotePage.body` 归调用方；失败响应先核验 TaskStatus，协议身份不匹配直接抛异常。 |
+| `task::ScanTask` | 对象自身无锁，`TaskEntry::mutex` 是唯一串行点；`timing()` 引用不能跨锁保存；远端 HTTP 等待期间释放状态锁。 |
+| `engine::QueryPipeline` | 连接由外部持有且晚于 pipeline；`output()` 的字符串视图只在当前 chunk/下一次推进前有效。 |
+| `engine::RemotePageStream` | `State` 持有响应 body 和页视图；DuckDB 执行与取页替换通过状态锁协调；析构前不得仍有 DuckDB 读取。 |
+| `iceberg::ParquetScan` | 连接由调用方持有并串行使用；`next_columns()` 返回的变长视图在下一次读取或析构前有效。 |
+
+新增公开函数时，如果它返回借用视图、接受 `yyjson_val*`、管理 C API 句柄、执行阻塞 I/O 或改变共享缓冲水位，头文件注释必须至少覆盖所有权、异常和锁三项。简单 getter 可以只写语义，避免复述函数名。
+
 ## 验收边界
 
 本文件只约束注释和可恢复的代码合同。它不证明任意 Trino 版本、Connector、HDFS、生产 Catalog、跨物理主机、长稳、等资源性能或安全审计已经通过。这些 Gate 以 [企业发布准出清单](release-readiness.md) 和精确提交的 CI/Artifact 证据为准。

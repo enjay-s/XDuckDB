@@ -7,7 +7,9 @@ namespace xduckdb::plan::detail {
 
 // 连续 Project 的赋值链在 Fragment 绑定期间有效。
 struct ProjectionScope {
+    // assignments 指向当前 Fragment JSON 中的赋值数组，不拥有 yyjson 文档。
     yyjson_val* assignments;
+    // source 指向上游 Project 的作用域；指针链只在本次绑定调用及其 Fragment 文档存活期内有效。
     const ProjectionScope* source;
 };
 

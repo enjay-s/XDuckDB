@@ -13,8 +13,10 @@ inline constexpr std::string_view decimal_avg_id = "avg(decimal(p,s)):decimal(p,
 // 聚合调用的绑定中间态；字符串视图和 yyjson 指针只在 Fragment 绑定调用内有效。
 struct AggregateCall {
     GroupedAggregationPlan::Aggregate::Kind kind;
+    // input_type/result_type 是 Fragment JSON 中的类型名视图，只在 aggregate_call() 调用链内用于签名比较。
     std::string_view input_type;
     std::string_view result_type;
+    // argument 指向 Fragment JSON 的聚合参数节点；调用方不得保存该指针到长期计划。
     yyjson_val* argument;
 };
 
