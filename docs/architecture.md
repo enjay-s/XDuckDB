@@ -49,7 +49,7 @@ DuckWorker 同时包含入站 HTTP server 和出站 HTTP client，但二者职�
 
 ### 企业级收口状态
 
-当前代码已经把“协议兼容”和“生产替换”分成两个验收层级。`main` 的公开文档、核心头文件合同和聚焦本地 Gate 已覆盖 HTTP 生命周期、TaskUpdate 分层、Page 所有权、Direct Exchange 重试、输出缓冲回收、资源错误映射和停机排空。阅读时应以 `git rev-parse HEAD`、远端 `main` 读回和该精确 SHA 的 GitHub Actions 终态为准；本文不复制会随提交快速变化的 Run 编号。精确 SHA 的 CI 终态、跨物理主机、生产 Catalog/HDFS/真实数据、长稳泄漏和等资源性能仍需独立验收，因此当前结论是“专用 Trino 484 只读集群的高完成度兼容 Worker”，不是无条件企业生产平替。
+当前代码已经把“协议兼容”和“生产替换”分成两个验收层级。`main` 的公开文档、核心头文件合同和聚焦本地 Gate 已覆盖 HTTP 生命周期、TaskUpdate 分层、Page 所有权、Direct Exchange 重试、输出缓冲回收、资源错误映射和停机排空。阅读时应以 `git rev-parse HEAD`、远端 `main` 读回和该精确 SHA 的 GitHub Actions 终态为准；本文不复制会随提交快速变化的 Run 编号。精确 SHA 的 CI 终态、跨物理主机、生产 Catalog/HDFS/真实数据、长稳泄漏和等资源性能仍需独立验收，因此当前结论是“专用 Trino 484 只读集群的高完成度兼容 Worker”，不是无条件企业生产平替。完整 Gate、证据身份和灰度顺序见 [企业发布准出清单](release-readiness.md)。
 
 本章节只记录设计落点和边界。运行状态、Artifact 和测试数字以 [兼容性矩阵](compatibility.md) 与内部证据报告为准；文档提交会触发新的精确 SHA CI，旧 Run 的成功不能迁移到新 SHA。
 

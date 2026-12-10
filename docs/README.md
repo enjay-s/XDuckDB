@@ -13,6 +13,7 @@
 | 判断 Trino、Iceberg、类型、算子和交换能力 | [兼容性矩阵](compatibility.md) |
 | 逐项核对表达式、函数、运算符、类型、窗口和算子边界 | [计划能力矩阵](capability-matrix.md) |
 | 定位 TaskUpdate、Fragment、表达式、函数、运算符和类型解析 | [TaskUpdate 与计划解析合同](plan-parsing.md) |
+| 按企业准出 Gate 核对 CI、Artifact、正确性、资源、安全和灰度 | [企业发布准出清单](release-readiness.md) |
 | 部署、资源、排障、排空和滚动替换 | [部署与运维](operations.md) |
 | 定位源码、扩展表达式/函数/算子/类型和选择回归 | [开发指南](../CONTRIBUTING.md) |
 | 私下报告漏洞和核对部署安全边界 | [安全政策](../SECURITY.md) |
