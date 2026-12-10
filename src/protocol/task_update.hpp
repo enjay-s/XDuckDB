@@ -55,6 +55,7 @@ struct TaskUpdate {
 };
 
 struct OutputBuffers {
+    // Trino pipelined output buffer 的分配方式；类型决定消费者编号和 token 水位语义。
     enum class Type { partitioned, arbitrary, broadcast };
     Type type;
     std::uint64_t version;

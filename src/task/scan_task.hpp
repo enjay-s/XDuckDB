@@ -26,6 +26,7 @@ struct _duckdb_database;
 
 namespace xduckdb::task {
 
+// Task 对外可观测状态。只有四个终态允许资源释放和最终 TaskInfo 发布。
 enum class ScanState { waiting_for_input, running, ready_for_remote, waiting_for_scan,
                        blocked_on_output, draining, finished, canceled, aborted, failed };
 
@@ -47,7 +48,9 @@ struct RemotePage {
 };
 
 struct RemoteFetch {
+    // page 有值时承载一次协议响应；nullopt 可表示正常空轮询，也可携带可重试传输原因。
     std::optional<RemotePage> page;
+    // 脱敏后的重试类别，仅用于诊断和退避；空字符串表示没有可分类的传输失败。
     std::string retry_reason;
     // 可重试响应携带的新实例；空字符串表示继续使用当前实例和 token。
     std::string retry_instance{};
@@ -59,6 +62,7 @@ using TaskTime = std::optional<std::chrono::steady_clock::time_point>;
 inline constexpr std::size_t max_timed_exchange_inputs = 16;
 
 struct ExchangeInputTiming {
+    // 单个 RemoteSplit 的请求、响应、输入和 EOS 时间线；时间点为空表示对应阶段未发生。
     std::string producer;
     std::uint32_t buffer;
     TaskTime available;
@@ -72,6 +76,7 @@ struct ExchangeInputTiming {
 };
 
 struct ScanTiming {
+    // Task 级执行计时。各阶段时间可重叠或累计，不能直接相加当作墙钟耗时。
     std::chrono::nanoseconds parquet{0};
     std::chrono::nanoseconds partition_encode{0};
     std::chrono::nanoseconds fetch{0};

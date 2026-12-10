@@ -9,6 +9,7 @@
 
 namespace xduckdb::task {
 
+// 从队列取出的一个待执行 split；plan_node 指向 Fragment 中已绑定的来源节点。
 struct WorkItem {
     std::string plan_node;
     protocol::Split split;

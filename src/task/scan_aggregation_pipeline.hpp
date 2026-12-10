@@ -28,6 +28,7 @@ std::optional<std::string> bind_partial_scan_input(const plan::GroupedAggregatio
     std::string_view relation);
 
 struct ScanAggregationPlan {
+    // 扫描聚合绑定结果：可下推查询约束、输出 Trino Block 布局和专用 pipeline 构造合同。
     // query 包含可下推的 Parquet 约束，output 是 Trino 聚合结果的物理布局。
     iceberg::ParquetQuery query;
     std::vector<protocol::BlockType> output;

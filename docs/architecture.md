@@ -74,6 +74,21 @@ DuckWorker 同时包含入站 HTTP server 和出站 HTTP client，但二者职�
 
 因此“不改 Trino 也能支持”的准确含义是，不改 Trino 源码即可接入已冻结的 Trino 484 专用只读集群。它不表示任意 Trino 版本、任意 Connector 或任意 SQL 形态都已兼容。升级 Trino 版本时必须重新取得真实 TaskUpdate、Page oracle 和端到端路由证据。
 
+## 关键方案取舍
+
+企业级架构评审需要同时保留目标方案、备选方案和拒绝理由。以下决策描述当前代码的真实边界，不把未来增强写成已实现能力。
+
+| 决策 | 当前选择 | 比较过的方案 | 选择理由与代价 |
+|---|---|---|---|
+| Coordinator 与 Worker 边界 | 复用原版 Trino 484 Coordinator，DuckWorker 只实现 Worker 线协议。 | 修改 Trino，把计划直接编译成 DuckDB SQL；另建独立 SQL 网关。 | 不改 Trino 可保留解析、Catalog、优化、权限和调度合同，降低跨版本分叉。代价是必须逐 Fragment 兼容 Trino JSON、Block 和错误语义，能力由真实计划样本驱动。 |
+| 计划解析结构 | 分成协议解码、Fragment 绑定和执行 lowering 三层，按节点、表达式、函数、运算符、类型分类。 | 建立单一 `PlanParser` 或通用函数注册表；直接把 Fragment JSON 转成 DuckDB SQL。 | 三层边界能分别管理 JSON 生命周期、Trino 签名和执行所有权。代价是没有一个按名称分发的总 Parser，新增能力需要沿真实调用链补齐绑定和测试。 |
+| 执行引擎 | 在 C++ Worker 进程内嵌固定版本 DuckDB，同时保留专用 Join、聚合、排序、窗口和扫描路径。 | 只使用 DuckDB SQL；只实现专用 C++ 算子。 | 内嵌 DuckDB 可复用 Parquet、类型、聚合、溢写和 pipeline 能力，专用路径覆盖 Trino 中间状态和 Direct Exchange。代价是必须显式管理 DuckDB 连接、chunk 视图、内存预算和开关化 pipeline。 |
+| Task 状态与迁移 | Task、split、DuckDB 连接、临时表和 token 水位归原 Worker 进程，不做在途迁移。 | 把 Task 状态外置并支持 Worker 接管；由 Coordinator 重放整个 Task。 | 当前方案生命周期简单，能保证 Page、字符串视图和执行状态一致。代价是 `retry-policy=NONE` 下 Worker 掉线会使在途查询失败，只能保证替代 Worker 承接新查询。 |
+| 输出交换 | 兼容 Trino ResultBuffer、BroadcastBuffer、Direct Exchange token、ACK 和 DELETE。 | 自定义更简单的 Worker 间协议；只支持 Coordinator 拉取结果。 | 兼容 Trino 484 的调度和交换路径，允许 DuckWorker 与原版 Worker 混跑。代价是必须处理 token 回退、失败水位、实例 identity、白名单和 EOS 清理。 |
+| 安全与传输 | 复用 Trino 内部 JWT，支持可选 TLS 和 Exchange peer IPv4 白名单，对象存储凭据由部署注入。 | 自签认证体系；在协议中传递长期对象存储密钥。 | 与 Trino 内部通信模型一致，避免把 Catalog 凭据下发到 Worker 或写入日志。代价是生产密钥管理、证书 SAN、truststore 和网络策略仍需目标环境验收。 |
+| 验证策略 | 用真实 Trino 484 TaskUpdate、Java Page oracle、Java Worker 差分、双 Worker Compose 和 Artifact 内容断言分层验证。 | 只做单元测试或只看 HTTP 200。 | 协议兼容性必须由真实计划和字节布局证明。代价是 CI 成本高，且单机 fixture 不能替代跨主机、生产数据和长稳验收。 |
+| 文档与注释合同 | 架构、HTTP、计划解析、能力矩阵和发布准出分文档维护，公开头文件说明所有权、生命周期、异常和锁边界。 | 把所有结论集中在一个长篇 README；只给函数加一行名称复述。 | 新 Agent 可以按调用链恢复事实，评审能区分稳定合同和实现细节。代价是需要链接 Gate、token 等价审计和定期核对代码锚点。 |
+
 ## 目录职责
 
 | 目录 | 职责 |

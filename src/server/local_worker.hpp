@@ -22,6 +22,7 @@ inline constexpr std::size_t retained_task_limit = 4096;
 inline constexpr std::size_t max_hash_output_buffer_bytes = 16 * 1024 * 1024;
 
 struct ShutdownConfig {
+    // 停机信号集合、在途 Task 排空期限和 HTTP/调度资源清理宽限。
     sigset_t signals;
     std::chrono::seconds grace;
     std::chrono::seconds drain_timeout;

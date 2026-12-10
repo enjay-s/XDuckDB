@@ -6,8 +6,8 @@
 
 namespace xduckdb::engine {
 
+// 单个远端输入通道的帧切分、解码、chunk 展开和行数统计，用于诊断而不是资源计费。
 struct RemotePageWork {
-    // 单个远端输入通道的帧切分、解码、chunk 展开和行数统计，用于诊断而不是资源计费。
     std::chrono::nanoseconds framing{0};
     std::chrono::nanoseconds decode{0};
     std::chrono::nanoseconds chunk{0};
@@ -65,6 +65,8 @@ private:
     std::shared_ptr<State> state_;
 };
 
+// 将一个远端输入通道和一条 DuckDB SQL 绑定为串行执行管线。
+// input 的响应体由 RemotePageStream 持有，output 视图只在当前 step/output 周期有效。
 class RemoteQueryPipeline {
 public:
     // 为一条 SQL 同时创建指定布局的 RemoteSource 输入和输出校验管线。

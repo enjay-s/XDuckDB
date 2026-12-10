@@ -5,6 +5,7 @@
 
 namespace xduckdb::task {
 
+// DECIMAL PARTIAL/FINAL 累加器。内部保存未缩放整数、128 位溢出进位和非空计数。
 class DecimalSum {
 public:
     // 从扫描或远端批次中按 DecimalPartialPlan 累加未缩放值。

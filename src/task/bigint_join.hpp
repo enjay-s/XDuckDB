@@ -34,6 +34,7 @@ private:
 };
 
 struct JoinPipelinePlan {
+    // Join pipeline 的 SQL、来源通道、输出布局和可选聚合下推标记。
     // SQL 和来源通道由绑定层生成，plan_ 在 JoinPipeline 生命周期内保持有效。
     std::string sql;
     std::vector<plan::JoinInput> sources;
@@ -50,6 +51,8 @@ struct JoinPipelinePlan {
                                                std::int64_t unique_id_base = 0, bool final_aggregation = false);
 };
 
+// 多条 RemoteSource 输入与一条 DuckDB Join SQL 的组合执行器。
+// 调用方必须串行推进 step/output，并在下次推进前消费输出中的字符串视图。
 class JoinPipeline {
 public:
     // 按绑定计划创建多路 RemoteSource 和一条 DuckDB Join 查询。

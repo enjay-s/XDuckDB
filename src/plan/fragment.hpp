@@ -79,6 +79,7 @@ struct GroupedAggregationPlan {
         bool short_decimal_input = false;
     };
     struct Output {
+        // 输出通道类型；expression 可将输入通道转换为聚合结果或最终投影。
         BlockType type;
         std::size_t channel;
         std::optional<ScalarExpression> expression;
@@ -109,6 +110,7 @@ struct GroupedRemoteInput {
 };
 
 struct ProjectionBinding {
+    // type 是输出通道的 Trino Page Block 类型；expression 为空表示直接引用输入通道。
     BlockType type;
     std::optional<ScalarExpression> expression;
 };

@@ -7,6 +7,7 @@ struct _duckdb_database;
 
 namespace xduckdb::task {
 
+// 多生产者有序归并、排序或 TopN 执行器。输出视图归内部 DuckDB chunk 或有界归并状态所有。
 class OrderedProjection {
 public:
     // database 用于需要 DuckDB 临时排序能力的路径；为空时使用进程内有界归并。

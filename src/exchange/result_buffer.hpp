@@ -20,11 +20,13 @@ struct ReadResult {
 };
 
 struct ResultAcknowledgements {
+    // 已确认前缀累计回收的字节数；时间范围只覆盖首次到末次 ACK，不表示消费者处理耗时。
     std::uint64_t bytes = 0;
     std::optional<std::chrono::steady_clock::time_point> first;
     std::optional<std::chrono::steady_clock::time_point> last;
 };
 
+// 单个分区的有序页缓冲。token 是单调消费位置，读取和显式 ACK 都可以推进连续前缀。
 class ResultBuffer {
 public:
     // max_buffered_bytes 是未确认页的硬预算，必须为正数；单页超过预算或总空间不足时按背压/协议错误处理。

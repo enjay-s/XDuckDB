@@ -42,7 +42,9 @@ public:
 
 private:
     struct Consumer {
+        // 该消费者下一次应读取的 token；ACK 只推进自己的位置，不直接删除共享页。
         std::uint64_t token = 0;
+        // 关闭后不再参与全局回收水位，也不能继续读取或 ACK。
         bool closed = false;
     };
     // 按 id 获取消费者状态；未知 id 抛 out_of_range。重放旧配置时允许懒登记已确认的新消费者。

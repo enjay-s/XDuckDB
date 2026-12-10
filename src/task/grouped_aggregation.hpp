@@ -7,6 +7,7 @@ struct _duckdb_database;
 
 namespace xduckdb::task {
 
+// 分组聚合执行器。它拥有聚合状态和必要的 DuckDB 临时资源，不保存输入页中的字符串视图。
 class GroupedAggregation {
 public:
     // 根据已绑定的分组聚合计划创建本地聚合状态；database 用于需要共享 DuckDB 资源的路径。

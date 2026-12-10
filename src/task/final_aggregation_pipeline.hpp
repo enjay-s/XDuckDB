@@ -6,6 +6,7 @@
 
 namespace xduckdb::task {
 
+// 最终聚合 pipeline 的 SQL、上游中间 Block 布局和最终输出投影。
 struct FinalAggregationPlan {
     // sql 消费 RemoteSource 状态列，intermediate 是上游 Trino Block 布局，output 描述最终投影。
     std::string sql;

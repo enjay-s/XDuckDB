@@ -31,6 +31,7 @@ struct ScanRange {
     ExpressionConstant upper;
     bool include_lower;
     bool include_upper;
+    // 常量已在绑定层复制；空下界或上界表示该方向无约束，调用方不得把它解释成 NULL。
 };
 
 struct ScanDomain {
