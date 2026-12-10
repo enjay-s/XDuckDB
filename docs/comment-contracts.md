@@ -56,12 +56,17 @@
 | `plan::detail::aggregate_call()` | `AggregateCall` 是绑定中间态，`input_type`、`result_type` 和 `argument` 不得逃逸到长期计划。 |
 | `exchange::ResultBuffer` | 内部 mutex 保护 token、页队列和字节预算；GET 隐式 ACK；`destroy()` 不等消费者，调用方必须先排除并发读取。 |
 | `exchange::BroadcastBuffer` | 共享页只存一份；回收水位取所有未关闭消费者的最小 token；`abort()` 立即终止所有消费者。 |
+| `exchange::ResultBuffer::buffered_bytes()` / `first_token()` / `acknowledgements()` | 都是锁内快照；字节数只覆盖序列化 Page，ACK 时间只描述前缀回收，不代表消费者处理耗时。 |
+| `exchange::BroadcastBuffer::has_consumer()` / `consumer()` / `push()` / `drained()` | Task 锁内使用；未封口可懒登记消费者，push 失败时页面所有权不转移，drained 必须同时满足最终封口和全部已知消费者关闭。 |
 | `exchange::fetch_remote()` | 同步一次有界 HTTP GET；返回 `RemotePage.body` 归调用方；失败响应先核验 TaskStatus，协议身份不匹配直接抛异常。 |
 | `task::ScanTask` | 对象自身无锁，`TaskEntry::mutex` 是唯一串行点；`timing()` 引用不能跨锁保存；远端 HTTP 等待期间释放状态锁。 |
 | `engine::QueryPipeline` | 连接由外部持有且晚于 pipeline；`output()` 的字符串视图只在当前 chunk/下一次推进前有效。 |
 | `engine::RemotePageStream` | `State` 持有响应 body 和页视图；DuckDB 执行与取页替换通过状态锁协调；析构前不得仍有 DuckDB 读取。 |
+| `engine::RemotePageStream::waiting()` / `retained_page_bytes()` / `work()` | 分别返回等待点、body 字节和累计处理计时的锁内快照；`work()` 不含 HTTP 传输等待。 |
 | `iceberg::ParquetScan` | 连接由调用方持有并串行使用；`next_columns()` 返回的变长视图在下一次读取或析构前有效。 |
 | `task::Executor` | 调度锁只保护到期作业队列；回调在锁外执行，`stop()` join 已出队回调，不延长 Task 或连接所有权。 |
+| `task::Executor::stop()` / `submit()` | `stop()` 幂等、清空未开始作业并 join 工作线程；停止后的 submit 静默丢弃，调用方不能依赖停机后延迟回调执行。 |
+| `engine::matches()` | 私有 ScanDomain 行过滤必须保留 NULL 的 `null_allowed` 语义和每个区间端点的开闭边界。 |
 | `exchange::fetch_remote()` | 一次调用只做一次有界 GET；重试、退避和 token 推进留在 `ScanTask`，返回 body 归 `RemotePage`。 |
 | `plan::BigintScanPlan` | 长期计划只保存复制值和类型枚举，不保存 `yyjson_val*`、`string_view` 或 HTTP body 指针。 |
 
