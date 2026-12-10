@@ -37,6 +37,7 @@ inline bool terminal(ScanState state)
 }
 
 // 一次远端取页的协议结果。page 为空表示正常空轮询或可重试传输失败，不表示 EOS。
+// 成功页的 body 已归 RemotePage 所有；调用方可在释放 state lock 后写入 RemotePageStream。
 // retry_reason 保存脱敏后的重试类别；retry_instance 非空时要求后续使用新的生产者实例。
 struct RemotePage {
     std::string instance;

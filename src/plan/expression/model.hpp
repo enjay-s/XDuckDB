@@ -8,7 +8,8 @@ using protocol::Int128;
 
 using ExpressionConstant = std::variant<std::monostate, Int128, std::string>;
 
-// 日期为 epoch days，DECIMAL 为未缩放整数。模型持有常量，输入通道引用执行时的批次。
+// 日期为 epoch days，DECIMAL 为未缩放整数。模型持有常量副本，channel 只引用执行时批次中的输入位置。
+// 该模型是 Fragment 绑定后的长期计划，不得保存 yyjson_val、string_view 或 HTTP body 指针。
 struct ScalarExpression {
     enum class Op { input, constant, equal, less, less_equal, multiply, conjunction, disjunction,
                     negate, is_null, in, searched_case, add, subtract, cast, divide_round, year, like, divide_decimal,

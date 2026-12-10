@@ -12,8 +12,8 @@ namespace xduckdb::plan {
 using protocol::BlockType;
 using protocol::Scalar;
 
-// Join 的一侧输入绑定。fragment 用于匹配 RemoteSplit 的 producer Stage，
-// width/layout 用于校验远端 Trino Page 的物理列顺序。
+// Join 的一侧输入绑定。fragment 是已复制的 producer Fragment ID，用于匹配 RemoteSplit 的 producer Stage；
+// width/layout 用于校验远端 Trino Page 的物理列顺序。字符串均归 BigintScanPlan 所有。
 struct JoinInput {
     std::string node;
     std::string fragment;
