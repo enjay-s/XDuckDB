@@ -18,7 +18,7 @@ R63 [`4ed324f`](https://github.com/enjay-s/XDuckDB/commit/4ed324f10efc0195fdffab
 
 R52 的 [XDuckDB `67f3ce6`](https://github.com/enjay-s/XDuckDB/commit/67f3ce6a95b9a6291426a5e5d4469e21d389880c) 与 Run [48464081601](https://github.com/enjay-s/XDuckDB/actions/runs/48464081601) 是更早的公开证据。该提交的三个 Job 均成功，Artifact digest 已核对，覆盖 tiny TPC-H q01–q22、REST/S3 SF1 q01–q22、SF1 四并发 32 次查询、probes、post-load q06、双 Worker native-compose 和 Java Page/结果对照。`67f3ce6` 相对 `48d0fd4` 只增加安全、贡献和治理文档，产品代码树没有差异。历史结论保留用于审计，当前能力判定以 `aeef417` 的 CI/Artifact 为准，并以 R56 作为最近产品代码能力扩展基线。
 
-[XDuckDB `3f86cb4`](https://github.com/enjay-s/XDuckDB/commit/3f86cb41840714972431d337cfe68ea16746dfdc) 是计划对象所有权注释基线。其 Run [48455215239](https://github.com/enjay-s/XDuckDB/actions/runs/48455215239) 的三个 Job 均成功，三件 Artifact 的 digest 已逐项核对；R45 相对 R41 只补充计划对象和远端页所有权注释，R41 只补充计划解析文档。该身份用于解释注释合同的历史落点，当前注释合同以 R63/R64 及其精确 CI 身份为准。
+[XDuckDB `3f86cb4`](https://github.com/enjay-s/XDuckDB/commit/3f86cb41840714972431d337cfe68ea16746dfdc) 是计划对象所有权注释基线。其 Run [48455215239](https://github.com/enjay-s/XDuckDB/actions/runs/48455215239) 的三个 Job 均成功，三件 Artifact 的 digest 已逐项核对；R45 相对 R41 只补充计划对象和远端页所有权注释，R41 只补充计划解析文档。该身份用于解释注释合同的历史落点，当前注释合同以 `aeef417` 及其精确 CI 身份为准。
 
 [XDuckDB `8655b8e`](https://github.com/enjay-s/XDuckDB/commit/8655b8eb1975cac47f0e59af9e4d43f74c5496e0) 是 Direct Exchange token gap 合同的历史验证基线。其 Run [48416431714](https://github.com/enjay-s/XDuckDB/actions/runs/48416431714) 中三个 Job 均成功，公开制品包含 TPC-H tiny 与 SF1 REST/Iceberg 对照的 q01–q22 结果，以及 q18 的 Java 与 XDuckDB `EXCEEDED_LOCAL_MEMORY_LIMIT` 错误对照。
 
