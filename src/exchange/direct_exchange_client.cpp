@@ -11,6 +11,8 @@ namespace {
 
 using namespace duckdb_httplib_openssl;
 
+// 瞬时状态只说明本次 GET 没有取得可消费 Page。调用方必须保留原 token 和 instance，
+// 由 ScanTask 按 25 ms 左右的退避重试；连续无进展计时由 Task 层维护。
 // 这些状态表示传输瞬时失败或上游暂时不可用；调用方保留 token 并按 Task 退避策略重试。
 bool transient_page_status(int status)
 {
@@ -19,6 +21,7 @@ bool transient_page_status(int status)
 
 // 把一次失败压缩成不含地址、query、实例或响应正文的可观测原因；空响应对应连接层错误。
 // 返回的 retry_reason 只进入 Task 脱敏诊断，不用于决定协议分支。
+// instance 仅在响应头给出新的生产者实例时由调用链更新；空字符串表示沿用旧实例。
 task::RemoteFetch retry_request(const char* operation, const Result& response, std::string instance = {})
 {
     // 只保留固定的操作名和传输类别，避免把请求地址或响应正文带入 QueryInfo。
@@ -28,6 +31,8 @@ task::RemoteFetch retry_request(const char* operation, const Result& response, s
 
 // 读取生产者状态并抽取已验证的错误分类，避免把上游完整失败报文透传到本节点日志。
 // Task ID、实例和终态必须同时匹配；未匹配或错误码未知时收敛为通用 producer failure。
+// 本函数只抛出带稳定分类的异常，不返回“是否失败”的模糊布尔值；这样 fetch_remote()
+// 可以在正常 Page 路径和终态错误路径之间保持单一的异常收敛合同。
 void report_producer_failure(std::string_view body, const std::string& producer, std::string_view instance)
 {
     using namespace duckdb_yyjson;
@@ -75,6 +80,8 @@ task::RemoteFetch fetch_remote(const server::TrinoNode& node, const protocol::Re
                                std::uint64_t token, std::string_view previous_instance, std::size_t request_bytes)
 {
     // 本函数同步执行一次有界 GET，不持有 Task 状态锁。body 先限制累计大小，再交给调用方。
+    // 函数返回的 RemotePage.body 拥有独立内存；调用方在 state_lock 外把它移入
+    // RemotePageStream，随后才推进 token。任何协议或身份错误都抛异常，不返回伪 Page。
     if (!node.allows_exchange(split.host, split.port)) {
         throw std::invalid_argument("RemoteSource endpoint is outside the configured exchange peers");
     }

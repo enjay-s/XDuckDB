@@ -99,6 +99,8 @@ bool node_name(std::string_view name)
 
 // 构造注册客户端并解析 Coordinator、Worker、TLS 和 Exchange 白名单；配置无效时拒绝启动。
 // 构造函数只保存配置和派生密钥，不发起网络请求；网络注册由 announce() 执行。
+// 所有字符串和集合在构造期复制并校验，运行期对象不可变，因此 HTTP 线程、Exchange
+// 取页线程和 JWT 校验可以并发读取；key_ 不暴露给调用方，token() 每次生成短期 JWT。
 TrinoNode::TrinoNode(int coordinator_port, std::string node_id, std::string environment,
                      std::string_view shared_secret, std::string coordinator_host, std::string worker_host,
                      std::string_view exchange_peers, TlsConfig tls)
@@ -148,6 +150,8 @@ TrinoNode::TrinoNode(int coordinator_port, std::string node_id, std::string envi
 }
 
 // 生成 6 分钟有效的 HS256 JWT；claims 只包含节点 ID 和过期时间。
+// token 不携带权限范围或任务 ID；内部网络边界由共享密钥、TLS 和 Exchange 白名单
+// 共同约束。时钟回拨不会延长已签发 token 的有效期，exp 仍按签发时系统时钟计算。
 std::string TrinoNode::token() const
 {
     const auto claims = "{\"sub\":\"" + node_id_ + "\",\"exp\":" + std::to_string(epoch_seconds() + 360) + "}";
@@ -157,6 +161,7 @@ std::string TrinoNode::token() const
 
 // 校验入站 JWT 的签名、算法、过期时间和非空 sub；任何异常输入都返回 false。
 // 签名比较使用定长 CRYPTO_memcmp。解析失败不抛异常，HTTP 层统一映射为 401。
+// 这里必须先比较签名再解析 claims，避免对畸形 token 提前抛出异常或形成差异分支。
 bool TrinoNode::authenticate(std::string_view jwt) const
 {
     if (jwt.size() > 4096) {
@@ -190,6 +195,8 @@ bool TrinoNode::authenticate(std::string_view jwt) const
 }
 
 // 向 Coordinator 发送一次性 /v1/announce；2xx 才视为注册成功，超时固定为 2 秒。
+// 该调用是启动/注册路径上的同步控制面请求，不在 Task 执行锁内调用；失败由 main
+// 或注册重试 owner 决定是否退出，不能把单次失败解释为 Worker 已永久不可注册。
 bool TrinoNode::announce(int worker_port) const
 {
     duckdb_httplib_openssl::Client coordinator(endpoint(coordinator_host_, coordinator_port_));
@@ -217,6 +224,7 @@ std::string TrinoNode::endpoint(const std::string& host, int port) const
 }
 
 // 判断远端 Exchange endpoint 是否在白名单；未配置白名单时只允许回环生产者。
+// 空白名单是单机回环默认合同，不代表允许任意 IPv4；非回环部署必须显式配置 peers。
 bool TrinoNode::allows_exchange(const std::string& host, int port) const
 {
     if (exchange_peers_.empty()) {
