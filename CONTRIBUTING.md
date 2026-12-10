@@ -20,6 +20,7 @@
 | split、文件范围、字段与位置删除 | [iceberg/split.cpp](src/iceberg/split.cpp)、[iceberg/parquet_scan.cpp](src/iceberg/parquet_scan.cpp) |
 | 输出分区、取页、确认和回收 | [exchange/bigint_partition.cpp](src/exchange/bigint_partition.cpp)、[exchange/direct_exchange_client.cpp](src/exchange/direct_exchange_client.cpp)、[exchange/result_buffer.cpp](src/exchange/result_buffer.cpp)、[exchange/broadcast_buffer.cpp](src/exchange/broadcast_buffer.cpp) |
 | 逐项能力边界 | [计划能力矩阵](docs/capability-matrix.md) 按类型、表达式、运算符、函数、窗口、节点和 Exchange 列出支持、条件支持与拒绝项。 |
+| 理解 TaskUpdate 到计划的解析分层 | [TaskUpdate 与计划解析合同](docs/plan-parsing.md) 对照 tls-search Parser 分类，列出所有权、分派顺序和错误分流。 |
 
 参考 `code/tls-search-6.11.2/src/Plan/Trino/Parser` 的分类方式，DuckWorker 不新建同名 Parser 目录，而是把 JSON 解码、计划绑定和执行 lowering 分层保留在现有 owner 中。
 

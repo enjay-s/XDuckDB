@@ -74,6 +74,7 @@ TaskUpdate 没有独立命名为 `PlanParser` 的单一类，解析过程分成�
 计划绑定异常分成两类。JSON、Task ID、输出缓冲、凭据和增量更新合同错误仍在 HTTP 层同步返回 `400`。`plan::UnsupportedFragment` 表示 Fragment 已被识别但当前算子或函数语义未实现；在 Trino 注册模式下，HTTP 层用专用 `TaskEntry` 登记终态 `FAILED`，再返回 `200 TaskInfo`。该终态的 `TaskStatus` 使用 `XDuckDBUnsupportedFragment` 和 `REMOTE_TASK_ERROR` / `65542`，后续 GET 保持同一错误码。本地回放模式不注册 Coordinator，因此继续让异常以 `400` 暴露给开发者。
 
 详细字段合同见 [开发指南](../CONTRIBUTING.md#taskupdate-调用链)。
+解析分层、`PlanParser` 命名边界、表达式/函数/运算符/类型分类和错误分流见 [TaskUpdate 与计划解析合同](plan-parsing.md)。
 
 ## 单个 Task 的生命周期
 

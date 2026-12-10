@@ -1,0 +1,163 @@
+# TaskUpdate 与计划解析合同
+
+本文回答 DuckWorker 如何解析 Trino 484 的 `TaskUpdateRequest`、`PlanFragment`、表达式、函数、运算符和类型。代码中没有一个名为 `PlanParser` 的总类，因为协议解码、计划绑定和执行 lowering 是三个不同合同。把它们混在同一个 Parser 中会让 JSON 生命周期、Trino 语义和 DuckDB 执行选择互相耦合。
+
+能力清单以 [计划能力矩阵](capability-matrix.md) 为准，HTTP 状态和响应头以 [HTTP 接口合同](api.md) 为准，线程和资源所有权以 [架构与执行合同](architecture.md) 为准。
+
+## 分层结论
+
+| 层 | 入口 | 输入 | 输出 | 失败类型 |
+|---|---|---|---|---|
+| HTTP 接入 | [`local_worker.cpp`](../src/server/local_worker.cpp) 的 `serve_local()` | HTTP body、路径、认证头 | 原始请求上下文和 Task 响应 | `400`、`401`、`404`、`503` |
+| 协议解码 | [`task_update.cpp`](../src/protocol/task_update.cpp) 的 `decode_iceberg_task_update()` | `TaskUpdateRequest` JSON | 自有 `TaskUpdate`，复制 Fragment 和 split 字段 | `std::invalid_argument` |
+| 输出缓冲解码 | 同文件 `decode_output_buffers()` | `outputIds` JSON | `OutputBuffers` | `std::invalid_argument` |
+| Fragment 绑定 | [`fragment.cpp`](../src/plan/fragment.cpp) 的 `decode_bigint_scan_plan()` | 已复制的 Fragment JSON | `BigintScanPlan` | `invalid_argument` 或 `UnsupportedFragment` |
+| 分类绑定 | `src/plan/node`、`expression`、`function`、`operator`、`type` | `yyjson_val*` 和符号布局 | 内部表达式、节点计划和 Block 类型 | 同上 |
+| 执行 lowering | [`scan_task.cpp`](../src/task/scan_task.cpp)、`src/task`、`src/engine` | `BigintScanPlan` 和运行时 split | DuckDB pipeline、专用算子和 Trino Page | 资源、协议或执行异常 |
+
+`decode_iceberg_task_update()` 返回的 `TaskUpdate` 拥有 `fragment` 字符串和 split 中的路径、主机、凭据形态字段。它不保留 HTTP body 或 yyjson 文档指针。`decode_bigint_scan_plan()` 在单次调用内读取 JSON 并生成 `BigintScanPlan`，该计划复制需要长期保存的符号、常量、精度、分区和字符串，不保存 `yyjson_val*`。
+
+## 完整解析链
+
+```text
+POST /v1/task/{taskId}
+  -> local_worker.cpp 读取并限制请求体
+  -> 校验 JWT、Task ID 和请求模式
+  -> decode_iceberg_task_update(body)
+       -> 校验 tableCredentials / extraCredentials
+       -> 校验 dynamicFilterDomains、exchangeEncryptionKey、speculative
+       -> 复制 fragment 为独立字符串
+       -> splitAssignments
+            -> Iceberg split: read_split()
+            -> Remote split: read_remote_split()
+  -> decode_output_buffers(outputIds)
+  -> 新 Task: ScanTask 构造
+       -> read_plan()
+       -> decode_bigint_scan_plan(fragment, catalogId)
+            -> 读取 outputPartitioningScheme 和 outputLayout
+            -> 分派 root:
+                 Output -> Limit / TopN / Project / Join / Aggregation / Window / RemoteSource / TableScan
+                 -> expression/parser.cpp
+                 -> function/scalar.cpp 或 function/aggregate.cpp
+                 -> operator/binary.cpp
+                 -> type/mapping.cpp
+       -> ScanTask::update(firstUpdate)
+  -> SplitQueue::apply()
+  -> TaskScheduler
+  -> ScanTask::step() 或 fetch_remote_page()
+```
+
+后续 `POST /v1/task/{taskId}` 通常没有 `fragment`。HTTP 层复用已登记的 `ScanTask` 和首包绑定结果，只把新的 split、`noMoreSplits` 或输出缓冲版本交给 `ScanTask::update()`。如果后续请求重发 Fragment，协议层要求其序列化内容与首包一致。
+
+## 为什么没有 PlanParser
+
+参考 `code/tls-search-6.11.2/src/Plan/Trino/Parser` 的分类方式，DuckWorker 保留同样的分类边界，但没有复制一套空壳目录或通用注册框架。
+
+| Trino Parser 分类 | DuckWorker 合同入口 | 不做什么 |
+|---|---|---|
+| `PlanNode/` | [`src/plan/node`](../src/plan/node) | 不为所有 Trino 节点建立空实现，只绑定当前执行器能证明语义的节点形态。 |
+| `Expression/` | [`expression/parser.cpp`](../src/plan/expression/parser.cpp) 和 [`engine/expression_evaluator.cpp`](../src/engine/expression_evaluator.cpp) | 不把任意 Trino AST 直接交给 DuckDB SQL，先绑定类型和输入通道。 |
+| `Function/` | [`function/scalar.cpp`](../src/plan/function/scalar.cpp)、[`function/aggregate.cpp`](../src/plan/function/aggregate.cpp) | 不做完整函数注册表，只登记有精确签名和执行实现的白名单。 |
+| `Operator/` | [`operator/binary.cpp`](../src/plan/operator/binary.cpp) | 不依赖函数名猜测语义，逐项校验 `$operator$...`、类型和 DECIMAL 精度。 |
+| `Aggregation/` | [`node/aggregation.cpp`](../src/plan/node/aggregation.cpp)、聚合函数和 `src/task` | 不把 PARTIAL 状态、FINAL 合并和输出类型混为一层。 |
+| `TypeSignature` / SourceSchema | [`type/mapping.cpp`](../src/plan/type/mapping.cpp)、[`protocol/bigint_page.cpp`](../src/protocol/bigint_page.cpp) | 不把 DuckDB 类型当作 Trino 逻辑类型，也不把物理 Block 当作逻辑类型。 |
+| `OutputLayoutParser` | `decode_output_buffers()`、[`node/ordering.cpp`](../src/plan/node/ordering.cpp) | 不接受与计划分区不匹配的缓冲布局。 |
+| `PlanNodeParser` 总入口 | `decode_bigint_scan_plan()` | 名称保留 `BigintScan` 历史，实际是所有受支持 Fragment 的统一绑定入口。 |
+
+这个结构使新增能力可以沿“真实计划样本 -> 签名绑定 -> 执行合同 -> Page 对照”扩展，而不是只增加一个按名称分发的 Parser。
+
+## Fragment 顶层分派
+
+`decode_bigint_scan_plan()` 先读取 `outputPartitioningScheme`、`outputLayout`、`partitioning.handle.function` 和 `bucketToPartition`，然后才看根节点。这样节点绑定器一开始就能知道输出是 `SINGLE`、`HASH`、`ROUND_ROBIN` 还是 `BROADCAST`。
+
+根节点按当前实现顺序识别：
+
+1. `Output`：校验输出符号与分区布局一致后进入 `source`。
+2. `Limit`：要求单缓冲 `SINGLE`，交给 `decode_limit()`。
+3. `AssignUniqueId`：绑定 BIGINT 唯一列，再检查源节点是否为受支持 Join。
+4. `TopN`：要求单缓冲，交给 `decode_top_n()`。
+5. `RemoteProjection` / Exchange：绑定 RemoteSource、排序和投影。
+6. `Window`：交给 `bind_window()`，校验窗口函数、帧、分区和排序。
+7. `Aggregation`：优先尝试分组聚合，再尝试 DECIMAL SUM 状态和普通 BIGINT 聚合。
+8. `Project` / `Filter` / `Join`：剥离不改变语义的投影和过滤，再绑定 Join。
+9. `TableScan` 或带扫描域的过滤节点：交给 `bind_scan()`。
+
+分派顺序不是公开 API 合同。扩展时必须用真实 Fragment 确认节点嵌套，不能只依据 `@type` 名称判断。
+
+## 表达式解析合同
+
+表达式入口是 `decode_expression(node, declared_type, inputs, depth, scope)`。
+
+- `node` 是当前 Fragment JSON 中的 yyjson 值，只在解码调用内有效。
+- `declared_type` 是父节点要求的 Trino 类型，返回类型必须与它一致。
+- `inputs` 是当前输入布局，符号名通过 `numeric_channel()` 映射为执行通道。
+- `depth` 限制递归深度，当前上限为 12。
+- `scope` 表示连续 Project 的 assignment 链，用于把上游符号展开到真实表达式。
+
+已绑定的表达式形态包括列引用、常量、CAST、AND/OR/NOT、IS NULL、IN、SEARCHED CASE、COALESCE、LIKE、SUBSTRING、YEAR、LEAST/GREATEST，以及白名单标量 call。常量会复制到 `ScalarExpression`，列引用绑定为通道编号；类型名称和部分 JSON 派生字符串仍由 Fragment 文档或已复制计划中的类型信息保证。
+
+`expression_type()` 用于读取 call、case、coalesce 和逻辑节点的静态返回类型。它返回 `string_view`，调用方必须在 Fragment JSON 存活期内使用，不能保存到 `BigintScanPlan` 之外的长生命周期对象。
+
+## 函数和运算符合同
+
+### 标量函数
+
+`decode_scalar_call()` 同时检查 Trino function ID、签名返回类型、参数数量和参数类型。DuckDB 中存在同名函数不构成兼容理由。例如 `year(date)` 必须绑定 `year(date):bigint`，`substring` 必须保留 Trino 的起始位置和长度语义。
+
+### 聚合函数
+
+`function/aggregate.cpp` 区分普通聚合签名和 PARTIAL 状态。`count`、`sum(bigint)`、`sum(decimal)`、`avg(decimal)`、`bool_or`、`min/max` 等只能按已验证签名进入专用状态或 DuckDB 聚合路径。`DISTINCT`、`FILTER`、`ORDER BY` 和未知聚合不按名称猜测。
+
+### 运算符
+
+`operator/binary.cpp` 处理 Trino 的 `$operator$...` ID。比较运算符负责同类型和可排序性，算术运算符负责 DECIMAL precision/scale、溢出和舍入。扫描下推只接受实现层能直接转换的比较形态，不能把所有表达式都下推到 Parquet 扫描。
+
+## 类型的三种表示
+
+扩展类型时必须分别处理：
+
+| 表示 | 位置 | 要回答的问题 |
+|---|---|---|
+| Trino 逻辑类型 | Fragment `type`、function signature | 精度、刻度、NULL、比较和函数签名是什么。 |
+| Iceberg 物理类型 | `iceberg/projection.hpp`、`type/mapping.cpp` | Parquet 如何存储，字段 ID 和分区值如何解码。 |
+| Trino Page Block | `protocol/bigint_page.cpp`、`block_type()` | Page 使用什么数组编码，字节序、宽度和 NULL 位图如何处理。 |
+
+例如 `DATE` 和 `INTEGER` 可以共享 `INT_ARRAY`，但逻辑比较、函数和日期语义不同。DECIMAL `p <= 18` 使用 `LONG_ARRAY`，`p > 18` 使用 `INT128_ARRAY`，执行层还要处理独立进位和溢出。只让 C++ 编译通过不能证明类型正确。
+
+## 错误分流
+
+| 异常 | 典型触发点 | 注册模式行为 | 本地回放行为 |
+|---|---|---|---|
+| `std::invalid_argument` | JSON 损坏、字段类型错误、Task ID/planNode 不匹配、缓冲编号非法、split 边界错误 | 首包同步 `400`，或在 Task 状态中记录合同错误 | 同步 `400` |
+| `plan::UnsupportedFragment` | Fragment 可识别，但节点、函数、运算符、类型或帧语义未实现 | 创建终态 `FAILED` Task，返回 `200 TaskInfo`，错误为 `REMOTE_TASK_ERROR` / `65542` 和 `XDuckDBUnsupportedFragment` | 抛出并由回放 HTTP 层返回 `400` |
+| `std::runtime_error` / 资源异常 | JSON 序列化失败、DuckDB/OOM、spill、远端失败 | 映射为 Task 失败和对应 Trino 错误码 | 由测试报告记录 |
+
+这个分流很重要。畸形请求是调用方合同错误，应返回 `400`；计划形态未实现是 Worker 能力缺口，Trino Coordinator 需要通过 TaskStatus 看到稳定终态，而不是把首包 HTTP 错误当成可随意重试的传输失败。
+
+## split 和输出缓冲
+
+Iceberg split 在 `read_split()` 中校验 Catalog handle、`planNodeId`、Parquet 格式、加密字段、文件范围、spec ID、分区 Block 和 position delete 预算。`bind_partition_values()` 再用 Fragment 中的 partition spec 把 Block 绑定到 Iceberg field ID，并检查 partition domain 约束。
+
+Remote split 在 `read_remote_split()` 中校验 `RemoteSplit`、`direct` exchange、producer Task ID、IPv4 host、端口、结果路径和 buffer 编号。协议解码只验证形状，真正连接前还要经过 `TrinoNode` 的 peer/TLS 白名单。
+
+`decode_output_buffers()` 要求 pipelined 输出有类型、版本、封口标记和连续消费者编号。非广播输出必须是从 0 开始的连续编号；广播允许按消费者登记独立 token。计划要求的 HASH key 数量、bucket mapping 和分区函数还会在 Fragment 入口二次校验。
+
+## 调试一个解析失败
+
+1. 保留对应 QueryId、Stage、Task ID 和首个失败 Task，不保存完整凭据或大响应到公开文档。
+2. 用原版 Trino 484 的 `EXPLAIN (TYPE DISTRIBUTED)` 和真实 `TaskUpdateRequest` 复现，确认 Fragment 来自当前版本。
+3. 看 HTTP 响应或 TaskStatus 的错误类型。`400` 优先查 JSON 字段和合同；`XDuckDBUnsupportedFragment` 查能力矩阵。
+4. 从根 `@type` 沿 `source`、`sources`、`assignments` 定位节点，再看表达式 `@type` 和 function signature。
+5. 对 DECIMAL、DATE、INTEGER 和 VARBINARY 同时核对逻辑类型、Iceberg 类型和 Page Block。
+6. 用 `tests/replay_trino_scan.py` 或聚焦 CTest 固定请求，再运行 Python 差分和双 Worker E2E。
+
+## 新增计划形态的验收顺序
+
+1. 取得真实 Trino 484 Fragment 和 split，不手工猜测 JSON。
+2. 在对应 `plan/node`、`expression`、`function`、`operator` 或 `type` 中增加精确绑定。
+3. 在执行层明确字符串视图、常量副本、连接、Page 和 buffer 的所有权。
+4. 同时添加接受和拒绝用例，覆盖 NULL、空结果、重复行、类型精度、分区路由、EOS 和错误码。
+5. 运行聚焦 CTest、`tests/tpch_result_comparison.py` 和相关 TPC-H/双 Worker 场景。
+6. 更新 [能力矩阵](capability-matrix.md)，把“条件支持”的限制写全。
+
+没有真实 Fragment、Page oracle 或端到端差分的分支，只能标为实现中或 `PARTIAL`，不能写成已兼容。

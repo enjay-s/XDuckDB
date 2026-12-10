@@ -6,6 +6,7 @@ XDuckDB 的目标是在原版 Trino Coordinator 下运行独立的 C++ Worker。
 |---|---|
 | 初次运行 | [双 Worker 容器演示](#容器演示)、[从源码构建](#从源码构建和验证) |
 | 理解架构 | [架构与执行合同](docs/architecture.md) |
+| 定位 TaskUpdate 和计划解析 | [TaskUpdate 与计划解析合同](docs/plan-parsing.md) |
 | 查询 HTTP 合同 | [HTTP 接口参考](docs/api.md) |
 | 查询环境变量和资源边界 | [配置参考](docs/configuration.md) |
 | 评估替换 | [版本、数据与协议兼容性](docs/compatibility.md) |
