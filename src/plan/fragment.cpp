@@ -1,5 +1,6 @@
 // PlanFragment 顶层绑定入口。它读取输出分区合同，再按根节点类型分派到具体节点绑定器。
-// 返回的 string_view 均指向调用方持有的 Fragment JSON，调用期间不能释放输入文档。
+// 本函数在内部持有 yyjson 文档；绑定器返回的短期 string_view 只允许在本次调用内使用，
+// 最终 BigintScanPlan 必须复制全部长期字符串、标量和表达式常量。
 
 #include "plan/fragment.hpp"
 

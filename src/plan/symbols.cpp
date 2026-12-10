@@ -1,5 +1,6 @@
 // PlanFragment symbol 的读取和唯一通道绑定。
-// yyjson 节点归属于 TaskUpdate 文档，本层只保存 string_view，调用期间文档必须存活。
+// 本层返回的 ScanSymbol/string_view 是绑定期视图，只允许在 yyjson 文档存活期间使用；
+// 写入 BigintScanPlan 的名称和类型必须复制为 std::string，不能把这些视图带入 Task 执行期。
 
 #include "plan/symbols.hpp"
 

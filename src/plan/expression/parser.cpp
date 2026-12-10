@@ -38,7 +38,7 @@ std::string_view expression_type(yyjson_val* node, unsigned depth)
 }
 
 // 递归解码一个表达式节点，并把 reference 绑定到当前输入符号布局或投影作用域。
-// 成功时返回自有常量和子表达式的 ScalarExpression；类型名称、函数 ID 等视图仍借用当前 Fragment 文档。
+// 成功时返回自有常量和子表达式的 ScalarExpression；类型名称、函数 ID 等短期视图只在本次绑定中借用。
 // 深度、分支数量或声明类型不一致时抛出 invalid_argument，由上层统一归类为计划不支持或请求合同错误。
 ScalarExpression decode_expression(yyjson_val* node, std::string_view type,
                                    const std::vector<ScanSymbol>& inputs, unsigned depth, const ProjectionScope* scope)

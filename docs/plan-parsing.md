@@ -96,7 +96,7 @@ POST /v1/task/{taskId}
 
 已绑定的表达式形态包括列引用、常量、CAST、AND/OR/NOT、IS NULL、IN、SEARCHED CASE、COALESCE、LIKE、SUBSTRING、YEAR、LEAST/GREATEST，以及白名单标量 call。常量会复制到 `ScalarExpression`，列引用绑定为通道编号；类型名称和部分 JSON 派生字符串仍由 Fragment 文档或已复制计划中的类型信息保证。
 
-`expression_type()` 用于读取 call、case、coalesce 和逻辑节点的静态返回类型。它返回 `string_view`，调用方必须在 Fragment JSON 存活期内使用，不能保存到 `BigintScanPlan` 之外的长生命周期对象。
+`expression_type()` 用于读取 call、case、coalesce 和逻辑节点的静态返回类型。它返回 `string_view`，只允许在 `decode_bigint_scan_plan()` 的当前绑定调用内使用；`BigintScanPlan` 和 `ScalarExpression` 不保存该视图，长期类型信息必须转换为枚举、精度或 `std::string`。
 
 ## 函数和运算符合同
 

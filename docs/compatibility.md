@@ -4,15 +4,17 @@ XDuckDB 在原版 Trino 484 的专用只读集群中替换计算 Worker。客户
 
 ## 验证基线
 
-当前产品能力的公开验证基线为 [XDuckDB `67f3ce6`](https://github.com/enjay-s/XDuckDB/commit/67f3ce6a95b9a6291426a5e5d4469e21d389880c)。该提交的 GitHub Actions Run [48464081601](https://github.com/enjay-s/XDuckDB/actions/runs/48464081601) 中 `test`、`java-reference` 和 `native-compose` 三个 Job 均成功，三件 Artifact 的 digest 已逐项核对。公开制品内容覆盖 tiny TPC-H q01–q22、REST/S3 SF1 q01–q22、SF1 四并发 32 次查询、tiny/SF1 probes、post-load q06、双 Worker native-compose 和 Java Page/结果对照。`67f3ce6` 相对已验证产品基线 `48d0fd4` 只增加安全、贡献和治理文档，`src/`、构建脚本、CI 工作流和测试代码没有差异，因此产品树结论与 R48 精确身份一致；治理文件本身不改变运行能力。该基线仍固定 [Trino 484](https://github.com/trinodb/trino/releases/tag/484) 和 DuckDB `d54cbbe3df17e8e5ce68312f483b4155836112aa`。
+当前产品能力的公开验证基线为 [XDuckDB `82cec68`](https://github.com/enjay-s/XDuckDB/commit/82cec68ecef6d3be9b6b829a154fc31ed6edb197)。该提交的 GitHub Actions Run [48502179008](https://github.com/enjay-s/XDuckDB/actions/runs/48502179008) 中 `test`、`java-reference` 和 `native-compose` 三个 Job 均成功，三件 Artifact 的 size 与 SHA256 digest 已逐项核对。公开制品内容覆盖 TPC-H SF1 q01–q22、REST/S3 与 JDBC/Iceberg 差分、布尔列、集合运算、LIMIT、双 Worker native-compose、排空退出码、资源限额和 Java Page/结果对照。R56 还在当前产品树上执行了 Release 增量构建和 5 项 CTest，全部通过；本地 TPC-H Python 探针中的 `FAIL_ENGINE_PATH`、超时和 `OK` 等混杂输出属于既有 Runner 环境/路径探针结果，不能替代公开 CI 的终态结论。该基线固定 [Trino 484](https://github.com/trinodb/trino/releases/tag/484) 和 DuckDB `d54cbbe3df17e8e5ce68312f483b4155836112aa`。
 
-[XDuckDB `3f86cb4`](https://github.com/enjay-s/XDuckDB/commit/3f86cb41840714972431d337cfe68ea16746dfdc) 是计划对象所有权注释基线。其 Run [48455215239](https://github.com/enjay-s/XDuckDB/actions/runs/48455215239) 的三个 Job 均成功，三件 Artifact 的 digest 已逐项核对；R45 相对 R41 只补充计划对象和远端页所有权注释，R41 只补充计划解析文档。该身份用于解释注释合同的历史落点，当前能力判定应以 `67f3ce6` 及其后的精确 CI 身份为准。
+R52 的 [XDuckDB `67f3ce6`](https://github.com/enjay-s/XDuckDB/commit/67f3ce6a95b9a6291426a5e5d4469e21d389880c) 与 Run [48464081601](https://github.com/enjay-s/XDuckDB/actions/runs/48464081601) 是更早的公开证据。该提交的三个 Job 均成功，Artifact digest 已核对，覆盖 tiny TPC-H q01–q22、REST/S3 SF1 q01–q22、SF1 四并发 32 次查询、probes、post-load q06、双 Worker native-compose 和 Java Page/结果对照。`67f3ce6` 相对 `48d0fd4` 只增加安全、贡献和治理文档，产品代码树没有差异。历史结论保留用于审计，当前能力判定以 R56 精确 SHA 为准。
+
+[XDuckDB `3f86cb4`](https://github.com/enjay-s/XDuckDB/commit/3f86cb41840714972431d337cfe68ea16746dfdc) 是计划对象所有权注释基线。其 Run [48455215239](https://github.com/enjay-s/XDuckDB/actions/runs/48455215239) 的三个 Job 均成功，三件 Artifact 的 digest 已逐项核对；R45 相对 R41 只补充计划对象和远端页所有权注释，R41 只补充计划解析文档。该身份用于解释注释合同的历史落点，当前能力判定应以 R56 `82cec68` 及其后的精确 CI 身份为准。
 
 [XDuckDB `8655b8e`](https://github.com/enjay-s/XDuckDB/commit/8655b8eb1975cac47f0e59af9e4d43f74c5496e0) 是 Direct Exchange token gap 合同的历史验证基线。其 Run [48416431714](https://github.com/enjay-s/XDuckDB/actions/runs/48416431714) 中三个 Job 均成功，公开制品包含 TPC-H tiny 与 SF1 REST/Iceberg 对照的 q01–q22 结果，以及 q18 的 Java 与 XDuckDB `EXCEEDED_LOCAL_MEMORY_LIMIT` 错误对照。
 
-[XDuckDB `323cd45`](https://github.com/enjay-s/XDuckDB/commit/323cd457d87ad8c13eff68b019b1b1afc4527264) 是更早的历史公开发布基线。其 GitHub Actions Run [48249572527](https://github.com/enjay-s/XDuckDB/actions/runs/48249572527) 已通过三个 Job、SF1 串行 22/22 和四并发 32/32。当前正文还包含该历史基线之后落地的窗口、集合运算、资源错误映射和 token gap 合同；评审当前能力时应以 `67f3ce6` 为准。变更 Trino 版本或 DuckDB gitlink 时，须重新核对任务协议、Block 编解码和真实 Stage 路由。
+[XDuckDB `323cd45`](https://github.com/enjay-s/XDuckDB/commit/323cd457d87ad8c13eff68b019b1b1afc4527264) 是更早的历史公开发布基线。其 GitHub Actions Run [48249572527](https://github.com/enjay-s/XDuckDB/actions/runs/48249572527) 已通过三个 Job、SF1 串行 22/22 和四并发 32/32。当前正文还包含该历史基线之后落地的窗口、集合运算、资源错误映射和 token gap 合同；评审当前能力时应以 R56 `82cec68` 为准。变更 Trino 版本或 DuckDB gitlink 时，须重新核对任务协议、Block 编解码和真实 Stage 路由。
 
-R52 证据闭合 `67f3ce6` 精确提交的公开 CI、Artifact digest 与内容断言、TPC-H 结果和本地合同。后续治理提交若继续改变当前 `main`，必须为新 SHA 重新取得精确 CI；旧 SHA 的成功不能迁移。跨物理主机、生产 Catalog/HDFS/真实数据、长稳与泄漏、完整故障矩阵、等资源性能、滚动升级、自动回滚和独立审批仍需目标环境验收，因此企业生产完全替换状态保持 `PARTIAL`。
+R56 证据闭合 `82cec68` 精确提交的公开 CI、Artifact digest 与内容断言、SF1/TPC-H 结果、双 Worker 与本地 CTest 合同。R52 证据仍可作为历史审计记录，但不能替代 R56 对当前 `main` 的身份绑定。后续提交若改变 `src/`、构建脚本、CI 工作流或测试代码，必须为新 SHA 重新取得精确 CI；注释和文档提交不改变运行能力，但仍应通过聚焦 Gate。跨物理主机、生产 Catalog/HDFS/真实数据、长稳与泄漏、完整故障矩阵、等资源性能、滚动升级、自动回滚、独立审批以及最终镜像漏洞 remediation 仍需目标环境验收，因此企业生产完全替换状态保持 `PARTIAL`。
 
 | 维度 | 已验收的范围 |
 |---|---|

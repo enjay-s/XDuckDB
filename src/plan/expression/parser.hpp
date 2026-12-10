@@ -16,8 +16,9 @@ struct ProjectionScope {
 std::string_view expression_type(yyjson_val* node, unsigned depth = 0);
 
 // 校验声明类型和递归深度，将列引用绑定到输入通道，并复制常量。
-// scope 表示连续 Project 中可引用的上游赋值链；返回的表达式拥有常量副本，
-// 但其中类型名称和 JSON 派生字符串仍由 Fragment 文档或已绑定生命周期保证。
+// scope 表示连续 Project 中可引用的上游赋值链，只在当前绑定调用内有效。
+// 返回的 ScalarExpression 只持有自有常量和长期标量值，不保存 type 或 JSON 派生 string_view；
+// 传入的 type 仅用于本次签名校验。
 ScalarExpression decode_expression(yyjson_val* node, std::string_view type,
                                    const std::vector<ScanSymbol>& inputs, unsigned depth = 0,
                                    const ProjectionScope* scope = nullptr);
