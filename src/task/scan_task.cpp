@@ -60,6 +60,8 @@ std::uint64_t unique_id_prefix(std::string_view task)
 
 plan::BigintScanPlan read_plan(std::string_view first_update, std::string_view catalog_id, bool static_s3)
 {
+    // 这是 TaskUpdate 到 PlanFragment 的实际绑定入口。协议层先把 JSON 复制成自有
+    // fragment 字符串，计划层随后在同一调用中完成根节点分派；不存在独立的 PlanParser 类。
     const auto update = protocol::decode_iceberg_task_update(first_update, catalog_id, static_s3);
     if (!update.fragment) {
         throw std::invalid_argument("The first Trino task update must carry a Fragment");

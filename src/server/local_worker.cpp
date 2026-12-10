@@ -1048,6 +1048,8 @@ int serve_local(duckdb_database database, std::string catalog_id,
                         protocol::decode_query_memory_limit(request.body, query_memory_bytes, exchange_memory_bytes));
                 }
                 try {
+                    // 构造 TaskEntry 会依次完成 TaskUpdate 解码、Fragment 绑定、输出缓冲
+                    // 校验和首批 split 入队。这里不在登记锁内调度，避免网络或执行回调阻塞注册表。
                     task = std::make_shared<TaskEntry>(database, catalog_id, warehouse, request.body, id, buffer_version,
                                                       instance, fetch, s3_prefix, scan_aggregation, final_aggregation,
                                                       join_pipeline, node, port, hash_output_buffer_bytes, node_memory,
@@ -1081,6 +1083,7 @@ int serve_local(duckdb_database database, std::string catalog_id,
         }
         if (!created && !task->ended()) {
             const auto buffer_version = protocol::decode_output_buffers(request.body).version;
+            // 已有 Task 复用首包计划；update() 内部重新解码完整请求并原子应用 split/缓冲变化。
             task->scan.update(request.body);
             task->wire.buffer_version = std::max(task->wire.buffer_version, buffer_version);
             task->changed();
