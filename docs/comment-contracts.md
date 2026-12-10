@@ -43,7 +43,7 @@ python3 tests/comment_token_audit.py /path/to/before/src /path/to/after/src
 
 ```sh
 python3 -m unittest tests.contract_comment_audit_test
-python3 tests.contract_comment_audit.py
+python3 tests/contract_comment_audit.py
 ```
 
 该检查维护 36 个高风险入口的最小合同词，覆盖协议解码、Fragment 绑定、HTTP 入站、注册和

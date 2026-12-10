@@ -1,0 +1,86 @@
+#!/usr/bin/env python3
+"""CI Python 脚本路径合同的聚焦测试。"""
+
+from __future__ import annotations
+
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+TESTS_DIR = Path(__file__).resolve().parent
+if str(TESTS_DIR) not in sys.path:
+    sys.path.insert(0, str(TESTS_DIR))
+
+from workflow_command_audit import (
+    audit_workflow_commands,
+    find_dotted_script_commands,
+    find_python_script_commands,
+)
+
+
+class WorkflowCommandAuditTest(unittest.TestCase):
+    def test_finds_slash_script_paths(self) -> None:
+        workflow = """
+        run: |
+          python3 tests/contract_comment_audit.py
+          PYTHONDONTWRITEBYTECODE=1 python3 tests/comment_token_audit.py src src
+        """
+        self.assertEqual(
+            find_python_script_commands(workflow),
+            ["tests/comment_token_audit.py", "tests/contract_comment_audit.py"],
+        )
+
+    def test_reports_missing_script_path(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            workflow_dir = root / ".github" / "workflows"
+            workflow_dir.mkdir(parents=True)
+            workflow_path = workflow_dir / "build.yml"
+            workflow_path.write_text(
+                "run: python3 tests/does_not_exist.py\n",
+                encoding="utf-8",
+            )
+
+            import workflow_command_audit as audit
+
+            original_root = audit.REPO_ROOT
+            audit.REPO_ROOT = root
+            try:
+                failures = audit.audit_workflow_commands(workflow_path)
+            finally:
+                audit.REPO_ROOT = original_root
+
+            self.assertEqual(len(failures), 1)
+            self.assertIn("tests/does_not_exist.py", failures[0])
+
+    def test_reports_dotted_direct_script_path(self) -> None:
+        workflow = "python3 tests.contract_comment_audit.py\n"
+        self.assertEqual(
+            find_dotted_script_commands(workflow),
+            ["tests.contract_comment_audit.py"],
+        )
+
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            workflow_path = root / "build.yml"
+            workflow_path.write_text(workflow, encoding="utf-8")
+
+            import workflow_command_audit as audit
+
+            original_root = audit.REPO_ROOT
+            audit.REPO_ROOT = root
+            try:
+                failures = audit.audit_workflow_commands(workflow_path)
+            finally:
+                audit.REPO_ROOT = original_root
+
+            self.assertEqual(len(failures), 1)
+            self.assertIn("dotted script path", failures[0])
+
+    def test_current_workflow_script_paths_exist(self) -> None:
+        self.assertEqual(audit_workflow_commands(), [])
+
+
+if __name__ == "__main__":
+    unittest.main()
