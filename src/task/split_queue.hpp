@@ -11,6 +11,7 @@ namespace xduckdb::task {
 
 // 从队列取出的一个待执行 split；plan_node 指向 Fragment 中已绑定的来源节点。
 struct WorkItem {
+    // plan_node 标识 Trino PlanNode，split 是协议层已复制的 Iceberg 或 Remote 变体。
     std::string plan_node;
     protocol::Split split;
 };

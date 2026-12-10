@@ -14,6 +14,7 @@ public:
     enum class Planning { default_optimization, preserve_join_order };
 
     // 接管已 prepare 的 DuckDB statement；statement 句柄由包装对象负责销毁。
+    // 调用方不得在 pipeline 存活期间关闭或复用同一连接上的冲突查询状态。
     explicit QueryPipeline(duckdb_prepared_statement statement);
     // 在指定连接上准备并提交 SQL。连接必须由调用方保持有效且串行使用。
     QueryPipeline(duckdb_connection connection, const std::string& sql,

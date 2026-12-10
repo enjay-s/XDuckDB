@@ -1,0 +1,41 @@
+# 企业级函数注释与合同审计
+
+本文定义 DuckWorker 公开头文件和复杂实现的注释标准。注释是接口合同的一部分，用于让新维护者直接确认所有权、生命周期、异常、锁和兼容边界；注释不替代编译器、测试或 GitHub Actions 证据。
+
+## 注释分级
+
+| 层级 | 必须说明的内容 | 示例位置 |
+|---|---|---|
+| 模块或类型 | 职责、拥有的资源、不可变/线程安全边界 | `src/task/scan_task.hpp`、`src/exchange/result_buffer.hpp` |
+| 公开函数 | 输入所有权、返回值生命周期、异常、阻塞和锁 | `src/protocol/task_update.hpp`、`src/exchange/direct_exchange_client.hpp` |
+| 复杂算法 | 数值口径、状态迁移、重试、背压和回滚条件 | `src/engine/decimal.hpp`、`src/task/grouped_aggregation.hpp` |
+| 简单 getter/映射 | 可只写语义或不写，避免复述函数名 | 纯访问器和类型映射函数 |
+
+## 必须显式回答的问题
+
+1. `string_view`、yyjson、DuckDB chunk、HTTP body 或 Page 视图归谁所有，何时失效。
+2. 非法 JSON、不支持的 Fragment、类型溢出、OOM、spill、上游失败和取消分别抛出什么或进入什么状态。
+3. 函数是否加锁，是否在锁内执行 HTTP、DuckDB、磁盘或其他可能阻塞的操作。
+4. C API 句柄、临时表、Appender、Page、响应体和线程由谁释放。
+5. 默认值、上限、错误码、重试状态和 Trino 版本是否与当前实现一致。
+6. 注释描述的是当前代码事实，还是尚未实现的目标。未实现能力必须写入能力矩阵或准出清单，不能写成已支持。
+
+## 禁止的注释
+
+- 逐行复述代码，例如“调用函数并返回结果”。
+- 只写英文函数名的中文翻译，不提供所有权、错误或并发信息。
+- 在注释中写入凭据、完整 QueryInfo、内部主机、完整日志或敏感响应。
+- 用注释掩盖未实现分支、未验证性能或未闭合的生产 Gate。
+- 为生成文档工具堆砌无行为含义的空标签。
+
+## 审计方式
+
+注释修改必须保持非注释 token 等价。审计时先剥离 C/C++ 注释和空白，再比较修改前后的 token 流；文档链接、`git diff --check`、聚焦 Python 合同、增量构建和 CTest 按风险执行。纯注释提交仍会触发精确 SHA CI，不能把旧 SHA 的成功迁移到新 SHA。
+
+## 当前范围
+
+`7afb13d` 已完成第一批 16 个核心头文件和 `docs/architecture.md` 的合同强化。后续 R138 继续补齐共享数据结构、资源预算、查询 pipeline、Iceberg 查询、扫描计时和 split 工作项的函数级边界。企业级覆盖不以“每个函数都有注释”为目标，而以协议、并发、资源和生命周期关键路径无合同盲区为目标。
+
+## 验收边界
+
+本文件只约束注释和可恢复的代码合同。它不证明任意 Trino 版本、Connector、HDFS、生产 Catalog、跨物理主机、长稳、等资源性能或安全审计已经通过。这些 Gate 以 [企业发布准出清单](release-readiness.md) 和精确提交的 CI/Artifact 证据为准。

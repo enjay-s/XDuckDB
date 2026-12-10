@@ -6,6 +6,7 @@
 namespace xduckdb::engine {
 
 // DuckDB C API chunk 句柄的 RAII 包装；禁止复制，析构时释放 DuckDB 分配。
+// 该类型只负责句柄所有权，不持有 chunk 之外的查询状态，也不允许跨 DuckDB 连接转移。
 struct DataChunk {
     duckdb_data_chunk handle = nullptr;
     ~DataChunk() { duckdb_destroy_data_chunk(&handle); }

@@ -13,6 +13,7 @@
 | 判断 Trino、Iceberg、类型、算子和交换能力 | [兼容性矩阵](compatibility.md) |
 | 逐项核对表达式、函数、运算符、类型、窗口和算子边界 | [计划能力矩阵](capability-matrix.md) |
 | 定位 TaskUpdate、Fragment、表达式、函数、运算符和类型解析 | [TaskUpdate 与计划解析合同](plan-parsing.md) |
+| 统一函数注释、所有权和生命周期审计标准 | [企业级函数注释与合同审计](comment-contracts.md) |
 | 按企业准出 Gate 核对 CI、Artifact、正确性、资源、安全和灰度 | [企业发布准出清单](release-readiness.md) |
 | 部署、资源、排障、排空和滚动替换 | [部署与运维](operations.md) |
 | 定位源码、扩展表达式/函数/算子/类型和选择回归 | [开发指南](../CONTRIBUTING.md) |
@@ -24,6 +25,7 @@
 `architecture.md` 回答系统如何组织、数据如何流动以及失败和生命周期如何收敛。`api.md` 回答具体 HTTP 接口和响应合同。`configuration.md` 回答启动参数、环境变量、默认值和硬边界。`compatibility.md` 冻结已验证的版本、能力和生产边界。`operations.md` 记录部署、观测、资源和恢复操作。`CONTRIBUTING.md` 面向代码修改和测试选择。
 `capability-matrix.md` 是表达式、函数、运算符、类型、窗口和计划节点的逐项绑定清单，`compatibility.md` 保留版本、拓扑、验证层级和生产边界。
 `plan-parsing.md` 是 TaskUpdate 到 `BigintScanPlan` 的解析顺序、分类入口、所有权和错误分流合同。
+`comment-contracts.md` 是公开头文件和复杂实现的注释分级、生命周期问题和 token 等价审计入口。
 
 不要在多个文档中复制同一份完整接口表或能力矩阵。接口变化先改 `api.md`，能力或验证范围变化先改 `compatibility.md`，再在 README 和系统页保留摘要与链接。
 

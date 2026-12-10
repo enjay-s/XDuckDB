@@ -71,6 +71,7 @@ struct RemoteProjectionPlan {
 // 分组聚合计划，覆盖 PARTIAL/FINAL、聚合函数、键表达式和输出投影。
 struct GroupedAggregationPlan {
     struct Aggregate {
+        // 聚合身份决定状态布局、精度规则和执行路径；未知 Kind 不能按名称猜测。
         enum class Kind { sum_decimal, avg_decimal, count, sum_bigint, min, max, bool_or };
         Kind kind;
         std::optional<ScalarExpression> input;
@@ -79,7 +80,7 @@ struct GroupedAggregationPlan {
         bool short_decimal_input = false;
     };
     struct Output {
-        // 输出通道类型；expression 可将输入通道转换为聚合结果或最终投影。
+        // 输出通道类型；expression 为空表示直通 channel，非空表达式负责类型转换和最终投影。
         BlockType type;
         std::size_t channel;
         std::optional<ScalarExpression> expression;
@@ -111,6 +112,7 @@ struct GroupedRemoteInput {
 
 struct ProjectionBinding {
     // type 是输出通道的 Trino Page Block 类型；expression 为空表示直接引用输入通道。
+    // 表达式已在绑定阶段复制常量和通道编号，计划对象不持有 JSON 视图。
     BlockType type;
     std::optional<ScalarExpression> expression;
 };

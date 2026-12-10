@@ -4,6 +4,7 @@ DuckWorker 是嵌入 DuckDB 的独立 C++ Trino Worker。它不替代 Trino Coor
 
 本文描述当前源码的运行时结构。版本和已验收范围以 [兼容性矩阵](compatibility.md) 为准，构建和复现命令以 [README](../README.md) 为准。
 具体路由、状态码、认证头和分页头见 [HTTP 接口合同](api.md)，全部文档入口见 [文档索引](README.md)。
+公开函数和复杂实现的注释合同、所有权问题与 token 等价审计见 [企业级函数注释与合同审计](comment-contracts.md)。
 
 ## 进程边界
 

@@ -9,6 +9,7 @@ struct _duckdb_config;
 namespace xduckdb::engine {
 
 // 记录实例分配器独占的字节，含尚未完成的增长预留。
+// 计数是进程内有界预算，不替代 DuckDB Buffer Manager、RSS 或 cgroup 内存统计。
 class DuckDBMemoryBudget {
 public:
     explicit DuckDBMemoryBudget(std::uint64_t limit) : limit_(limit) {}

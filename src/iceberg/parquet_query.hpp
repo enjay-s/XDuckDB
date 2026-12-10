@@ -6,6 +6,7 @@
 namespace xduckdb::iceberg {
 
 // 可嵌入 DuckDB SQL 的 Parquet 查询片段。select 是投影表达式，suffix 包含文件和删除约束。
+// 两个字段都由绑定层生成并复制；调用方不得把未校验的外部字符串直接拼入 SQL。
 struct ParquetQuery {
     std::string select;
     std::string suffix;

@@ -77,6 +77,7 @@ struct ExchangeInputTiming {
 
 struct ScanTiming {
     // Task 级执行计时。各阶段时间可重叠或累计，不能直接相加当作墙钟耗时。
+    // 向量只保留有界诊断样本；超过 max_timed_exchange_inputs 的来源只累计截断标记。
     std::chrono::nanoseconds parquet{0};
     std::chrono::nanoseconds partition_encode{0};
     std::chrono::nanoseconds fetch{0};

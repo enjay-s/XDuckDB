@@ -27,6 +27,7 @@ struct ScalarExpression {
 
 struct ScanRange {
     // 扫描域中的一个连续区间；include_* 保留边界开闭语义。
+    // lower/upper 已复制常量；任一为空表示该方向不受限，不能按 NULL 区间处理。
     ExpressionConstant lower;
     ExpressionConstant upper;
     bool include_lower;
