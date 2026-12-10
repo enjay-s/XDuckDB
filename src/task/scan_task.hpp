@@ -99,6 +99,8 @@ struct ScanTiming {
 
 // 单个 Task 的计划、split、执行器、输出缓冲和诊断状态。对象自身不持有 mutex；
 // HTTP 层和调度层共用 TaskEntry::mutex，所有公开状态方法都由该锁串行保护。
+// 计算线程调用 step() 时可以持有该锁执行本地 DuckDB/Parquet 工作，因此状态读取可能
+// 等待锁或使用已发布快照；远端取页只在阻塞 HTTP 期间释放锁，返回后重新取得锁。
 // DuckDB 连接归此 Task 的计算路径，database 只提供进程级共享实例。
 class ScanTask {
 public:
