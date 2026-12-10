@@ -12,6 +12,8 @@ XDuckDB 的目标是在原版 Trino Coordinator 下运行独立的 C++ Worker。
 | 评估替换 | [版本、数据与协议兼容性](docs/compatibility.md) |
 | 部署和排障 | [启动、观测、停机与回退](docs/operations.md) |
 | 开发和复现 | [源码入口、改动与回归合同](CONTRIBUTING.md) |
+| 报告漏洞或了解部署安全边界 | [安全政策](SECURITY.md) |
+| 协作行为与报告渠道 | [行为准则](CODE_OF_CONDUCT.md) |
 | 查看全部文档 | [文档索引](docs/README.md) |
 
 ## 当前可验证范围

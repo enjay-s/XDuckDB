@@ -1,0 +1,68 @@
+name: 缺陷报告
+description: 报告 DuckWorker 在 Trino 484 互操作、执行、Exchange、HTTP 或部署中的可复现问题。
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        请先确认问题发生在固定提交或镜像 digest，并尽量使用仓库提供的最小复现入口。不要提交密钥、证书、完整 QueryInfo、生产日志或未脱敏的对象路径。
+  - type: input
+    id: version
+    attributes:
+      label: DuckWorker 版本或提交
+      description: 填写完整 commit SHA、镜像 digest 或 `git rev-parse HEAD` 结果。
+      placeholder: 例如 48d0fd44f73fba976a923ea7347063632078271c
+    validations:
+      required: true
+  - type: dropdown
+    id: topology
+    attributes:
+      label: 运行拓扑
+      options:
+        - 本机进程回放
+        - 双 Worker Compose
+        - GitHub Actions CI
+        - 跨主机或生产-like 环境
+        - 其他
+    validations:
+      required: true
+  - type: input
+    id: trino_version
+    attributes:
+      label: Trino、DuckDB 和 Catalog 版本
+      description: 例如 Trino 484、DuckDB v2.0.0、Iceberg v2、REST Catalog、S3 兼容存储。
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: 复现步骤
+      description: 给出启动命令、SQL、数据生成方式、Split 或 TaskUpdate 回放入口。
+      placeholder: |
+        1. 固定提交并构建
+        2. 启动 Coordinator 和 Worker
+        3. 执行 SQL 或回放 TaskUpdate
+        4. 观察失败 Task
+    validations:
+      required: true
+  - type: textarea
+    id: expected_actual
+    attributes:
+      label: 期望结果与实际结果
+      description: 说明 Java Worker 对照结果、Native 结果、错误码、首个失败 Stage/Task 和 QueryId。
+    validations:
+      required: true
+  - type: textarea
+    id: evidence
+    attributes:
+      label: 脱敏证据
+      description: 粘贴有界日志、TaskStatus、Artifact 摘要或校验和。请移除凭据、签名 URL、私钥和敏感数据。
+  - type: checkboxes
+    id: safety
+    attributes:
+      label: 安全确认
+      options:
+        - label: 我已移除凭据、私钥、签名 URL 和其他敏感信息。
+          required: true
+        - label: 如问题可被未授权利用，我理解应改用私有 Security Advisory，而不是公开 Issue。
+          required: true

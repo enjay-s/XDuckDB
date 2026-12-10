@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: 安全漏洞私下报告
+    url: https://github.com/enjay-s/XDuckDB/security/advisories/new
+    about: 可利用的安全问题请使用 GitHub Private Security Advisories，不要公开披露细节。
+  - name: 安全政策
+    url: https://github.com/enjay-s/XDuckDB/blob/main/SECURITY.md
+    about: 查看报告边界、部署安全合同和修复流程。

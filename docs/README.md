@@ -15,6 +15,8 @@
 | 定位 TaskUpdate、Fragment、表达式、函数、运算符和类型解析 | [TaskUpdate 与计划解析合同](plan-parsing.md) |
 | 部署、资源、排障、排空和滚动替换 | [部署与运维](operations.md) |
 | 定位源码、扩展表达式/函数/算子/类型和选择回归 | [开发指南](../CONTRIBUTING.md) |
+| 私下报告漏洞和核对部署安全边界 | [安全政策](../SECURITY.md) |
+| 协作行为与私下报告渠道 | [行为准则](../CODE_OF_CONDUCT.md) |
 
 ## 文档边界
 

@@ -1,0 +1,34 @@
+name: 能力或设计请求
+description: 提出新的计划形态、数据类型、函数、部署能力或验证场景。
+labels: [enhancement]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        能力扩展应先明确 Trino 484 的真实计划合同和验证方式。请优先提供原版 Coordinator 生成的 `EXPLAIN (TYPE DISTRIBUTED)`、Fragment、类型和 Java Worker 对照。
+  - type: input
+    id: area
+    attributes:
+      label: 能力领域
+      placeholder: 例如表达式、函数、运算符、数据类型、计划节点、Exchange、运维接口
+    validations:
+      required: true
+  - type: textarea
+    id: problem
+    attributes:
+      label: 当前缺口和使用场景
+      description: 说明用户需要执行什么 SQL 或部署流程，当前是拒绝、结果错误还是缺少观测。
+    validations:
+      required: true
+  - type: textarea
+    id: contract
+    attributes:
+      label: 协议或计划合同
+      description: 附上脱敏的 Trino 版本、函数签名、输入输出类型、Fragment 结构和真实 QueryId。
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: 验收标准
+      description: 说明需要覆盖的单元、组件、Java 对照、TPC-H、故障或资源 Gate。
+    validations:
+      required: true
