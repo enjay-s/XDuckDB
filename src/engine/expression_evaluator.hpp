@@ -9,6 +9,11 @@ using ExpressionValue = std::variant<std::monostate, protocol::Int128, std::stri
 
 // 对已绑定的列通道逐行求值。NULL 返回 monostate；字符串视图可能引用输入页或表达式常量，
 // 调用方必须在源页和表达式对象存活期间消费。
+//
+// 求值器不复制 VARCHAR 载荷，也不做 Trino 隐式类型转换。调用前必须确认
+// ScalarExpression 的 Op、参数数量和 BlockType 已由计划绑定层校验；运行期只处理
+// NULL 三值逻辑、定点数值和当前行的物理表示。非法表达式或越界通道属于编程/合同
+// 错误，由 Task 失败边界记录，不能静默返回空值。
 ExpressionValue evaluate_expression(const plan::ScalarExpression& expression,
                                     const protocol::ProjectionPage& columns, std::size_t row);
 

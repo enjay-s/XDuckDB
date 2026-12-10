@@ -25,6 +25,10 @@ using VarcharColumn = std::vector<std::optional<std::string_view>>;
 using ProjectionColumn = std::variant<BigintColumn, VarcharColumn, Int32Column, Int128Column, ByteColumn, BooleanColumn>;
 using ProjectionPage = std::vector<ProjectionColumn>;
 enum class BlockType { long_array, variable_width, int_array, int128_array, bit_array };
+
+// BlockType 只描述 Trino Page 的物理编码；DATE 与 INTEGER 可共享 INT_ARRAY，
+// DECIMAL 的精度和刻度仍由计划层保留，不能从 BlockType 推导完整逻辑类型。
+
 // 按 Trino Block 物理布局解码一次投影页。input_layout 必须与序列化列顺序一致。
 struct PageProjection {
     std::vector<BlockType> input_layout;
@@ -82,5 +86,10 @@ std::string encode_bigint_pages(const std::vector<BigintColumn>& pages, bool che
 std::vector<BigintColumn> decode_bigint_pages(std::string_view body, bool checksum = true);
 // 为已序列化的独立 Page 增加 Trino 多页 framing。
 std::string frame_serialized_pages(const std::vector<std::string>& pages, bool checksum = true);
+
+// 所有权合同：encode_* 返回独立字符串；decode_*_projection 的整数列拥有数据，
+// 但 VARCHAR 列中的 string_view 仍指向输入 Page。split_serialized_pages 只返回
+// 指向响应体的页视图，调用方必须保持 body 不变直到消费结束。协议形状、布局、
+// 位置数、checksum 或 frame 非法时抛出 std::invalid_argument。
 
 }
