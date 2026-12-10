@@ -6,6 +6,7 @@
 
 namespace xduckdb::plan::detail {
 
+// 两个扫描符号之间的可下推比较，供扫描域构造和残留表达式复用。
 struct SymbolComparison {
     ScanSymbol left;
     ScanSymbol right;

@@ -10,6 +10,7 @@ using protocol::json::yyjson_val;
 inline constexpr std::string_view decimal_sum_id = "sum(decimal(p,s)):decimal(38,s)";
 inline constexpr std::string_view decimal_avg_id = "avg(decimal(p,s)):decimal(p,s)";
 
+// 聚合调用的绑定中间态；字符串视图和 yyjson 指针只在 Fragment 绑定调用内有效。
 struct AggregateCall {
     GroupedAggregationPlan::Aggregate::Kind kind;
     std::string_view input_type;

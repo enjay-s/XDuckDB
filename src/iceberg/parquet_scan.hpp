@@ -14,16 +14,19 @@ namespace xduckdb::iceberg {
 
 using BigintRows = std::vector<std::optional<std::int64_t>>;
 
+// 已编码为连续字节的投影批次，rows 是该批次的公共行数。
 struct EncodedProjection {
     std::string bytes;
     std::size_t rows;
 };
 
+// DuckDB 原生投影列的批次表示；变长列可能只是指向当前 chunk 或扫描缓冲的视图。
 struct ProjectedRows {
     std::vector<protocol::ProjectionColumn> columns;
     std::size_t count;
 };
 
+// 单个 Iceberg split 的有界 Parquet 扫描器，串行产出批次并持有删除文件和行组状态。
 class ParquetScan {
 public:
     // 打开一个 split 的 Parquet 行组并按列投影、谓词、分区值和 LIKE 约束构造扫描。
@@ -43,6 +46,7 @@ public:
     std::optional<EncodedProjection> next_projection(std::size_t byte_limit);
 
 private:
+    // State 隐藏 DuckDB reader、删除位置索引和批次缓冲等实现细节。
     struct State;
     std::unique_ptr<State> state_;
 };

@@ -10,6 +10,7 @@ class QueryPipeline {
 public:
     // running/output/finished 表示已取得可消费结果；waiting 表示需要等待远端输入或执行槽。
     enum class Status { running, waiting, output, finished };
+    // 选择 DuckDB 优化策略；保留 Join 顺序用于对物理顺序敏感的专用管线。
     enum class Planning { default_optimization, preserve_join_order };
 
     // 接管已 prepare 的 DuckDB statement；statement 句柄由包装对象负责销毁。

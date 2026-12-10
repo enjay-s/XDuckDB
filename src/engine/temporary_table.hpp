@@ -11,6 +11,7 @@ iceberg::ProjectedRows read_projection_chunk(duckdb_data_chunk chunk, const std:
 void write_projection_chunk(duckdb_data_chunk chunk, const protocol::ProjectionPage& columns,
                             std::size_t start, std::size_t count);
 
+// 将投影批次写入 DuckDB 临时表并维护 Appender 和待刷新字节。
 class TemporaryTable {
 public:
     // 在调用方连接上创建临时表和 Appender。layout 决定 DuckDB 存储类型和列顺序。
@@ -36,6 +37,7 @@ private:
     std::size_t pending_bytes_ = 0;
 };
 
+// 从临时表流式读取固定布局的投影行；当前批次中的变长视图须及时消费。
 class ProjectionStream {
 public:
     // 准备并启动流式查询；输出布局用于把 DuckDB chunk 转成 Trino ProjectionPage。

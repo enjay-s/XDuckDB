@@ -7,6 +7,7 @@
 
 namespace xduckdb::iceberg {
 
+// 位置删除文件的 Iceberg 路径、规模和记录数，用于定位删除数据而不是直接作为读取路径。
 struct PositionDelete {
     // 删除文件所在的 Iceberg 路径，不直接作为本地读取路径。
     std::string path;
@@ -22,6 +23,7 @@ struct PositionDelete {
 inline constexpr std::uint64_t max_position_delete_rows = 262144;
 inline constexpr std::size_t max_position_delete_files = 64;
 
+// 一个 Iceberg split 的半开字节范围、删除文件、分区 Block 和数据文件身份。
 struct Split {
     std::string path;
     // [start, start + length) 是该 split 可读取的半开字节区间。
@@ -37,6 +39,7 @@ struct Split {
     std::vector<std::string> partition_blocks;
 };
 
+// Parquet RowGroup 的文件内序号和起始偏移，用于按 split 范围裁剪行组。
 struct RowGroup {
     std::uint64_t index;
     // RowGroup 在 Parquet 文件中的起始字节偏移。

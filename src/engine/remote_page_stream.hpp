@@ -28,6 +28,7 @@ struct RemotePageWork {
 // 每个计划输入独立等待。ScanTask 持有 split、取页与重试状态。
 class RemotePageStream {
 public:
+    // State 保存响应体、字符串视图、帧状态和 DuckDB 唤醒回调，具体实现隔离在 cpp。
     struct State;
     static constexpr auto function_name = "xduckdb_remote_pages";
 

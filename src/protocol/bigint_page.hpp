@@ -14,6 +14,7 @@ using BigintPage = std::vector<BigintColumn>;
 using Int32Column = std::vector<std::optional<std::int32_t>>;
 using ByteColumn = std::vector<std::optional<std::int8_t>>;
 using BooleanColumn = std::vector<std::optional<bool>>;
+// 128 位 DECIMAL 的补码表示，high 为有符号高位，low 为无符号低位。
 struct Int128 {
     // 高 64 位保存有符号高位，低 64 位保存无符号低位；合并时按 128 位补码语义处理进位。
     std::int64_t high;
