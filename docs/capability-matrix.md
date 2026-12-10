@@ -163,6 +163,8 @@
 
 矩阵中的“支持”表示代码合同和已执行测试覆盖到该形态。当前完成三件 Artifact 闭合的精确验证身份是 `main@5fdd5c63e98159f4d77ad8997d82c049755bfc48` 的公开 Run [48591512812](https://github.com/enjay-s/XDuckDB/actions/runs/48591512812)（Run number `72`）：HTML 终态 `Success`，三个 Artifact 的页面 digest 与下载 ZIP SHA256 已逐项匹配，full artifact 内部身份为 `worker_source_commit=5fdd5c63e98159f4d77ad8997d82c049755bfc48` 且 `worker_source_dirty=false`。
 
+当前远端 HEAD 为 `main@fa8058aef09b1ef70431fb36ed3b2cd1b14510a2`。该提交相对 `5fdd5c6` 没有产品运行时代码差异，只包含文档、workflow 说明、供应链清单和注释审计工具，因此能力矩阵中的运行时合同仍由 Run72 与代码锚点共同支持。精确 CI 准出仍按 SHA 分离：`fa8058a` 的 Run73 必须取得自己的完整终态和 Artifact 校验，不能把 Run72 的 SHA 绑定结论直接迁移。
+
 | Artifact | ID | SHA256 digest |
 |---|---:|---|
 | `trino-484-xduckdb-iceberg` | `16430211515` | `sha256:ceed9e4b5f0f5525af8b69cb7332079651738e9d711b70fb8b860020fdd1933d` |
