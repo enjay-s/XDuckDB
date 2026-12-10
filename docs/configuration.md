@@ -66,6 +66,17 @@ HTTP 线程池固定 8 个线程，任务队列容量 32。最多 4 个请求可
 
 进程捕获 `SIGTERM` 和 `SIGINT`。HTTP/算子清理还有内部 10 秒上限，容器停止宽限应覆盖排空、观察和清理三段时间。
 
+## Compose 编排变量
+
+下面两个变量由 [`deploy/native-iceberg/compose.yaml`](../deploy/native-iceberg/compose.yaml) 或 Runner 消费，不是 `xduckdb-local-worker` 进程在 `main.cpp` 中直接解析的配置。
+
+| 环境变量 | 默认值 | 边界和语义 |
+|---|---|---|
+| `XDUCKDB_WORKER_IMAGE` | `xduckdb:trino-484` | Compose 使用的 Worker 镜像 tag 或 digest；默认设置 `pull_policy: never`，本地镜像必须先构建或由 Runner 载入。 |
+| `XDUCKDB_STOP_GRACE_PERIOD` | `60s` | Docker Compose 发给 Worker `SIGTERM` 后等待退出的宽限时间，使用 Compose/Docker duration 格式。它必须覆盖 Worker 的排空主期限、状态观察宽限和内部清理上限。 |
+
+`XDUCKDB_NATIVE_PORT` 和 `XDUCKDB_JAVA_PORT` 同样是 Compose 主机端口映射变量，分别映射到本地 Coordinator 和 Java Reference 端口，不进入 Worker 进程配置。
+
 ## 执行开关
 
 布尔变量只接受未设置/空、`false` 或 `true`；其他值会导致启动失败。
