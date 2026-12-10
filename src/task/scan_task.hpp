@@ -100,7 +100,7 @@ struct ScanTiming {
 // 单个 Task 的计划、split、执行器、输出缓冲和诊断状态。对象自身不持有 mutex；
 // HTTP 层和调度层共用 TaskEntry::mutex，所有公开状态方法都由该锁串行保护。
 // 计算线程调用 step() 时可以持有该锁执行本地 DuckDB/Parquet 工作，因此状态读取可能
-// 等待锁或使用已发布快照；远端取页只在阻塞 HTTP 期间释放锁，返回后重新取得锁。
+// 等待锁或使用已发布快照；远端取页在 HTTP 等待期间释放锁，返回后重新取得锁。
 // DuckDB 连接归此 Task 的计算路径，database 只提供进程级共享实例。
 class ScanTask {
 public:
@@ -121,13 +121,13 @@ public:
     void update(std::string_view request);
     // 推进一次计算。返回等待远端输入或输出空间等状态时，由调度器安排重试。
     ScanState step();
-    // 由 Exchange 取页线程调用。调用者持有状态锁，网络等待期间应释放锁。
+    // 由 Exchange 取页线程调用。调用者持有状态锁，网络等待期间释放锁。
     void fetch_remote_page(std::unique_lock<std::mutex>& state_lock);
     // 返回传输失败后的建议重试间隔；成功空页不会累计无进展超时。
     std::chrono::milliseconds remote_retry_delay();
     // 判断当前输入是否允许提前取一页，用于分区 Join 的有界预取。
     bool can_prefetch();
-    // 对分区 Join 的非等待输入最多保留一个预取响应。页交给输入后才推进 token。
+    // 对分区 Join 的非等待输入最多保留一个未消费响应。页交给对应 Join source 后才推进 token。
     void prefetch_remote_page(std::unique_lock<std::mutex>& state_lock);
     // 读取默认输出缓冲。空页且 complete=false 表示暂时无数据，不表示 EOS。
     exchange::ReadResult results(std::uint64_t token, std::size_t max_bytes);
@@ -135,7 +135,8 @@ public:
     void acknowledge(std::uint64_t token);
     // 标记默认缓冲生产结束；已经发布的页仍允许消费者读取。
     void finish_results();
-    // 释放 Task 计算和缓冲状态。正在执行的 HTTP 请求返回后由 I/O 路径丢弃响应。
+    // 释放 Task 计算和缓冲状态；abort=true 立即中止并标记 ABORTED，abort=false 走协作式 CANCELED。
+    // 正在执行的 HTTP 请求返回后由 I/O 路径丢弃响应。
     void cancel(bool abort = false);
     // 记录资源限制失败并把 Task 收敛到 failed；message 只保存脱敏、可诊断的原因。
     void fail_resource(std::string message);

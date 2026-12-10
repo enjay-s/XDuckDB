@@ -43,7 +43,7 @@ public:
 
     // 停止生产，已发布的页继续可读。destroy 会立即释放缓冲中的页。
     void finish();
-    // Task 终止时销毁全部缓冲，不等待消费者确认。
+    // Task 终止时立即释放全部缓冲，不等待消费者确认；调用方必须保证没有并发读取或 ACK。
     void destroy();
     // 当前仍保留的未确认页字节数。
     std::size_t buffered_bytes() const;

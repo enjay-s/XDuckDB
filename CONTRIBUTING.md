@@ -126,7 +126,13 @@ HTTP 线程完成新 Task 的登记或已有 Task 的输入更新，然后把 Ta
 - 谁负责释放 C API 句柄、临时表、Appender、Page 和远端响应。
 - 注释中的阈值、默认值和错误码必须与当前实现一致，不能只写设计意图。
 
-纯 getter、简单遍历和类型映射保持短注释或不注释。复杂算法、协议编解码、并发状态和资源生命周期必须有函数级合同。修改注释后运行注释剥离等价审计，确认没有顺带改变代码 token。
+纯 getter、简单遍历和类型映射保持短注释或不注释。复杂算法、协议编解码、并发状态和资源生命周期必须有函数级合同。修改注释后运行合同关键词审计和注释剥离等价审计，确认关键合同没有丢失，也没有顺带改变代码 token。
+
+```sh
+python3 -m unittest tests.contract_comment_audit_test tests.comment_token_audit_test
+python3 tests.contract_comment_audit.py
+python3 tests/comment_token_audit.py src src
+```
 
 企业级注释分级、禁止项和审计口径见 [函数注释与合同审计](docs/comment-contracts.md)。
 

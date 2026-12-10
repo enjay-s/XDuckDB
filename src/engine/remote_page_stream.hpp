@@ -59,7 +59,7 @@ public:
     // 注入本地 Iceberg 批次。rows 中的字符串视图由调用方保留，直到本通道再次进入
     // waiting、push 下一批或对象销毁；不得在 DuckDB 仍可能读取时释放底层扫描缓冲。
     void push(iceberg::ProjectedRows rows);
-    // 所有上游结束后封闭输入，并唤醒仍在等待的 DuckDB 算子。
+    // 所有上游结束后封闭输入并写入 EOS，唤醒仍在等待的 DuckDB 算子。
     void finish();
 
 private:
