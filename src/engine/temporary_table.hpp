@@ -9,6 +9,7 @@ namespace xduckdb::engine {
 std::string column_name(std::size_t channel);
 // 读取一个 DuckDB chunk 并按输出布局复制为投影行；返回值拥有独立内存，可在 chunk 销毁后使用。
 iceberg::ProjectedRows read_projection_chunk(duckdb_data_chunk chunk, const std::vector<protocol::BlockType>& layout);
+// 把一批投影页按 layout 写入调用方提供的 DuckDB chunk；字符串载荷在调用期间读取，函数不保存视图。
 void write_projection_chunk(duckdb_data_chunk chunk, const protocol::ProjectionPage& columns,
                             std::size_t start, std::size_t count);
 

@@ -11,6 +11,25 @@
 | 注册模式 | `/v1/task/{taskId}` | 除 `/v1/info` 外校验 `X-Trino-Internal-Bearer` | Coordinator 和其他 Worker 的正式互操作 |
 | 本地回放模式 | `/v1/task/local` | 不启用 JWT | `tests/replay_trino_scan.py` 和本地组件测试 |
 
+## 接口速查
+
+| 方向 | 方法和路径 | 代码入口 | 主要调用方 |
+|---|---|---|---|
+| 入站 | `GET /v1/info` | `local_worker.cpp` 的路由注册 | Coordinator 节点发现和就绪检查 |
+| 入站 | `GET /v1/memory` | `local_worker.cpp` 的路由注册 | Coordinator 内存观测 |
+| 入站 | `GET /v1/xduckdb/metrics` | `local_worker.cpp` 的路由注册 | 运维指标采集 |
+| 入站 | `POST /v1/task/{taskId}` | `local_worker.cpp` → `task_update.cpp` → `fragment.cpp` | Trino Coordinator |
+| 入站 | `GET /v1/task/{taskId}`、`/status` | `local_worker.cpp` 的状态路由 | Coordinator Task 轮询 |
+| 入站 | `GET /v1/task/{taskId}/exchange-timing` | `local_worker.cpp` 的诊断路由 | 本地诊断和 Runner 证据 |
+| 入站 | `GET /v1/task/{taskId}/results/{buffer}/{token}` | `local_worker.cpp` → `ScanTask::results()` | 下游 Worker 或 Trino Worker |
+| 入站 | `GET .../acknowledge` | `local_worker.cpp` → `ScanTask::acknowledge()` | 下游消费者 |
+| 入站 | `DELETE .../results/{buffer}` | `local_worker.cpp` → Result/Broadcast Buffer | 下游消费者和 Coordinator 清理 |
+| 入站 | `DELETE /v1/task/{taskId}` | `local_worker.cpp` → `ScanTask::cancel()` | Coordinator 取消或清理 |
+| 出站 | `POST /v1/announce` | `trino_node.cpp` 的 `TrinoNode::announce()` | DuckWorker → Coordinator |
+| 出站 | `GET /v1/task/{taskId}/results/{buffer}/{token}` | `direct_exchange_client.cpp` 的 `fetch_remote()` | DuckWorker → 上游 Worker |
+| 出站 | `GET /v1/task/{taskId}/status` | `direct_exchange_client.cpp` 的终态复核 | DuckWorker 核验上游失败 |
+| 出站 | `DELETE /v1/task/{taskId}/results/{buffer}` | `direct_exchange_client.cpp` 的 EOS 清理 | DuckWorker 关闭上游缓冲 |
+
 注册模式由 `TrinoNode` 构造参数启用。HTTPS 只有在证书、私钥和 CA 三项同时配置时启用，服务端使用证书和私钥，出站客户端使用 CA 校验 Coordinator 或生产者。
 
 ## 认证和传输

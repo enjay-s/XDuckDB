@@ -63,7 +63,9 @@ public:
     std::size_t retained_page_bytes() const;
     // 汇总各来源的帧、解码和展开计时。
     engine::RemotePageWork input_work() const;
+    // 推进 Join 查询；调用方持有 Task 串行执行权，返回等待时不得推进输出游标。
     engine::QueryPipeline::Status step() { return pipeline_->step(); }
+    // 读取 Join 输出批次；变长视图引用当前 DuckDB chunk，须在下一次推进前消费或复制。
     iceberg::ProjectedRows output() const { return pipeline_->output(plan_.output); }
 
 private:

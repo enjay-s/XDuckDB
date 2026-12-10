@@ -29,7 +29,7 @@
 
 ## 图形
 
-[运行时架构图](assets/duckworker-runtime-architecture.svg) 只展示进程边界、控制面、数据面、线程和资源 owner。图中的版本和验收状态以兼容性矩阵为准。
+[运行时架构图](assets/duckworker-runtime-architecture.svg) 展示进程边界、控制面、数据面、线程和资源 owner。[TaskUpdate 解析与执行分层图](assets/taskupdate-parsing-flow.svg) 展示 HTTP、协议解码、Fragment 绑定、Task 执行和错误分流。图中的版本和验收状态以兼容性矩阵为准。
 
 ## 工作区长期文档
 

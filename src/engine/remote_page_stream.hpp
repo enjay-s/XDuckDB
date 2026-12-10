@@ -71,8 +71,11 @@ public:
     RemoteQueryPipeline(duckdb_connection connection, const std::string& sql,
                         const std::vector<protocol::BlockType>& input_layout,
                         const std::vector<protocol::BlockType>& output_layout);
+    // 返回管线持有的唯一 RemoteSource 通道；引用在 RemoteQueryPipeline 析构前有效。
     RemotePageStream& input() { return input_; }
+    // 推进内部 QueryPipeline；调用方必须串行使用，等待状态不代表输入已封口。
     QueryPipeline::Status step() { return pipeline_.step(); }
+    // 读取当前 output chunk；字符串视图只在下次 step/output 或析构前有效。
     iceberg::ProjectedRows output() const { return pipeline_.output(output_layout_); }
 
 private:

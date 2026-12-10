@@ -34,6 +34,7 @@ public:
     std::string token() const;
     const std::string& host() const { return worker_host_; }
     const TlsConfig& tls() const { return tls_; }
+    // CA 非空即表示启用 TLS；构造函数同时要求证书和私钥非空，因此合法配置一定三项齐备。
     bool uses_tls() const { return !tls_.ca.empty(); }
     // 返回 Worker 对外通告的完整 endpoint。
     std::string uri(int port) const;

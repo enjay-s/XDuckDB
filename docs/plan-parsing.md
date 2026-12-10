@@ -17,6 +17,8 @@
 
 `decode_iceberg_task_update()` 返回的 `TaskUpdate` 拥有 `fragment` 字符串和 split 中的路径、主机、凭据形态字段。它不保留 HTTP body 或 yyjson 文档指针。`decode_bigint_scan_plan()` 在单次调用内读取 JSON 并生成 `BigintScanPlan`，该计划复制需要长期保存的符号、常量、精度、分区和字符串，不保存 `yyjson_val*`。
 
+![TaskUpdate 解析与执行分层](assets/taskupdate-parsing-flow.svg)
+
 ## 完整解析链
 
 ```text
