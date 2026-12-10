@@ -4,11 +4,13 @@ XDuckDB 在原版 Trino 484 的专用只读集群中替换计算 Worker。客户
 
 ## 验证基线
 
-当前 `main` 的文档和能力合同以 [XDuckDB `8655b8e`](https://github.com/enjay-s/XDuckDB/commit/8655b8eb1975cac47f0e59af9e4d43f74c5496e0) 为验证基线。该提交的 GitHub Actions Run [48416431714](https://github.com/enjay-s/XDuckDB/actions/runs/48416431714) 中 `test`、`java-reference` 和 `native-compose` 三个 Job 均成功，公开制品包含 TPC-H tiny 与 SF1 REST/Iceberg 对照的 q01–q22 结果，以及 q18 的 Java 与 XDuckDB `EXCEEDED_LOCAL_MEMORY_LIMIT` 错误对照。该基线仍固定 [Trino 484](https://github.com/trinodb/trino/releases/tag/484) 和 DuckDB `d54cbbe3df17e8e5ce68312f483b4155836112aa`。
+当前 `main` 的文档和能力合同以 [XDuckDB `3f86cb4`](https://github.com/enjay-s/XDuckDB/commit/3f86cb41840714972431d337cfe68ea16746dfdc) 为验证基线。该提交的 GitHub Actions Run [48455215239](https://github.com/enjay-s/XDuckDB/actions/runs/48455215239) 中 `test`、`java-reference` 和 `native-compose` 三个 Job 均成功，三件 Artifact 的 digest 已逐项核对。公开制品内容覆盖 tiny TPC-H q01–q22、REST/S3 SF1 q01–q22、SF1 四并发 32 次查询、tiny/SF1 probes、post-load q06、双 Worker native-compose 和 Java Page/结果对照。R45 相对 R41 只补充计划对象和远端页所有权注释，R41 只补充计划解析文档，因此运行能力沿用 `3f86cb4` 精确身份的 CI 与 Artifact 断言。该基线仍固定 [Trino 484](https://github.com/trinodb/trino/releases/tag/484) 和 DuckDB `d54cbbe3df17e8e5ce68312f483b4155836112aa`。
 
-[XDuckDB `323cd45`](https://github.com/enjay-s/XDuckDB/commit/323cd457d87ad8c13eff68b019b1b1afc4527264) 是保留的历史公开发布基线。其 GitHub Actions Run [48249572527](https://github.com/enjay-s/XDuckDB/actions/runs/48249572527) 已通过三个 Job、SF1 串行 22/22 和四并发 32/32。当前正文还包含该历史基线之后落地的窗口、集合运算、资源错误映射和 token gap 合同；评审当前能力时应以 `8655b8e` 和后续提交为准。变更 Trino 版本或 DuckDB gitlink 时，须重新核对任务协议、Block 编解码和真实 Stage 路由。
+[XDuckDB `8655b8e`](https://github.com/enjay-s/XDuckDB/commit/8655b8eb1975cac47f0e59af9e4d43f74c5496e0) 是 Direct Exchange token gap 合同的历史验证基线。其 Run [48416431714](https://github.com/enjay-s/XDuckDB/actions/runs/48416431714) 中三个 Job 均成功，公开制品包含 TPC-H tiny 与 SF1 REST/Iceberg 对照的 q01–q22 结果，以及 q18 的 Java 与 XDuckDB `EXCEEDED_LOCAL_MEMORY_LIMIT` 错误对照。
 
-R31 证据只闭合精确提交的公开 CI、制品摘要、TPC-H 结果和本地合同。跨物理主机、生产 Catalog/HDFS/真实数据、长稳与泄漏、完整故障矩阵、等资源性能、滚动升级、自动回滚和独立审批仍需目标环境验收，因此企业生产完全替换状态保持 `PARTIAL`。
+[XDuckDB `323cd45`](https://github.com/enjay-s/XDuckDB/commit/323cd457d87ad8c13eff68b019b1b1afc4527264) 是更早的历史公开发布基线。其 GitHub Actions Run [48249572527](https://github.com/enjay-s/XDuckDB/actions/runs/48249572527) 已通过三个 Job、SF1 串行 22/22 和四并发 32/32。当前正文还包含该历史基线之后落地的窗口、集合运算、资源错误映射和 token gap 合同；评审当前能力时应以 `3f86cb4` 为准。变更 Trino 版本或 DuckDB gitlink 时，须重新核对任务协议、Block 编解码和真实 Stage 路由。
+
+R45 证据只闭合精确提交的公开 CI、Artifact digest 与内容断言、TPC-H 结果和本地合同。跨物理主机、生产 Catalog/HDFS/真实数据、长稳与泄漏、完整故障矩阵、等资源性能、滚动升级、自动回滚和独立审批仍需目标环境验收，因此企业生产完全替换状态保持 `PARTIAL`。
 
 | 维度 | 已验收的范围 |
 |---|---|
