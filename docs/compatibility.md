@@ -6,7 +6,7 @@ XDuckDB 在原版 Trino 484 的专用只读集群中替换计算 Worker。客户
 
 当前已经完成三件 Artifact digest、核心内容和行集语义闭合的精确身份是 [XDuckDB `4fdf909`](https://github.com/enjay-s/XDuckDB/commit/4fdf909cfbeb292f64536d030976b99df498be18)。GitHub Actions Run [48609912459](https://github.com/enjay-s/XDuckDB/actions/runs/48609912459)（Run number `76`）顶层终态为 `Success`，三个 Artifact 的 ZIP SHA256 均与 Run 页面 digest 一致，主 artifact 包内身份绑定 `4fdf909` 且 `worker_source_dirty=false`，Trino 基线为 `e2d50bb733e193607c44be84ad80ce2430ba1d01`。R280 进一步确认 JDBC 与 S3 各 20 个主查询叶节点均满足行多重集合同，LIMIT 差异限定在无 `ORDER BY` 的合法无序选择，Worker 恢复查询的 6 个 Task 全部 `FINISHED`。
 
-当前远端 `main` 已前进到 [`b7302c1`](https://github.com/enjay-s/XDuckDB/commit/b7302c1dbefd8ec4545a07bef096e3e1e06bef48)。`4fdf909..ec4ca6a` 没有运行时、构建、协议、测试或 workflow 文件变更，只有文档和依赖清单。R292 在 2026-12-11 03:16 CST 复核 Run77 [`48620352904`](https://github.com/enjay-s/XDuckDB/actions/runs/48620352904)（`1e1b47d`）、Run78 [`48621690321`](https://github.com/enjay-s/XDuckDB/actions/runs/48621690321)（`ec4ca6a`）和 Run79 [`48623722738`](https://github.com/enjay-s/XDuckDB/actions/runs/48623722738)（`b7302c1`），三者整 Run 仍为 `IN_PROGRESS`。Run77 native-compose artifact `16442838010` 已取得 `22/22 PASS`；Run78 新完成的 native-compose artifact `16445322474` 也通过 digest 和包内 TPC-H `22/22 PASS`，22 个查询的 Java/Native 行集逐项相等，但 Run77/Run78 的 `test` Job 尚未终态，Run79 仍在编译和 Compose 构建。因此本文的 Artifact 表和完整能力验收只绑定 Run76/`4fdf909`，不能把 Run76 PASS、Run77 artifact PASS 或 Run78 artifact PASS 迁移到当前远端 HEAD。
+R300 在 2026-12-11 03:39–03:43 CST 读回，提交前真实远端 `main` 为 [`9edfa53`](https://github.com/enjay-s/XDuckDB/commit/9edfa53e1ff74dfc0fd74762e2aac9b67e31a905)。Run77 [`48620352904`](https://github.com/enjay-s/XDuckDB/actions/runs/48620352904)（`1e1b47d`）和 Run78 [`48621690321`](https://github.com/enjay-s/XDuckDB/actions/runs/48621690321)（`ec4ca6a`）页面均为终态成功，R295 已下载并校验三件 Artifact，主链路 tiny / SF1 REST TPC-H 均 `22/22 PASS`，但证据只绑定各自历史 SHA。Run79 [`48623722738`](https://github.com/enjay-s/XDuckDB/actions/runs/48623722738)（`b7302c1`）的 `test` Job 已通过步骤 12 `REST/S3、HTTPS 交换与 Worker 恢复` 和步骤 13 `TPC-H Q1–Q22 全数据 Stage 对照`，步骤 14 `REST/S3 上的 TPC-H SF1` 正在运行；其 native-compose Artifact `16447340513` 已在 R297 闭合为 digest/content `PASS_LIMITED_SCOPE`。当前 HEAD Run80 [`48626674359`](https://github.com/enjay-s/XDuckDB/actions/runs/48626674359) 的 `native-compose` Job 已完成并上传 Artifact `16449435124`，R300 通过 Artifact ID 入口下载后确认 ZIP SHA256 `d00aee843cdf3c8778c3e9f119b738c73e555018965d2dafca88bfb9ea38f288` 与 Run 页面 digest 一致，包内 TPC-H `22/22 PASS`、Native 查询 6 个 Task 均 `FINISHED`、写拒绝 `PERMISSION_DENIED`、8 表快照回读一致；03:43 CST 公开 Run 页面仍显示 `In progress`，`test` Job 未终态，主链路 Artifact 尚未出现。R299 的名称直探 404 只说明名称 bridge 入口当时不可用，不能否定 R300 的 Artifact ID 下载结果。因此本文的完整三件 Artifact 基线仍只绑定 Run76/`4fdf909`，Run77/Run78 的整 Run 成功和 Run79/Run80 的 native-compose 内容 PASS 都不能迁移为当前 HEAD 的完整 CI 或生产准出。
 
 | Artifact | ID | Size | SHA256 digest |
 |---|---:|---:|---|
@@ -15,6 +15,14 @@ XDuckDB 在原版 Trino 484 的专用只读集群中替换计算 Worker。客户
 | `trino-484-iceberg-reference` | `16434463561` | `78538` | `sha256:42e7cd8575bf83cc10c912f30875bd4637f649ab817d7154f28a18d426593a55` |
 
 Run76 full artifact 覆盖 tiny TPC-H `22/22 PASS`、REST/S3 SF1 TPC-H `22/22 PASS`、SF1 并发 `32/32 PASS`、`query-memory=PASS`、post-load q06 `PASS`、JDBC/S3 Iceberg 差分、只读写入拒绝、TLS 负向和 Worker-loss 恢复。R280 行集复核显示两组各 `20/20` 主查询叶节点行多重集通过，其中 9 个同时顺序一致，11 个仅顺序不同；窗口查询 `2/2` 顺序一致。无 `ORDER BY` 的 `LIMIT` 用例只要求 Native 返回行属于 eligible 行集合，不要求 Java 与 Native 选择同一组合法并列行。native-compose artifact 同样记录 TPC-H `22/22 PASS` 和双 Worker 退出码 `0`，Java reference artifact 记录 `actual == expected`。
+
+R300 新增的当前 HEAD native-compose 证据身份如下。它只覆盖双 Worker Compose 的 TPC-H、写入拒绝、Task 状态、运行时指纹和快照回读，不替代 Run80 `test` Job 的完整主链路矩阵。
+
+| Run / Commit | Native Artifact | ID | ZIP SHA256 | 内容结果 |
+|---|---|---:|---|---|
+| Run80 / `9edfa53` | `trino-484-xduckdb-native-compose` | `16449435124` | `d00aee843cdf3c8778c3e9f119b738c73e555018965d2dafca88bfb9ea38f288` | TPC-H `22/22 PASS`；QueryId `20261210_193719_00012_cee7r`，6/6 Task `FINISHED`；写拒绝 QueryId `20261210_193728_00031_cee7r` 为 `PERMISSION_DENIED`；8 表快照一致 |
+
+Run80 包内双 Worker image ID 均为 `sha256:b38fd947e422ab99ba7564cfc4bc8442d4bbe4ee78663bb9b2e2e2c45a82feb4`，Worker SHA256 均为 `d4b35d3f7ee5f2c7005a3d3010b27a6c5d3d52b4a49fdb0d206e95bceb4f3eb1`，DuckDB library SHA256 均为 `3a85c89bb05686a75dec4faae3aa7f818fabb3751be831e72ccbe1aca8806b1b`。R298 同时确认当前 shell 没有可用 Docker daemon、Syft 或 Grype，最终镜像 SBOM/Grype 仍为 `BLOCKED_ENV/NOT_RUN`。
 
 主 CI 与 Native Compose 记录的二进制 SHA256 不同，原因是构建目标和路径不同：GitHub `test` job 配置 `build/release` 并构建整棵树，Dockerfile 配置 `build`、`BUILD_TESTING=OFF` 并只构建 `xduckdb-local-worker`。两者都绑定 `4fdf909` 且 `worker_source_dirty=false`，各自双 Worker 指纹一致；release 准出仍需可复现构建或最终镜像身份对齐。
 

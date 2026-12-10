@@ -163,22 +163,27 @@
 
 矩阵中的“支持”表示代码合同和已执行测试覆盖到该形态。当前完成三件 Artifact 闭合和 R280 行集语义复核的精确验证身份是 `main@4fdf909cfbeb292f64536d030976b99df498be18` 的公开 Run [48609912459](https://github.com/enjay-s/XDuckDB/actions/runs/48609912459)（Run number `76`）：顶层终态 `Success`，三个 Artifact 的页面 digest 与下载 ZIP SHA256 已逐项匹配，主 artifact 内部身份为 `worker_source_commit=4fdf909cfbeb292f64536d030976b99df498be18` 且 `worker_source_dirty=false`。
 
-当前远端 HEAD 为 `main@b7302c1dbefd8ec4545a07bef096e3e1e06bef48`。R288 已读回推送身份并发现 Run79
-[`48623722738`](https://github.com/enjay-s/XDuckDB/actions/runs/48623722738)。R289/R290 在 03:11 CST
-继续复核后，Run77/Run78/Run79 仍未取得整 Run Success。R290 已下载并校验 Run77 的 native-compose
-artifact `16442838010`（ZIP SHA256
-`8fa9d3e343fe4a98712baded9e2709a8d2dbc52b2e0d3f5347b6f02fe54c0921`），包内 TPC-H `22/22 PASS`；
-但 Run77 的 `test` Job 仍在编译后阶段运行，Run78/Run79 的 `test` 与 native-compose 仍未终态。
-R291 对当前 `b7302c1` 完成静态、注释合同、供应链 manifest 和 Markdown 链接轻量门禁，结果均 PASS。
-R292 在 03:16 CST 补验 Run78 新完成的 native-compose artifact `16445322474`，ZIP SHA256
-`ed1dc9ef756728133eb2d4e11e28a1284997998042747a264aca9e89b8a592db`，包内 TPC-H `22/22 PASS`
-且 22 个查询的 Java/Native 行集逐项相等；Run77/Run78 的 `test` 已进入全数据 Stage 对照，Run79
-仍在编译和 Compose 构建。上述推进仍不是任一 Run 的整 Run Success。
-`4fdf909..ec4ca6a` 只包含文档、注释合同、清单和审计工具相关变更，没有观察到 `src/`、`cmake/`、
-`CMakeLists.txt`、`Dockerfile`、`deploy/`、`tests/` 或 `.github/workflows/build.yml` 变更。因此
-Run76 的 PASS 仍只绑定 `4fdf909`，Run77 native-compose 的局部 22/22 不能迁移为 `1e1b47d`、
-`ec4ca6a` 或 `b7302c1` 的整 Run PASS；Run78 artifact `16445322474` 的 22/22 也只绑定
-`ec4ca6a` 和该 artifact。
+R300 在 2026-12-11 03:39–03:43 CST 读回真实远端，当前远端 HEAD 为
+`main@9edfa53e1ff74dfc0fd74762e2aac9b67e31a905`。Run77
+[`48620352904`](https://github.com/enjay-s/XDuckDB/actions/runs/48620352904) 与 Run78
+[`48621690321`](https://github.com/enjay-s/XDuckDB/actions/runs/48621690321) 已整 Run Success，
+R295 已校验三件 Artifact 的 digest/content，但这些结论分别绑定 `1e1b47d` 与 `ec4ca6a`，不能迁移到
+当前 HEAD。Run79 [`48623722738`](https://github.com/enjay-s/XDuckDB/actions/runs/48623722738)
+绑定 `b7302c1`，R299 确认其 `test` Job 的 REST/S3、HTTPS 交换、Worker 恢复和全数据 Stage 对照步骤
+已 success，SF1 步骤仍在运行；R297 已闭合其 native-compose artifact `16447340513` 的
+`22/22 PASS`。Run80 [`48626674359`](https://github.com/enjay-s/XDuckDB/actions/runs/48626674359)
+绑定当前 HEAD `9edfa53`，R299 下载并校验 native-compose artifact `16449435124`，ZIP SHA256
+`d00aee843cdf3c8778c3e9f119b738c73e555018965d2dafca88bfb9ea38f288` 与页面一致，包内 TPC-H
+`22/22 PASS`、6/6 Task `FINISHED`、写拒绝和 8 表快照回读通过。Run80 `test` Job 仍在编译，主链路
+Artifact 尚未出现，因此当前 HEAD 仍不能取得完整 CI 或生产准出。
+R300 已通过 Artifact ID `16449435124` 独立下载并复核同一 ZIP，本地 SHA256 与页面 digest 一致；
+R299 的名称直探 404 是入口差异，不是 Artifact 缺失或内容失败。
+
+`9edfa53` 相对 Run76 完整基线 `4fdf909` 的后续提交主要是文档、注释合同、清单和审计工具变化。
+已有记录显示这些提交没有观察到 `src/`、`cmake/`、`CMakeLists.txt`、`Dockerfile`、`deploy/`、
+`tests/` 或 `.github/workflows/build.yml` 的产品运行时变更，但文档提交仍会触发新的精确 SHA CI，
+旧 SHA 的完整 PASS 不能迁移。Run80 native-compose 的 22/22 只绑定 `9edfa53` 和 Artifact
+`16449435124`，不替代 Run80 `test`、主链路 Artifact、最终镜像扫描或生产验收。
 
 Full artifact 内容校验覆盖 tiny TPC-H q01–q22 `22/22 PASS`、SF1 REST+S3 TPC-H q01–q22 `22/22 PASS`、SF1 并发 `32/32 PASS`、`query-memory=PASS`、post-load q06 `PASS`、JDBC/S3 Iceberg 差分、TLS 负向和 Worker-loss 恢复。R280 行集复核确认两组各 `20/20` 主查询叶节点行多重集通过，9 个顺序一致、11 个仅顺序不同。无 `ORDER BY` 的并列 `LIMIT` 用例满足 Runner 的行数、eligible 候选集合和 Native 返回子集合同；Java 与 Native 选择不同合法并列行时不判失败。Worker 恢复查询为 6 行多重集一致，6 个 Task 全部 `FINISHED`。native-compose artifact 覆盖 TPC-H `22/22 PASS`、只读拒绝和双 Worker 退出码 `0`，Java reference artifact 覆盖 `actual == expected`。
 
