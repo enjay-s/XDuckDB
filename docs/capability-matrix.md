@@ -161,9 +161,9 @@
 
 ## 证据使用边界
 
-矩阵中的“支持”表示代码合同和已执行测试覆盖到该形态。当前完成三件 Artifact 闭合的精确验证身份是 `main@5fdd5c63e98159f4d77ad8997d82c049755bfc48` 的公开 Run [48591512812](https://github.com/enjay-s/XDuckDB/actions/runs/48591512812)（Run number `72`）：HTML 终态 `Success`，三个 Artifact 的页面 digest 与下载 ZIP SHA256 已逐项匹配，full artifact 内部身份为 `worker_source_commit=5fdd5c63e98159f4d77ad8997d82c049755bfc48` 且 `worker_source_dirty=false`。
+矩阵中的“支持”表示代码合同和已执行测试覆盖到该形态。当前完成三件 Artifact 闭合和 R280 行集语义复核的精确验证身份是 `main@4fdf909cfbeb292f64536d030976b99df498be18` 的公开 Run [48609912459](https://github.com/enjay-s/XDuckDB/actions/runs/48609912459)（Run number `76`）：顶层终态 `Success`，三个 Artifact 的页面 digest 与下载 ZIP SHA256 已逐项匹配，主 artifact 内部身份为 `worker_source_commit=4fdf909cfbeb292f64536d030976b99df498be18` 且 `worker_source_dirty=false`。
 
-当前远端 HEAD 为 `main@fa8058aef09b1ef70431fb36ed3b2cd1b14510a2`。该提交相对 `5fdd5c6` 没有产品运行时代码差异，只包含文档、workflow 说明、供应链清单和注释审计工具，因此能力矩阵中的运行时合同仍由 Run72 与代码锚点共同支持。精确 CI 准出仍按 SHA 分离：`fa8058a` 的 Run73 必须取得自己的完整终态和 Artifact 校验，不能把 Run72 的 SHA 绑定结论直接迁移。
+当前远端 HEAD 为 `main@4fdf909cfbeb292f64536d030976b99df498be18`。Run76 已绑定该 SHA 并通过三件 Artifact 校验；R280 进一步确认 JDBC/S3 各 20 个主查询叶节点的行多重集、无序 LIMIT 子集合同和 Worker 恢复 Task 状态。文档提交仍会产生新 SHA，不能把 Run76 的结果迁移到后续文档提交。
 
 | Artifact | ID | SHA256 digest |
 |---|---:|---|
@@ -171,7 +171,7 @@
 | `trino-484-xduckdb-native-compose` | `16428612273` | `sha256:6cdeedbb981753ff32913d4a423a0aa51de91ab5401d45c6a1402bc179456fd2` |
 | `trino-484-iceberg-reference` | `16426609343` | `sha256:0e3e8b79d89100923aadc4b40187174ca24d15e34a3c0ee0f68f418be90100a9` |
 
-Full artifact 内容校验覆盖 tiny TPC-H q01–q22 `22/22 PASS`、SF1 REST+S3 TPC-H q01–q22 `22/22 PASS`、SF1 并发 `32/32 PASS`、`query-memory=PASS`、post-load q06 `PASS`、JDBC/S3 Iceberg 差分、TLS 负向和 Worker-loss 恢复。JDBC 无 `ORDER BY` 的并列 `LIMIT` 用例满足 Runner 的行数与候选集合合同。native-compose artifact 覆盖 TPC-H `22/22 PASS`、只读拒绝和双 Worker 退出码 `0`，Java reference artifact 覆盖 `actual == expected`。
+Full artifact 内容校验覆盖 tiny TPC-H q01–q22 `22/22 PASS`、SF1 REST+S3 TPC-H q01–q22 `22/22 PASS`、SF1 并发 `32/32 PASS`、`query-memory=PASS`、post-load q06 `PASS`、JDBC/S3 Iceberg 差分、TLS 负向和 Worker-loss 恢复。R280 行集复核确认两组各 `20/20` 主查询叶节点行多重集通过，9 个顺序一致、11 个仅顺序不同。无 `ORDER BY` 的并列 `LIMIT` 用例满足 Runner 的行数、eligible 候选集合和 Native 返回子集合同；Java 与 Native 选择不同合法并列行时不判失败。Worker 恢复查询为 6 行多重集一致，6 个 Task 全部 `FINISHED`。native-compose artifact 覆盖 TPC-H `22/22 PASS`、只读拒绝和双 Worker 退出码 `0`，Java reference artifact 覆盖 `actual == expected`。
 
 R64 `d4eba1237a5f6445d04de005a1b29f3f20005f53`、R63 `4ed324f10efc0195fdffabd9ea78fa3944794b35`、R56 `82cec68ecef6d3be9b6b829a154fc31ed6edb197`、R52 `67f3ce6a95b9a6291426a5e5d4469e21d389880c`、R45 `3f86cb41840714972431d337cfe68ea16746dfdc` 和 R22 `f3a35c2937541b834ff479e3b2f4a3f25067ac1e` 分别保留为历史能力、产品代码扩展或注释合同证据。历史结果仍绑定单宿主或 Compose、固定 fixture、SF1/SF10 窗口和当时开关组合，不能把旧 SHA 结果迁移到当前提交。
 
