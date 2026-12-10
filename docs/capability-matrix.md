@@ -161,6 +161,6 @@
 
 ## 证据使用边界
 
-矩阵中的“支持”表示代码合同和已执行测试覆盖到该形态。当前 R45 精确身份 `3f86cb41840714972431d337cfe68ea16746dfdc` 的公开 CI 与 Artifact 内容校验已覆盖 tiny TPC-H 22/22、SF1 REST 22/22、并发 32/32、probes 3/3、双 Worker native-compose 和 Java Page/结果对照；R22 `f3a35c2937541b834ff479e3b2f4a3f25067ac1e` 是更早的能力合同历史证据。这些结果仍绑定单宿主、固定 fixture、SF1/SF10 窗口和当前开关组合。
+矩阵中的“支持”表示代码合同和已执行测试覆盖到该形态。当前产品验证身份 R52 `67f3ce6a95b9a6291426a5e5d4469e21d389880c` 的公开 CI 与 Artifact 内容校验已覆盖 tiny TPC-H 22/22、SF1 REST 22/22、并发 32/32、probes 3/3、双 Worker native-compose 和 Java Page/结果对照。该提交的产品代码树与 R48 `48d0fd44f73fba976a923ea7347063632078271c` 相同，差异仅为治理和文档文件；R45 `3f86cb41840714972431d337cfe68ea16746dfdc` 是注释合同的历史验证身份，R22 `f3a35c2937541b834ff479e3b2f4a3f25067ac1e` 是更早的能力合同历史证据。这些结果仍绑定单宿主、固定 fixture、SF1/SF10 窗口和当前开关组合。
 
 生产平替还需要独立 Review、跨物理主机、生产 Catalog/HDFS/真实数据、长稳与泄漏、故障组合、等资源 Java/Worker 性能、滚动升级和自动回滚证据。任何一项缺失时，整体替换结论仍为 `PARTIAL`。
