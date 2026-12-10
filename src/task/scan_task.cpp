@@ -71,6 +71,7 @@ plan::BigintScanPlan read_plan(std::string_view first_update, std::string_view c
 
 std::vector<std::string_view> input_nodes(const plan::BigintScanPlan& plan)
 {
+    // 返回的 string_view 只指向长期 BigintScanPlan 中的节点名；调用方不能跨计划修改保存。
     if (!plan.grouped_remote_inputs.empty()) {
         std::vector<std::string_view> nodes;
         for (const auto& input : plan.grouped_remote_inputs) nodes.push_back(input.node);
@@ -118,6 +119,8 @@ struct JoinSplitInput {
 
 JoinSplitInput join_split_input(const plan::BigintScanPlan& plan, std::string_view name)
 {
+    // 按连续 Join 链的左右输入映射定位 binding。返回引用只在 plan 存活期内有效，
+    // 调用方不得把 binding 指针或引用保存到 ScanTask 之外。
     for (std::size_t index = 0; index < plan.joins.size(); ++index) {
         const auto& join = plan.joins[index];
         if ((index == 0 || join.previous_output_on_right) && name == join.left.node) {
@@ -445,6 +448,8 @@ void ScanTask::publish_groups()
 
 std::deque<ScanTask::RemoteInput>::iterator ScanTask::next_remote()
 {
+    // 选择当前确实需要输入且已到重试时间的远端游标。等待中的 Join source、
+    // 已物化广播或 OrderedProjection 已登记的生产者不会重复占用取页线程。
     const auto needed = [&](const RemoteInput& input) {
         if (join_pipeline_) return join_pipeline_->source(join_channel(input)).waiting();
         if (broadcast_connection_) return join_pipeline_plan_->materializes(join_channel(input));
@@ -510,6 +515,8 @@ std::optional<std::size_t> ScanTask::register_exchange_input(const protocol::Rem
 ScanTask::RemoteResponse ScanTask::fetch_input(std::deque<RemoteInput>::iterator input, TaskTime& started,
                                               std::unique_lock<std::mutex>& state_lock)
 {
+    // 先把游标从 remotes_ 移到 RemoteResponse，再释放 Task 锁执行阻塞 HTTP。
+    // 异常也被捕获并跨锁带回，由 consume_remote() 在重新持锁后统一分类。
     RemoteResponse result{};
     result.input = std::move(*input);
     remotes_.erase(input);
@@ -532,6 +539,7 @@ ScanTask::RemoteResponse ScanTask::fetch_input(std::deque<RemoteInput>::iterator
 
 void ScanTask::finish_fetch(const RemoteResponse& result, TaskTime& started)
 {
+    // 只汇总本次 HTTP 墙钟和首响应时间；空轮询和失败不记录 first_response。
     const auto fetched_at = *result.fetched_at;
     timing_.fetch += std::chrono::duration_cast<std::chrono::nanoseconds>(fetched_at - *started);
     started.reset();
@@ -543,6 +551,8 @@ void ScanTask::finish_fetch(const RemoteResponse& result, TaskTime& started)
 
 void ScanTask::fetch_remote_page(std::unique_lock<std::mutex>& state_lock)
 {
+    // 调用方必须持有 Task 状态锁；fetch_input() 会在网络等待期间释放它。
+    // 只有 Task 仍处于 ready_for_remote 时才接收响应，停机或状态已变化的响应直接丢弃。
     const auto next = next_remote();
     if (next == remotes_.end()) {
         state_ = ScanState::running;
@@ -559,6 +569,8 @@ void ScanTask::fetch_remote_page(std::unique_lock<std::mutex>& state_lock)
 
 void ScanTask::prefetch_remote_page(std::unique_lock<std::mutex>& state_lock)
 {
+    // 预取只允许一个未消费响应。空页立即回到重试队列，完整页保留原 token，
+    // 直到对应 Join source 真正消费后才推进游标。
     const auto next = next_prefetch();
     if (next == remotes_.end()) return;
     prefetch_channel_ = join_channel(*next);
@@ -761,6 +773,8 @@ iceberg::ProjectedRows ScanTask::filter_rows(const iceberg::ProjectedRows& rows,
                                             const std::vector<plan::ScanDomain>& constraints,
                                             const std::vector<std::size_t>& channels)
 {
+    // 过滤只复制行索引和固定宽度值；VARCHAR 列仍可能是指向 rows 或 DuckDB chunk 的视图。
+    // 因此返回值必须在源 rows 存活期内编码或复制，不能跨 step 保存。
     std::vector<std::size_t> selected;
     selected.reserve(rows.count);
     for (std::size_t row = 0; row < rows.count; ++row) {
@@ -793,6 +807,8 @@ iceberg::ProjectedRows ScanTask::filter_scan(const iceberg::ProjectedRows& rows)
 iceberg::ProjectedRows ScanTask::project_rows(const iceberg::ProjectedRows& rows,
                                              const std::vector<plan::ProjectionBinding>& bindings)
 {
+    // 直通 channel 会复制 Variant 但不复制 VARCHAR 载荷。表达式求值同样可能返回输入视图，
+    // 调用方必须在当前 chunk 生命周期内完成 Trino Page 编码。
     using namespace protocol;
     using plan::ScalarExpression;
     ProjectionPage columns;
@@ -833,6 +849,8 @@ iceberg::ProjectedRows ScanTask::project_rows(const iceberg::ProjectedRows& rows
 
 void ScanTask::publish_rows(const protocol::BigintPage& page)
 {
+    // 先按单页行数上限切片，再写入 Output.pending。pending 中的字节拥有独立内存，
+    // 但尚未计入 ResultBuffer 的未确认字节预算；flush_pages() 成功入队后才转移所有权。
     const ScopedElapsed elapsed{timing_.partition_encode};
     const auto& rows = page.front();
     if (rows.empty()) {
@@ -904,6 +922,8 @@ void ScanTask::record_first_output(TaskTime* partition)
 
 bool ScanTask::flush_pages()
 {
+    // 把所有 pending 编码页转移到 ResultBuffer 或 BroadcastBuffer。
+    // 容量不足时保留队首页并返回 false，ScanTask 进入 blocked_on_output 后重试。
     if (broadcast_) {
         auto& queue = results_.front()->pending;
         while (!queue.empty()) {
@@ -944,6 +964,8 @@ bool ScanTask::flush_pages()
 
 void ScanTask::publish_projection(const iceberg::ProjectedRows& rows)
 {
+    // 按输出分区和单页字节上限编码。rows 中的 VARCHAR 视图只在本次编码期间有效，
+    // encode_projection() 生成的 bytes 是长期拥有的 Page 载荷。
     const ScopedElapsed elapsed{timing_.partition_encode};
     auto row_count = rows.count;
     if (remaining_rows_) {
@@ -1015,6 +1037,8 @@ bool ScanTask::publish_ordered()
 
 void ScanTask::open_scan(iceberg::Split split)
 {
+    // 先绑定分区值并校验所有数据/删除文件授权，再创建扫描器。
+    // Join 场景使用独立 scan_connection_，避免扫描流和 Join 临时表互相中断。
     const auto partitions = plan::bind_partition_values(plan_, split);
     authorize_parquet(split.path, split.file_size, warehouse_, s3_prefix_);
     for (auto& file : split.position_deletes) {
@@ -1044,6 +1068,8 @@ std::optional<protocol::BigintPage> ScanTask::read_scan_bigints()
 
 ScanState ScanTask::consume_join_output(const iceberg::ProjectedRows& rows)
 {
+    // Join 输出可进入中间/分组聚合，也可直接投影发布。未被聚合消费时必须立即编码，
+    // 因为 rows 中的 VARCHAR 视图只在当前 DuckDB chunk 周期内有效。
     if (intermediate_aggregation_) {
         intermediate_aggregation_->add(rows);
     } else if (grouped_aggregation_) {
@@ -1058,6 +1084,9 @@ ScanState ScanTask::consume_join_output(const iceberg::ProjectedRows& rows)
 
 ScanState ScanTask::step_join_pipeline()
 {
+    // 惰性创建 JoinPipeline。广播物化路径先完成广播 split 和临时表封口，再创建多路
+    // RemoteSource；普通路径按 channel 推进本地扫描或远端等待。
+    // DuckDB 返回 output 后立即消费，waiting 则回到调度器等待对应 source。
     if (!join_pipeline_) {
         const auto& plan = *join_pipeline_plan_;
         if (plan.materialize_broadcasts) {
@@ -1483,6 +1512,8 @@ exchange::ReadResult ScanTask::results(std::uint64_t token, std::size_t max_byte
 
 ScanState ScanTask::finish_output()
 {
+    // finish 只封闭生产，不删除已发布页。广播路径还要等待所有消费者关闭，
+    // 才能由 settle_broadcast() 决定 finished 或 canceled。
     state_ = ScanState::draining;
     if (broadcast_) {
         broadcast_->finish();
@@ -1507,6 +1538,8 @@ void ScanTask::finish_results()
 
 exchange::ReadResult ScanTask::results(std::uint32_t partition, std::uint64_t token, std::size_t max_bytes)
 {
+    // ARBITRARY 路径把 accumulated arbitrary_pages 按需移入默认 ResultBuffer，
+    // 再复用统一 token/ACK 合同。闭包后的终态读取保留兼容的 EOS 语义。
     if (broadcast_) {
         return broadcast_->read(partition, token, max_bytes);
     }

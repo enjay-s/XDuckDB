@@ -64,6 +64,19 @@
 
 新增公开函数时，如果它返回借用视图、接受 `yyjson_val*`、管理 C API 句柄、执行阻塞 I/O 或改变共享缓冲水位，头文件注释必须至少覆盖所有权、异常和锁三项。简单 getter 可以只写语义，避免复述函数名。
 
+复杂 `.cpp` 实现还应在状态转移点写清“谁移动所有权、何时推进 token、失败后由谁释放”。`src/task/scan_task.cpp` 的审计落点如下。
+
+| 实现入口 | 注释必须固定的合同 |
+|---|---|
+| `ScanTask::update()` | 先校验输出缓冲和 RemoteSplit 身份，再由 `SplitQueue::apply()` 原子提交；后续更新不重新绑定 Fragment。 |
+| `ScanTask::fetch_input()` / `fetch_remote_page()` | 游标先移出队列，HTTP 期间释放 `TaskEntry::mutex`；异常跨锁带回，响应只在状态仍匹配时接收。 |
+| `ScanTask::consume_remote()` | 空页、可重试失败和 EOS 的 token 推进条件不同；只有页写入 stream、算子或输出编码后才推进消费位置。 |
+| `ScanTask::filter_rows()` / `project_rows()` | 返回的 VARCHAR 可能借用输入 chunk 或 Page body；调用方必须在当前 step 周期内编码或复制。 |
+| `ScanTask::publish_rows()` / `publish_projection()` | `Output.pending` 拥有编码后的长期字节，但尚未计入 `ResultBuffer` 预算；分片和单页上限按当前输出合同计算。 |
+| `ScanTask::flush_pages()` | 容量不足时保留队首页并返回 `blocked_on_output`，成功入队后才转移字节所有权和统计计数。 |
+| `ScanTask::step_join_pipeline()` | 广播临时表必须先封口，多路 source 的 waiting/running/output 状态分别映射到 Task 状态机。 |
+| `ScanTask::release()` | 调用方持有 Task 锁；先中止缓冲和 pipeline，再复位连接、响应、游标和诊断引用，最后清空 `results_`。 |
+
 ## 验收边界
 
 本文件只约束注释和可恢复的代码合同。它不证明任意 Trino 版本、Connector、HDFS、生产 Catalog、跨物理主机、长稳、等资源性能或安全审计已经通过。这些 Gate 以 [企业发布准出清单](release-readiness.md) 和精确提交的 CI/Artifact 证据为准。
