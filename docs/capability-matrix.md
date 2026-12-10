@@ -163,6 +163,8 @@
 
 矩阵中的“支持”表示代码合同和已执行测试覆盖到该形态。当前权威验证身份是 `main@93faf623348f821b4d1dfdf011c3d2a5707ed86c` 的 Run83 [`48636879043`](https://github.com/enjay-s/XDuckDB/actions/runs/48636879043)。整 Run 已 `Success`，三个 Artifact 的页面 digest 与下载 ZIP SHA256 已逐项匹配，主 Artifact 内部身份为 `worker_source_commit=93faf623348f821b4d1dfdf011c3d2a5707ed86c` 且 `worker_source_dirty=false`。
 
+当前远端 HEAD 已前进到文档提交 [`ff863aefecd3b05068343f7e978fc2b08a298da8`](https://github.com/enjay-s/XDuckDB/commit/ff863aefecd3b05068343f7e978fc2b08a298da8)，它相对 `93faf62` 只修改 Markdown。该 SHA 的 Run84 [`48644720156`](https://github.com/enjay-s/XDuckDB/actions/runs/48644720156) 在 R324 仍为 `In progress`；reference Artifact `16455386072` 已完成 digest/content 校验，ZIP SHA256 为 `8ba68faf0b002eb4035cd6f8e7626fa828163c300541d5572360b4a57a67499e`，QueryId `20261210_205242_00005_4pand` 行集一致。主链路和 native-compose Artifact 当时仍未出现，因此 Run83 的完整能力证据不能迁移为 `ff863ae` 的完整 CI `VERIFIED`。
+
 Run83 内容校验覆盖 tiny TPC-H q01–q22 `22/22 PASS`、SF1 REST TPC-H q01–q22 `22/22 PASS`、四并发 8 批 `32/32 PASS`、`query-memory=PASS`、post-load q06 `PASS`、JDBC/S3 Iceberg 差分、窗口、LIMIT、集合运算、Boolean、位置删除、schema/identity partition、TLS 负向、写拒绝和 Worker-loss 恢复。无 `ORDER BY` 的并列 `LIMIT` 用例满足 Runner 的行数、eligible 候选集合和 Native 返回子集合同；Java 与 Native 选择不同合法并列行时不判失败。Worker 恢复查询的 6 个 Task 全部 `FINISHED`。native-compose Artifact 覆盖 SF1 TPC-H `22/22 PASS`、只读拒绝和双 Worker 退出码 `0`，Java reference Artifact 覆盖 `actual == expected`。
 
 R320 证据目录为根仓 `test/detail/duckworker/2026-12-11-r320-run83-main-artifact-closeout/`。Run76/`4fdf909`、Run79/`b7302c1`、Run80/`9edfa53`、Run81/`12a5d60` 和 Run82/`3243074` 均保留为历史身份；旧 SHA 的 PASS 不能迁移到当前提交，也不能替代最终镜像扫描或生产验收。

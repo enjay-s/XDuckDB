@@ -2,9 +2,13 @@
 
 XDuckDB 在原版 Trino 484 的专用只读集群中替换计算 Worker。客户端仍连接 Trino Coordinator，SQL 解析、访问控制、计划优化、Iceberg 快照选择和 Task 派发由 Coordinator 负责。
 
-## 当前权威闭合（R320，2026-12-11 04:45 CST）
+## 当前权威状态（R323，2026-12-11）
 
-当前权威代码身份是 [`93faf623348f821b4d1dfdf011c3d2a5707ed86c`](https://github.com/enjay-s/XDuckDB/commit/93faf623348f821b4d1dfdf011c3d2a5707ed86c)。Run83 [`48636879043`](https://github.com/enjay-s/XDuckDB/actions/runs/48636879043) 已终态 `Success`，`supply-chain`、`java-reference`、`native-compose`、`test` 四个 Job 全部成功，三件 Artifact 均完成 digest 和内容闭合。
+当前远端代码身份是 [`ff863aefecd3b05068343f7e978fc2b08a298da8`](https://github.com/enjay-s/XDuckDB/commit/ff863aefecd3b05068343f7e978fc2b08a298da8)。R323 读回本地 `HEAD`、本地 `origin/main` 与真实远端 `refs/heads/main` 均为该 SHA。它相对 [`93faf623348f821b4d1dfdf011c3d2a5707ed86c`](https://github.com/enjay-s/XDuckDB/commit/93faf623348f821b4d1dfdf011c3d2a5707ed86c) 只修改仓内 Markdown；`Dockerfile`、`.dockerignore`、`CMakeLists.txt`、`cmake/`、`src/`、`third_party/duckdb` 没有差异。
+
+当前 HEAD 触发 Run84 [`48644720156`](https://github.com/enjay-s/XDuckDB/actions/runs/48644720156)，R324 读回仍有 `In progress` / running 标记。`trino-484-iceberg-reference.zip` 已可下载，ZIP SHA256 `8ba68faf0b002eb4035cd6f8e7626fa828163c300541d5572360b4a57a67499e`，`unzip -t` 通过，包内 QueryId `20261210_205242_00005_4pand` 的 `actual == expected == [["east", 3, 17], ["west", 2, 10]]`。`trino-484-xduckdb-native-compose.zip` 与 `trino-484-xduckdb-iceberg.zip` 仍为 HTTP `404` 且不是 ZIP。因此当前 HEAD 的 reference artifact 层为 `PASS_LIMITED_SCOPE`，完整公开 CI / artifact 层仍为 `PARTIAL/RUNNING`。
+
+上一精确闭合基线是 Run83 [`48636879043`](https://github.com/enjay-s/XDuckDB/actions/runs/48636879043) / `93faf62`：该 Run 已终态 `Success`，`supply-chain`、`java-reference`、`native-compose`、`test` 四个 Job 全部成功，三件 Artifact 均完成 digest 和内容闭合。
 
 | Artifact | ID | ZIP SHA256 | 闭合结果 |
 |---|---:|---|---|
@@ -14,7 +18,7 @@ XDuckDB 在原版 Trino 484 的专用只读集群中替换计算 Worker。客户
 
 主链路 Artifact 的精确内容为 tiny TPC-H `22/22 PASS`、221 个 Task 全 `FINISHED`，SF1 REST TPC-H `22/22 PASS`、240 个 Task 全 `FINISHED`，四并发 8 批 `32/32 PASS`、350 个 Task 全 `FINISHED`。负载后 Q06、query-memory、8 表快照回读、JDBC/S3 各 8 个主差分查询、窗口、LIMIT、`UNION ALL`、集合运算、Boolean、位置删除、schema/identity partition、TLS 负向、写拒绝和 Worker 掉线恢复均通过。
 
-该证据绑定 GitHub Actions 托管单宿主机、公开 TPC-H/Iceberg fixture 和双 Worker Compose。它闭合精确 SHA 的公开 CI 与 Artifact 层，但不把生产平替升级为 `VERIFIED`。R321 已将 R320 正式证据入口统一到 `test/detail/duckworker/2026-12-11-r320-run83-main-artifact-closeout/`，并复核两个 R320 证据包 checksum、JSON、聚焦 diff-check、链接 Gate、依赖清单 Gate 和敏感串扫描通过；`r320-run83-live-refresh` 只作为页面、探针和本地 HEAD 读回辅助证据保留。最终镜像 SBOM/Grype、跨物理主机、生产 Catalog/HDFS/真实业务数据、长稳与泄漏、等资源性能、canary、灰度、滚动升级和自动回滚仍未闭合。
+该证据绑定 GitHub Actions 托管单宿主机、公开 TPC-H/Iceberg fixture 和双 Worker Compose。它闭合 `93faf62` 的公开 CI 与 Artifact 层，但不把当前 `ff863ae` 或生产平替升级为 `VERIFIED`。R321 已将 R320 正式证据入口统一到 `test/detail/duckworker/2026-12-11-r320-run83-main-artifact-closeout/`，并复核两个 R320 证据包 checksum、JSON、聚焦 diff-check、链接 Gate、依赖清单 Gate 和敏感串扫描通过；`r320-run83-live-refresh` 只作为页面、探针和本地 HEAD 读回辅助证据保留。R322 对当前 source/build context 做 Syft/Grype 补强扫描，Syft artifacts `87`、Grype matches `0`，但这不是 final Docker image scan。最终镜像 SBOM/Grype、跨物理主机、生产 Catalog/HDFS/真实业务数据、长稳与泄漏、等资源性能、canary、灰度、滚动升级和自动回滚仍未闭合。
 
 ## 验证基线与历史 Run
 

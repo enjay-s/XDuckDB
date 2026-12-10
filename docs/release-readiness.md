@@ -8,6 +8,8 @@
 
 当前公开 CI 权威身份是 `main@93faf623348f821b4d1dfdf011c3d2a5707ed86c` 的 Run83 [`48636879043`](https://github.com/enjay-s/XDuckDB/actions/runs/48636879043)。该 Run 已 `Success`，四 Job 全成功，三件 Artifact 的 digest 和内容均闭合。此层判定为 `VERIFIED`，企业生产替换仍为 `PARTIAL`。
 
+当前远端 HEAD 为文档提交 `ff863aefecd3b05068343f7e978fc2b08a298da8`，其 Run84 [`48644720156`](https://github.com/enjay-s/XDuckDB/actions/runs/48644720156) 尚未终态。R324 只闭合该 SHA 的 reference Artifact `16455386072`，ZIP SHA256 `8ba68faf0b002eb4035cd6f8e7626fa828163c300541d5572360b4a57a67499e` 和 QueryId `20261210_205242_00005_4pand` 行集；主链路与 native-compose Artifact 仍缺失。精确 HEAD Gate 因此继续记为 `PARTIAL/RUNNING`。
+
 每次评审必须先记录以下身份，不能用旧 SHA 的成功替代新 SHA：
 
 ```text
@@ -25,8 +27,8 @@ image digest and loaded libduckdb digest
 
 | Gate | 通过条件 | 当前证据边界 |
 |---|---|---|
-| 精确提交 CI | 当前 `main` SHA 的四个公开 Job 全部终态成功，而不是仅最近一次历史 Run 成功。 | `93faf62` / Run83 已闭合；新文档或代码提交会触发新 Run，必须逐 SHA 等待。 |
-| Artifact 完整性 | 下载 Artifact，校验 ZIP/SHA256 与 GitHub digest，检查 `identity.json` 中源码 SHA、dirty 状态、DuckDB/镜像身份。 | Run83 三件 Artifact 已逐项闭合，证据见 R320。 |
+| 精确提交 CI | 当前 `main` SHA 的四个公开 Job 全部终态成功，而不是仅最近一次历史 Run 成功。 | `93faf62` / Run83 已闭合；`ff863ae` / Run84 在 R324 仍运行，只有 reference 局部通过。 |
+| Artifact 完整性 | 下载 Artifact，校验 ZIP/SHA256 与 GitHub digest，检查 `identity.json` 中源码 SHA、dirty 状态、DuckDB/镜像身份。 | Run83 三件 Artifact 已逐项闭合；Run84 reference 已闭合，主链路和 native-compose 待出现。 |
 | 正确性差分 | 与原版 Trino Java Worker 使用同一 Iceberg 快照比较结果、类型、NULL、重复行和错误类别。 | 已覆盖 TPC-H tiny/SF1/SF10、布尔、删除、schema/partition evolution、集合运算和窗口等；生产数据形态仍需抽样。 |
 | 路由证据 | 每个数据 Stage 和 Task 记录实际 Worker、实例、终态、split 数和交换量。 | 单机双 Worker 和 Compose 已验证；跨物理主机待验收。 |
 | 协议兼容 | TaskUpdate、output buffers、TaskStatus、Page token、ACK、DELETE、失败头和 JWT/TLS 与 Trino 484 一致。 | 有 Java Page oracle、HTTP 组件测试、token gap 测试和真实 Coordinator 差分。 |
