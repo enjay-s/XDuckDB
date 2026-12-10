@@ -16,6 +16,7 @@ public:
     // 在调用方连接上创建临时表和 Appender。layout 决定 DuckDB 存储类型和列顺序。
     TemporaryTable(duckdb_connection connection, const std::string& name,
                    const std::vector<protocol::BlockType>& layout);
+    // 关闭 Appender 并释放临时表相关 DuckDB 句柄；连接由调用方继续拥有。
     ~TemporaryTable();
     // 把输入复制到内部批次，调用方可在返回后立即释放本批的列数据。
     void append(const protocol::ProjectionPage& rows);
@@ -40,6 +41,7 @@ public:
     // 准备并启动流式查询；输出布局用于把 DuckDB chunk 转成 Trino ProjectionPage。
     ProjectionStream(duckdb_connection connection, const std::string& sql,
                      std::vector<protocol::BlockType> layout);
+    // 释放流式查询结果句柄；仍被外部引用的变长 chunk 必须先完成消费。
     ~ProjectionStream();
     ProjectionStream(const ProjectionStream&) = delete;
     ProjectionStream& operator=(const ProjectionStream&) = delete;

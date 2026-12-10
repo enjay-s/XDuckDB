@@ -104,6 +104,7 @@ public:
              bool exchange_prefetch = false);
     // TaskUpdate 前到达的取消只保留终态，尚无计划、连接或数据缓冲。
     explicit ScanTask(ScanState state);
+    // 释放 Task 拥有的 DuckDB 连接、算子状态和输出缓冲；调用方必须先停止调度并保证没有 step 或取页回调在执行。
     ~ScanTask();
     // 在首次绑定的计划上校验并应用 split 与输出缓冲更新。request 只在调用期间
     // 有效；重复 Fragment 必须与首包序列化内容一致，增量 split 按 sequence 去重。
@@ -126,6 +127,7 @@ public:
     void finish_results();
     // 释放 Task 计算和缓冲状态。正在执行的 HTTP 请求返回后由 I/O 路径丢弃响应。
     void cancel(bool abort = false);
+    // 记录资源限制失败并把 Task 收敛到 failed；message 只保存脱敏、可诊断的原因。
     void fail_resource(std::string message);
     // 将首个 Fragment 绑定阶段的拒绝收敛为可通过 TaskStatus 稳定读取的终态。
     void fail_plan_rejection(std::string message);
@@ -133,6 +135,7 @@ public:
     void fail_generic(std::string message);
     // 保存已由上游 TaskStatus 确认的 REMOTE_TASK_ERROR，防止下游次生异常改变错误分类。
     void fail_upstream_task(std::string message);
+    // 判断指定输出分区是否已经由当前 Task 配置；广播缓冲的分区编号也在此范围内。
     bool has_buffer(std::uint32_t partition) const;
     // 读取指定输出分区；未知分区或非法 token 由缓冲层按协议错误处理。
     exchange::ReadResult results(std::uint32_t partition, std::uint64_t token, std::size_t max_bytes);

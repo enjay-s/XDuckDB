@@ -14,6 +14,7 @@ namespace xduckdb::task {
 class Executor {
 public:
     explicit Executor(std::size_t threads);
+    // 析构等价于先 stop()，等待工作线程退出后再释放调度队列。
     ~Executor();
     // 作业在调度锁之外执行，执行失败由作业自身收束。
     // delay 小于等于零表示尽快执行；stop 后提交的作业直接丢弃。

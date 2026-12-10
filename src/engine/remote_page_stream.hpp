@@ -37,6 +37,7 @@ public:
     // 创建命名输入通道并登记到 DuckDB 连接状态。
     // layout 是远端 Trino Page 的物理 Block 顺序，channel 区分同一 Fragment 的多路输入。
     RemotePageStream(duckdb_connection connection, std::vector<protocol::BlockType> layout, std::size_t channel = 0);
+    // 从 DuckDB 连接状态移除通道并释放当前响应体；不得在 DuckDB 执行该通道时析构。
     ~RemotePageStream();
     RemotePageStream(const RemotePageStream&) = delete;
     RemotePageStream& operator=(const RemotePageStream&) = delete;

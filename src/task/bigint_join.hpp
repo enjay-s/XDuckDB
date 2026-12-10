@@ -18,6 +18,7 @@ class BigintJoin {
 public:
     // 在 Task 拥有的 DuckDB 连接上创建 Join 状态；connection 必须在对象生命周期内有效。
     BigintJoin(_duckdb_connection* connection, const plan::BigintJoinPlan& plan);
+    // 释放 Join 临时表和 pipeline 状态；connection 仍由 ScanTask 或其连接 owner 释放。
     ~BigintJoin();
     // 向指定侧追加一个投影页；left 区分左输入和右输入。
     void append(bool left, const protocol::ProjectionPage& page);

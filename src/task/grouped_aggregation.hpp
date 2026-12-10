@@ -11,6 +11,7 @@ class GroupedAggregation {
 public:
     // 根据已绑定的分组聚合计划创建本地聚合状态；database 用于需要共享 DuckDB 资源的路径。
     explicit GroupedAggregation(const plan::GroupedAggregationPlan& plan, _duckdb_database* database = nullptr);
+    // 释放聚合状态和可能创建的 DuckDB 临时表；调用方必须先消费完最后一个 next() 批次。
     ~GroupedAggregation();
     // 加入一个输入批次，列布局必须匹配计划中的输入通道。
     void add(const iceberg::ProjectedRows& rows);

@@ -32,6 +32,7 @@ public:
                 std::optional<ColumnComparison> predicate = {},
                 const std::unordered_map<std::int32_t, protocol::Scalar>& partitions = {},
                 const std::optional<LikePredicate>& like = {});
+    // 关闭 Parquet 扫描并释放 DuckDB 读取状态；调用方必须保证没有批次仍被使用。
     ~ParquetScan();
     // 读取下一批 BIGINT 列。返回 nullopt 表示 split 已读完。
     std::optional<protocol::BigintPage> next();
