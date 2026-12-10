@@ -136,6 +136,25 @@ jobs:
             --capture-exchange-timing --check-query-memory --concurrency 4 --concurrent-rounds 8 \
             --seaweedfs test/localrun/ci-deps/weed \
             --httpfs test/localrun/ci-deps/httpfs.duckdb_extension
+      - name: 收集 SF1 成员就绪诊断
+        if: failure() && steps.compile.outcome == 'success'
+        shell: bash
+        run: |
+          set -u
+          root="test/localrun/ci-tpch-sf1-rest"
+          for name in java-coordinator java-a java-b; do
+            log="$root/$name/data/var/log/server.log"
+            if [[ -f "$log" ]]; then
+              echo "::group::$name server.log tail"
+              tail -n 240 "$log"
+              echo "::endgroup::"
+            fi
+          done
+          if [[ -f "$root/object-store.log" ]]; then
+            echo "::group::object-store.log tail"
+            tail -n 120 "$root/object-store.log"
+            echo "::endgroup::"
+          fi
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -164,6 +183,16 @@ jobs:
             test/localrun/ci-tpch-sf1-rest/query-memory.json
             test/localrun/ci-tpch-sf1-rest/concurrent.jsonl
             test/localrun/ci-tpch-sf1-rest/post-load.json
+            test/localrun/ci-tpch-sf1-rest/java-coordinator/data/var/log/server.log
+            test/localrun/ci-tpch-sf1-rest/java-coordinator/data/var/log/server.log*
+            test/localrun/ci-tpch-sf1-rest/java-coordinator/data/var/log/launcher.log
+            test/localrun/ci-tpch-sf1-rest/java-a/data/var/log/server.log
+            test/localrun/ci-tpch-sf1-rest/java-a/data/var/log/server.log*
+            test/localrun/ci-tpch-sf1-rest/java-a/data/var/log/launcher.log
+            test/localrun/ci-tpch-sf1-rest/java-b/data/var/log/server.log
+            test/localrun/ci-tpch-sf1-rest/java-b/data/var/log/server.log*
+            test/localrun/ci-tpch-sf1-rest/java-b/data/var/log/launcher.log
+            test/localrun/ci-tpch-sf1-rest/object-store.log
 
   native-compose:
     runs-on: ubuntu-24.04

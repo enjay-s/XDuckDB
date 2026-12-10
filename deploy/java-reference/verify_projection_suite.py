@@ -274,13 +274,45 @@ def verify_set_operation_cases(java, native, worker_endpoints, cases):
     return results
 
 
-def wait_for_worker_nodes(endpoint, expected, timeout=50, settle=0):
+def summarize_worker_node_diagnostics(directories, max_bytes=12000):
+    """收集成员等待超时所需的有界 Trino 启动日志尾部。"""
+    snippets = []
+    for directory in directories or ():
+        root = Path(directory)
+        candidates = [root / "data" / "var" / "log" / "server.log",
+                      root / "data" / "var" / "log" / "launcher.log"]
+        candidates.extend(sorted((root / "data" / "var" / "log").glob("server.log*"))[:3])
+        seen = set()
+        for path in candidates:
+            if path in seen or not path.is_file():
+                continue
+            seen.add(path)
+            try:
+                data = path.read_bytes()[-max_bytes:]
+                text = data.decode("utf-8", errors="replace")
+            except OSError as error:
+                text = f"无法读取日志：{type(error).__name__}: {error}"
+            snippets.append(f"--- {path} (tail {max_bytes} bytes) ---\n{text}")
+    if not snippets:
+        return "未找到可读取的 Trino server/launcher 日志"
+    return "\n".join(snippets)
+
+
+def wait_for_worker_nodes(endpoint, expected, timeout=120, settle=0, diagnostic_directories=()):
+    """等待系统节点集合精确收敛，并在超时时保留最后观测和日志证据。"""
     deadline = time.monotonic() + timeout
     stable_since = None
+    last_nodes = set()
+    last_error = None
     while time.monotonic() < deadline:
-        _, rows = execute(endpoint, "SELECT node_id FROM system.runtime.nodes WHERE NOT coordinator AND state = 'active'")
+        try:
+            _, rows = execute(endpoint, "SELECT node_id FROM system.runtime.nodes WHERE NOT coordinator AND state = 'active'")
+        except (HTTPError, OSError, RuntimeError) as error:
+            last_error = f"{type(error).__name__}: {error}"
+            rows = []
         now = time.monotonic()
-        if {row[0] for row in rows} != expected:
+        last_nodes = {row[0] for row in rows}
+        if last_nodes != expected:
             stable_since = None
         else:
             if stable_since is None:
@@ -288,7 +320,16 @@ def wait_for_worker_nodes(endpoint, expected, timeout=50, settle=0):
             if now - stable_since >= settle:
                 return
         time.sleep(0.5)
-    raise TimeoutError(f"Active Worker membership did not settle on {sorted(expected)}")
+    diagnostics = summarize_worker_node_diagnostics(diagnostic_directories)
+    message = (
+        f"Active Worker membership did not settle on {sorted(expected)} "
+        f"after {timeout}s; last_observed={sorted(last_nodes)}"
+    )
+    if last_error:
+        message += f"; last_query_error={last_error}"
+    if diagnostic_directories:
+        message += "\n" + diagnostics
+    raise TimeoutError(message)
 
 
 def fail_query_on_worker_loss(endpoint, worker, victim, survivor, join_sql, session, coordinator_log, expected_exits):

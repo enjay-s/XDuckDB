@@ -728,6 +728,8 @@ def main():
     parser.add_argument("--source-schema", default="tiny", help="Trino TPC-H 生成器的 tiny、sf1 等 schema")
     parser.add_argument("--fixture-timeout-seconds", type=int, default=QUERY_RUN_LIMIT_SECONDS,
                         help="生成 Iceberg fixture 时每次写入的查询时限")
+    parser.add_argument("--java-node-ready-timeout-seconds", type=int, default=120,
+                        help="等待两台 Java Worker 注册并稳定 active 的最长时间")
     parser.add_argument("--probe-timeout-seconds", type=int, default=QUERY_RUN_LIMIT_SECONDS,
                         help="全量扫描和排序探针每侧的查询时限")
     parser.add_argument("--java-worker-heap-mib", type=int, default=1024,
@@ -972,7 +974,13 @@ def main():
             return endpoint, pids, ports
 
         wait_for_coordinator(java_endpoint, root / "java-coordinator")
-        wait_for_worker_nodes(java_endpoint, {"java-a", "java-b"}, settle=2)
+        wait_for_worker_nodes(
+            java_endpoint,
+            {"java-a", "java-b"},
+            timeout=args.java_node_ready_timeout_seconds,
+            settle=2,
+            diagnostic_directories=[root / "java-coordinator", root / "java-a", root / "java-b"],
+        )
         fixture = make_fixture(java_endpoint, args.source_schema, write_timeout=args.fixture_timeout_seconds)
         write_json(root / "fixture.json", fixture)
         _, native_pids, native_ports = start_native(
