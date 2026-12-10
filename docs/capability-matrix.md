@@ -161,6 +161,6 @@
 
 ## 证据使用边界
 
-矩阵中的“支持”表示代码合同和已执行测试覆盖到该形态。当前产品验证身份 R56 `82cec68ecef6d3be9b6b829a154fc31ed6edb197` 的公开 Run [48502179008](https://github.com/enjay-s/XDuckDB/actions/runs/48502179008) 与 Artifact 内容校验已覆盖 TPC-H SF1 22/22、REST/S3 与 JDBC/Iceberg 差分、并发、probes、布尔列、集合运算、双 Worker native-compose、排空和 Java Page/结果对照；同一产品树的 5 项 CTest 全部通过。R52 `67f3ce6a95b9a6291426a5e5d4469e21d389880c` 是更早的公开证据，覆盖 tiny/SF1 和并发矩阵；R45 `3f86cb41840714972431d337cfe68ea16746dfdc` 是注释合同的历史验证身份，R22 `f3a35c2937541b834ff479e3b2f4a3f25067ac1e` 是更早的能力合同历史证据。这些结果仍绑定单宿主或 Compose、固定 fixture、SF1/SF10 窗口和当前开关组合。
+矩阵中的“支持”表示代码合同和已执行测试覆盖到该形态。当前精确验证身份 R64 `d4eba1237a5f6445d04de005a1b29f3f20005f53` 的公开 Run [48518473784](https://github.com/enjay-s/XDuckDB/actions/runs/48518473784) 与 Artifact 内容校验已覆盖 tiny/SF1 TPC-H 22/22、REST/S3 与 JDBC/Iceberg 差分、HTTPS/Worker 恢复、布尔列、集合运算、双 Worker native-compose 和 Java Page/结果对照；R63 `4ed324f10efc0195fdffabd9ea78fa3944794b35` 的 Run [48517714425](https://github.com/enjay-s/XDuckDB/actions/runs/48517714425) 同样三 Job 全绿且 Artifact digest 匹配。R56 `82cec68ecef6d3be9b6b829a154fc31ed6edb197` 的 Run [48502179008](https://github.com/enjay-s/XDuckDB/actions/runs/48502179008) 是最近产品代码扩展基线，覆盖并发、probes、排空、资源限额和更多失败矩阵。R52 `67f3ce6a95b9a6291426a5e5d4469e21d389880c`、R45 `3f86cb41840714972431d337cfe68ea16746dfdc` 和 R22 `f3a35c2937541b834ff479e3b2f4a3f25067ac1e` 分别保留为更早能力或注释合同历史证据。这些结果仍绑定单宿主或 Compose、固定 fixture、SF1/SF10 窗口和当前开关组合。
 
 生产平替还需要独立 Review、跨物理主机、生产 Catalog/HDFS/真实数据、长稳与泄漏、故障组合、等资源 Java/Worker 性能、滚动升级和自动回滚证据。任何一项缺失时，整体替换结论仍为 `PARTIAL`。
