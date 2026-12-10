@@ -46,7 +46,7 @@ services:
       - storage
 
   storage:
-    image: chrislusf/seaweedfs:4.25@sha256:c42a5268ca13fcb65e0fae925886b107f4bf294d8db15e1be5509d55104eb509
+    image: chrislusf/seaweedfs:4.57@sha256:ac75168c58bd25cb9a01ae7e41647373c53a20894ed5696f3aa2d17f12a29e6f
     command: ["mini", "-dir=/data", "-bucket=warehouse"]
     environment:
       AWS_ACCESS_KEY_ID: xduckdb-fixture

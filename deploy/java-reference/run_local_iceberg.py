@@ -153,7 +153,7 @@ def initialize_catalog(path):
 
 def register_object_store_shutdown(stack, service, *, timeout=120):
     """等待本轮测试存储正常退出。超时后回收进程，并保留先发生的查询异常。"""
-    # SeaweedFS 4.25 mini 依次关闭客户端与存储服务。仅 volume 的 HTTP 阶段就有 30 秒正常等待和 60 秒强停等待。
+    # SeaweedFS mini 依次关闭客户端与存储服务。仅 volume 的 HTTP 阶段就有 30 秒正常等待和 60 秒强停等待。
     def stop(exc_type, _exc, _traceback):
         try:
             code = service.poll()
@@ -177,6 +177,25 @@ def register_object_store_shutdown(stack, service, *, timeout=120):
             print(f"SeaweedFS 清理失败，{error}", file=sys.stderr)
 
     stack.push(stop)
+
+
+def object_store_ready(log_text):
+    """判断对象存储日志是否出现可接受的 Iceberg readiness 证据。
+
+    输入是本轮 ``object-store.log`` 的完整文本；函数不读取文件、不发起网络请求，
+    也不抛异常。旧版 SeaweedFS 输出固定的 ``Iceberg service is ready``；4.57 输出
+    表格化的 ``Iceberg ready <elapsed>``。``starting``、``not ready`` 或其他包含
+    否定状态的行不能作为成功证据，避免启动失败被 readiness 轮询误判为可用。
+    """
+    if "Iceberg service is ready" in log_text:
+        return True
+    return any(
+        line.strip().startswith("Iceberg")
+        and not line.lstrip().lower().startswith(("iceberg not ready", "iceberg starting"))
+        and "ready" in line.split()
+        and "not" not in line.split()
+        for line in log_text.splitlines()
+    )
 
 
 def start_object_store(stack, root, weed, host, env, httpfs):
@@ -208,7 +227,7 @@ def start_object_store(stack, root, weed, host, env, httpfs):
     register_object_store_shutdown(stack, service)
     deadline = time.monotonic() + 30
     while time.monotonic() < deadline and service.poll() is None:
-        if "Iceberg service is ready" in (root / "object-store.log").read_text():
+        if object_store_ready((root / "object-store.log").read_text()):
             break
         time.sleep(0.2)
     else:
@@ -241,7 +260,7 @@ def main():
     parser.add_argument("--worker-netns-pids", nargs=2, type=int, metavar=("PID_A", "PID_B"))
     parser.add_argument("--tls", action="store_true", help="验证内部 HTTPS 与独立 IP SAN，需 --native-hosts")
     parser.add_argument("--worker-loss", action="store_true", help="在隔离网络验证 Worker 掉线和重新注册")
-    parser.add_argument("--seaweedfs", type=Path, help="公开 SeaweedFS 4.25 weed 二进制，启用 REST/S3 样本")
+    parser.add_argument("--seaweedfs", type=Path, help="公开 SeaweedFS 4.57 weed 二进制，启用 REST/S3 样本")
     parser.add_argument("--httpfs", type=Path, help="与 DuckDB v2.0.0 匹配的官方 httpfs 扩展")
     args = parser.parse_args()
     server = args.trino_server.resolve()

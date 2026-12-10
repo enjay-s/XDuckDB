@@ -754,7 +754,7 @@ def main():
                         help="验证指定查询和 Fragment 的所有 Task 在一个 DuckDB pipeline 中完成 Join 和 PARTIAL 聚合")
     parser.add_argument("--require-join-input-aggregation", action="append", default=[], metavar="QUERY:FRAGMENT",
                         help="验收指定 Fragment 的所有 Join Task 在 DuckDB pipeline 内完成输入聚合")
-    parser.add_argument("--seaweedfs", type=Path, help="公开 SeaweedFS 4.25 weed，启用 REST Catalog 和 S3")
+    parser.add_argument("--seaweedfs", type=Path, help="公开 SeaweedFS 4.57 weed，启用 REST Catalog 和 S3")
     parser.add_argument("--httpfs", type=Path, help="与 DuckDB v2.0.0 匹配的公开 httpfs 扩展")
     parser.add_argument("--baseline-worker", type=Path, help="对比用 XDuckDB 二进制，读取本轮同一快照")
     parser.add_argument("--baseline-duckdb-library-sha256", help="两台对照 Worker 实际加载的 DuckDB 动态库 SHA256")

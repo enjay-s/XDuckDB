@@ -27,7 +27,7 @@ WORKERS = {node: f"http://{host}:8080" for node, host in WORKER_HOSTS.items()}
 STOP_SECONDS = DRAIN_SECONDS + GRACE_SECONDS + 15
 TRINO_IMAGE = "trinodb/trino:484@sha256:0d22d9d4333a49dbb3194118d9a14e6726ed90f7eb76afdfe883df90a8b6ece1"
 SEAWEEDFS_IMAGE = (
-    "chrislusf/seaweedfs:4.25@sha256:c42a5268ca13fcb65e0fae925886b107f4bf294d8db15e1be5509d55104eb509"
+    "chrislusf/seaweedfs:4.57@sha256:ac75168c58bd25cb9a01ae7e41647373c53a20894ed5696f3aa2d17f12a29e6f"
 )
 
 
@@ -127,7 +127,7 @@ def main():
     parser.add_argument("--duckdb-library-sha256", required=True, help="两版运行镜像中的 DuckDB 动态库指纹")
     parser.add_argument("--compose", nargs="+", default=["docker", "compose"], help="Compose CLI 命令")
     parser.add_argument("--trino-image", help="用于离线验证的本地原版 484 镜像名")
-    parser.add_argument("--seaweedfs-image", help="用于离线验证的本地 SeaweedFS 4.25 镜像名")
+    parser.add_argument("--seaweedfs-image", help="用于离线验证的本地 SeaweedFS 4.57 镜像名")
     parser.add_argument("--source-schema", choices=("tiny", "sf1"), default="tiny", help="公开 TPC-H 数据量")
     parser.add_argument("--output-dir", type=Path, required=True, help="本轮尚未创建的私有输出目录")
     args = parser.parse_args()

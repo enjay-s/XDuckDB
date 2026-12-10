@@ -16,6 +16,12 @@
 获得安全补丁。使用生产环境前，请固定已经完成完整验证的提交或镜像 digest，并按部署指南配置
 内部网络、TLS、共享密钥、对象存储最小权限和日志访问控制。
 
+生产或二进制再分发前，还需要核对[第三方声明](THIRD_PARTY_NOTICES.md)和
+[供应链审计入口](docs/supply-chain.md)，其中包含一份
+[SPDX 直接依赖种子清单](docs/direct-dependencies.spdx.json)。当前仓库只维护直接依赖和主要下载项
+的工程锚点；完整 SBOM、传递许可证归集、容器漏洞扫描、依赖漏洞扫描、供应链签名和法律审查必须由
+发布流程单独闭合。
+
 ## 部署安全合同
 
 - DuckWorker 是 Trino 集群的内部计算节点，不应直接暴露到公网。Coordinator、Worker 和 Exchange

@@ -1,0 +1,123 @@
+{
+  "schema": "xduckdb.dependency-manifest/v1",
+  "generated_at": "2026-12-10T16:56:00+08:00",
+  "status": "partial_direct_dependency_manifest",
+  "scope": "Direct source, container, Compose, and CI/test dependencies visible in the repository at the review baseline. This is not a complete SBOM and does not enumerate all transitive packages.",
+  "review_baseline": {
+    "xduckdb_commit": "82cec68ecef6d3be9b6b829a154fc31ed6edb197",
+    "review_baseline_note": "该提交是 R56 供应链人工核对基线；当前已推送并通过 Run71 的代码身份是 915ed35fb023d1cbe099fcce74832e63e1b94f5b。SeaweedFS 4.57 与 nameMapping 候选在提交前属于工作树身份，不能把 R56 的依赖审计或 Run71 的代码验证互相迁移。",
+    "trino_commit": "e2d50bb733e193607c44be84ad80ce2430ba1d01",
+    "duckdb_commit": "d54cbbe3df17e8e5ce68312f483b4155836112aa"
+  },
+  "components": [
+    {
+      "name": "XDuckDB",
+      "kind": "project",
+      "usage": "C++ Trino worker implementation",
+      "version_or_ref": "main@82cec68ecef6d3be9b6b829a154fc31ed6edb197",
+      "source": "https://github.com/enjay-s/XDuckDB",
+      "license": "Apache-2.0",
+      "evidence": ["LICENSE"]
+    },
+    {
+      "name": "DuckDB",
+      "kind": "git_submodule",
+      "usage": "embedded query execution engine and libduckdb build input",
+      "version_or_ref": "v2.0.0@d54cbbe3df17e8e5ce68312f483b4155836112aa",
+      "source": "https://github.com/duckdb/duckdb.git",
+      "license": "MIT",
+      "integrity": {"git_commit": "d54cbbe3df17e8e5ce68312f483b4155836112aa"},
+      "evidence": [".gitmodules", "third_party/duckdb/LICENSE", "Dockerfile"]
+    },
+    {
+      "name": "DuckDB httpfs extension",
+      "kind": "downloaded_binary",
+      "usage": "S3-compatible object storage access in CI and container demos",
+      "version_or_ref": "v2.0.0 linux_amd64",
+      "source": "https://extensions.duckdb.org/v2.0.0/linux_amd64/httpfs.duckdb_extension.gz",
+      "license": "review-upstream-before-redistribution",
+      "integrity": {"sha256": "ee6c7d7e60a5da1b6f6bf6156b4298b55ddce0496a5bfe628bd6ab6d47eb8e3e"},
+      "evidence": ["Dockerfile", ".github/workflows/build.yml"]
+    },
+    {
+      "name": "Trino",
+      "kind": "external_release_and_source_checkout",
+      "usage": "Trino 484 protocol baseline, coordinator, Java worker, and SQL fixture source",
+      "version_or_ref": "484@e2d50bb733e193607c44be84ad80ce2430ba1d01",
+      "source": "https://github.com/trinodb/trino",
+      "license": "Apache-2.0",
+      "integrity": {
+        "release_tarball_sha256": "4b2d05f2e52fcc156b2f137cabc886353e5dde782d12bf71e290ffc13463b81a",
+        "git_commit": "e2d50bb733e193607c44be84ad80ce2430ba1d01",
+        "compose_image": "trinodb/trino:484@sha256:0d22d9d4333a49dbb3194118d9a14e6726ed90f7eb76afdfe883df90a8b6ece1"
+      },
+      "evidence": [".github/workflows/build.yml", "deploy/native-iceberg/compose.yaml"]
+    },
+    {
+      "name": "Ubuntu",
+      "kind": "container_base_image",
+      "usage": "Docker build and runtime base image",
+      "version_or_ref": "24.04",
+      "source": "docker.io/library/ubuntu",
+      "license": "image-package-licenses",
+      "integrity": {"image": "ubuntu:24.04@sha256:261d8cb462e9e7dba34577fd5e443220b1d9cc650157958bbab4523a5c5124e2"},
+      "evidence": ["Dockerfile"]
+    },
+    {
+      "name": "OpenSSL",
+      "kind": "apt_package",
+      "usage": "HTTPS and certificate handling",
+      "version_or_ref": "Ubuntu 24.04 packages libssl-dev and libssl3t64",
+      "source": "Ubuntu package repositories",
+      "license": "package-metadata",
+      "evidence": ["Dockerfile"]
+    },
+    {
+      "name": "GNU libstdc++",
+      "kind": "apt_package",
+      "usage": "C++ runtime library",
+      "version_or_ref": "Ubuntu 24.04 package libstdc++6",
+      "source": "Ubuntu package repositories",
+      "license": "package-metadata",
+      "evidence": ["Dockerfile"]
+    },
+    {
+      "name": "Eclipse Temurin JDK",
+      "kind": "downloaded_binary",
+      "usage": "CI Java runtime for Trino 484",
+      "version_or_ref": "25.0.2+10",
+      "source": "https://github.com/adoptium/temurin25-binaries/releases/download/jdk-25.0.2%2B10/OpenJDK25U-jdk_x64_linux_hotspot_25.0.2_10.tar.gz",
+      "license": "review-upstream-notice",
+      "integrity": {"sha256": "987387933b64b9833846dee373b640440d3e1fd48a04804ec01a6dbf718e8ab8"},
+      "evidence": [".github/workflows/build.yml"]
+    },
+    {
+      "name": "SQLite JDBC",
+      "kind": "downloaded_binary",
+      "usage": "Iceberg JDBC catalog fixture",
+      "version_or_ref": "3.51.1.0",
+      "source": "https://github.com/xerial/sqlite-jdbc/releases/download/3.51.1.0/sqlite-jdbc-3.51.1.0.jar",
+      "license": "review-upstream-notice",
+      "integrity": {"sha256": "29eda0d1e5ab235b0f1baad05c531106c59c4a72c92a51a4b9c1a4e4c84abffe"},
+      "evidence": [".github/workflows/build.yml"]
+    },
+    {
+      "name": "SeaweedFS",
+      "kind": "downloaded_binary_and_container_image",
+      "usage": "S3-compatible object store fixture",
+      "version_or_ref": "4.57",
+      "source": "https://github.com/seaweedfs/seaweedfs",
+      "license": "review-upstream-notice",
+      "integrity": {
+        "tarball_sha256": "e20d33496bb982551add00186127794731c61933f49d50e3c37ffbc80853cee9",
+        "compose_image": "chrislusf/seaweedfs:4.57@sha256:ac75168c58bd25cb9a01ae7e41647373c53a20894ed5696f3aa2d17f12a29e6f"
+      },
+      "evidence": [".github/workflows/build.yml", "deploy/native-iceberg/compose.yaml"]
+    }
+  ],
+  "known_gaps": [
+    "This manifest is not a CycloneDX or SPDX complete SBOM.",
+    "It does not enumerate Ubuntu apt transitive packages, Trino runtime jar transitive dependencies, SQLite JDBC bundled native notices, SeaweedFS image contents, or DuckDB extension transitive contents.",
+    "Container vulnerability scanning, dependency vulnerability scanning, license scanner output, legal review, release asset provenance, cosign or sigstore verification, and SLSA provenance are not included."
+  ]
+}

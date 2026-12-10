@@ -10,6 +10,7 @@ XDuckDB 的目标是在原版 Trino Coordinator 下运行独立的 C++ Worker。
 | 查询 HTTP 合同 | [HTTP 接口参考](docs/api.md) |
 | 查询环境变量和资源边界 | [配置参考](docs/configuration.md) |
 | 评估替换 | [版本、数据与协议兼容性](docs/compatibility.md) |
+| 核对第三方依赖和供应链边界 | [供应链与第三方依赖审计入口](docs/supply-chain.md)、[第三方声明](THIRD_PARTY_NOTICES.md)、[SPDX 直接依赖种子清单](docs/direct-dependencies.spdx.json) |
 | 部署和排障 | [启动、观测、停机与回退](docs/operations.md) |
 | 开发和复现 | [源码入口、改动与回归合同](CONTRIBUTING.md) |
 | 报告漏洞或了解部署安全边界 | [安全政策](SECURITY.md) |
@@ -71,7 +72,7 @@ python3 deploy/native-iceberg/run_demo.py \
   --output-dir test/localrun/native-iceberg-demo --build-jobs 2
 ```
 
-脚本启动原版 Trino 484 Coordinator、两个 XDuckDB、SeaweedFS 4.25 和一个用于生成数据及对照 SQL 的独立 Java Trino。Worker 使用测试桶的只读凭据，Native Coordinator 使用 Trino 的只读访问控制。两个 SQL 入口只发布到回环地址，内部节点通信使用隔离容器网络内的 HTTP。实验网络使用 `172.29.84.0/24`，需要确保该网段可用。`result.json` 保存镜像身份、固定快照、源对象、Task 地址、交换量和行集。`iceberg_boolean` 记录五条查询的三值逻辑、分组结果、实际 BOOLEAN HASH 路由和收页证据。脚本退出时回收本次 Compose 项目的容器和样本卷。
+脚本启动原版 Trino 484 Coordinator、两个 XDuckDB、SeaweedFS 4.57 和一个用于生成数据及对照 SQL 的独立 Java Trino。Worker 使用测试桶的只读凭据，Native Coordinator 使用 Trino 的只读访问控制。两个 SQL 入口只发布到回环地址，内部节点通信使用隔离容器网络内的 HTTP。实验网络使用 `172.29.84.0/24`，需要确保该网段可用。`result.json` 保存镜像身份、固定快照、源对象、Task 地址、交换量和行集。`iceberg_boolean` 记录五条查询的三值逻辑、分组结果、实际 BOOLEAN HASH 路由和收页证据。脚本退出时回收本次 Compose 项目的容器和样本卷。
 
 验证从源码重建的发布候选时，可以先用公开 Dockerfile 禁用旧构建层，再用原镜像跑双 Worker SF1 对照。`/path/to/trino` 需要包含公开的 Trino 484 源码提交。
 
@@ -296,7 +297,7 @@ DuckDB 触发磁盘溢写额度时，Task 返回 `EXCEEDED_SPILL_LIMIT`。算子
 
 ### 通过 REST Catalog 规划并读取 S3 Parquet
 
-用公开 [SeaweedFS 4.25](https://github.com/seaweedfs/seaweedfs/releases/tag/4.25) 的 `weed` 和匹配 DuckDB v2.0.0 的官方签名 `httpfs` 扩展，可以在同一套隔离网络中验证 REST Catalog、S3 数据读取及内部 HTTPS。
+用公开 [SeaweedFS 4.57](https://github.com/seaweedfs/seaweedfs/releases/tag/4.57) 的 `weed` 和匹配 DuckDB v2.0.0 的官方签名 `httpfs` 扩展，可以在同一套隔离网络中验证 REST Catalog、S3 数据读取及内部 HTTPS。
 
 ```sh
 bash deploy/java-reference/run_network_iceberg.sh \
@@ -312,7 +313,7 @@ bash deploy/java-reference/run_network_iceberg.sh \
 
 加上 `--worker-loss` 可在同一隔离拓扑验证失败和恢复。脚本暂停自己启动的一个 Worker，确认分区 Join 已经向两个节点分配 Task，再终止该进程。它核对查询失败、失败端点和节点摘除，然后在原地址启动替代进程，用同一个 Coordinator 和 Iceberg 快照发起新的 Join 并重新核对行集和 Exchange。故障用例把 Coordinator 远端 Task 通信超时设为 10 秒，执行模式为 `retry-policy=NONE`。
 
-Coordinator 使用 Iceberg REST Catalog 规划快照和 split，Worker 通过 DuckDB `httpfs` 读取 split 指定的对象。Coordinator 的 Catalog 设置 `iceberg.rest-catalog.vended-credentials-enabled=false`。SeaweedFS 4.25 自带 REST Catalog，使用 `iceberg.rest-catalog.security=SIGV4` 并预建 S3 Tables table bucket。原版 Trino 侧其余 Catalog 字段见 `deploy/java-reference/config/iceberg.properties`，按环境设置地址、仓库和身份。
+Coordinator 使用 Iceberg REST Catalog 规划快照和 split，Worker 通过 DuckDB `httpfs` 读取 split 指定的对象。Coordinator 的 Catalog 设置 `iceberg.rest-catalog.vended-credentials-enabled=false`。SeaweedFS 4.57 自带 REST Catalog，使用 `iceberg.rest-catalog.security=SIGV4` 并预建 S3 Tables table bucket。原版 Trino 侧其余 Catalog 字段见 `deploy/java-reference/config/iceberg.properties`，按环境设置地址、仓库和身份。
 
 在启动 Worker 前注入 `AWS_ACCESS_KEY_ID`、`AWS_SECRET_ACCESS_KEY`、`AWS_REGION` 和可选的 `AWS_SESSION_TOKEN`。凭据应限定到只读仓库前缀。下载与构建平台和 `v2.0.0` 版本匹配的官方 `httpfs.duckdb_extension`，按以下方式配置。`XDUCKDB_S3_USE_SSL` 默认 `true`，本机明文测试服务可明确设为 `false`。
 

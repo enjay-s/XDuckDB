@@ -52,6 +52,13 @@ class TrinoProcessCleanupTest(unittest.TestCase):
 
 
 class ObjectStoreCleanupTest(unittest.TestCase):
+    def test_object_store_ready_accepts_old_and_seaweedfs_457_logs(self):
+        self.assertTrue(local_iceberg.object_store_ready("Iceberg service is ready\n"))
+        self.assertTrue(local_iceberg.object_store_ready("  Iceberg      ready     0.0s\n"))
+        self.assertFalse(local_iceberg.object_store_ready("  Iceberg      starting\n"))
+        self.assertFalse(local_iceberg.object_store_ready("  Iceberg      not ready\n"))
+        self.assertFalse(local_iceberg.object_store_ready("Iceberg service is not ready\n"))
+
     def test_object_store_stops_gracefully(self):
         service = Mock()
         service.poll.return_value = None

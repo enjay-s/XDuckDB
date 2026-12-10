@@ -49,7 +49,7 @@ x-native: &native
 
 services:
   storage:
-    image: chrislusf/seaweedfs:4.25@sha256:c42a5268ca13fcb65e0fae925886b107f4bf294d8db15e1be5509d55104eb509
+    image: chrislusf/seaweedfs:4.57@sha256:ac75168c58bd25cb9a01ae7e41647373c53a20894ed5696f3aa2d17f12a29e6f
     command: ["mini", "-dir=/data", "-ip=172.29.84.13", "-tableBucket=xduckdb-tables", "-s3.config=/run/xduckdb/s3.json", "-admin.ui=false", "-webdav=false"]
     volumes:
       - ${XDUCKDB_FIXTURE_S3_CONFIG:?Set the fixture S3 config}:/run/xduckdb/s3.json:ro

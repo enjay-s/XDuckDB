@@ -14,6 +14,8 @@
 | 逐项核对表达式、函数、运算符、类型、窗口和算子边界 | [计划能力矩阵](capability-matrix.md) |
 | 定位 TaskUpdate、Fragment、表达式、函数、运算符和类型解析 | [TaskUpdate 与计划解析合同](plan-parsing.md) |
 | 统一函数注释、所有权和生命周期审计标准 | [企业级函数注释与合同审计](comment-contracts.md) |
+| 核对第三方依赖、下载完整性和供应链缺口 | [供应链与第三方依赖审计入口](supply-chain.md) |
+| 读取 SPDX 直接依赖种子清单 | [SPDX 2.3 seed](direct-dependencies.spdx.json) |
 | 按企业准出 Gate 核对 CI、Artifact、正确性、资源、安全和灰度 | [企业发布准出清单](release-readiness.md) |
 | 部署、资源、排障、排空和滚动替换 | [部署与运维](operations.md) |
 | 定位源码、扩展表达式/函数/算子/类型和选择回归 | [开发指南](../CONTRIBUTING.md) |
@@ -26,6 +28,8 @@
 `capability-matrix.md` 是表达式、函数、运算符、类型、窗口和计划节点的逐项绑定清单，`compatibility.md` 保留版本、拓扑、验证层级和生产边界。
 `plan-parsing.md` 是 TaskUpdate 到 `BigintScanPlan` 的解析顺序、分类入口、所有权和错误分流合同。
 `comment-contracts.md` 是公开头文件和复杂实现的注释分级、生命周期问题和 token 等价审计入口。
+`supply-chain.md` 是直接依赖、下载完整性、第三方声明和企业供应链缺口的审计入口。
+`direct-dependencies.spdx.json` 是同一直接依赖集合的 SPDX 2.3 seed document，不是完整 SBOM。
 
 不要在多个文档中复制同一份完整接口表或能力矩阵。接口变化先改 `api.md`，能力或验证范围变化先改 `compatibility.md`，再在 README 和系统页保留摘要与链接。
 

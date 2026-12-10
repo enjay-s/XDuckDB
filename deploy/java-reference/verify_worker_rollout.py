@@ -292,7 +292,7 @@ def main():
     parser.add_argument("--old-worker", type=Path, required=True, help="开始演练时运行的 Worker 二进制")
     parser.add_argument("--worker", type=Path, required=True, help="逐台替换时使用的 Worker 二进制")
     parser.add_argument("--duckdb-library-sha256", required=True, help="新旧 Worker 共用的 DuckDB 动态库指纹")
-    parser.add_argument("--seaweedfs", type=Path, required=True, help="公开 SeaweedFS 4.25 weed")
+    parser.add_argument("--seaweedfs", type=Path, required=True, help="公开 SeaweedFS 4.57 weed")
     parser.add_argument("--httpfs", type=Path, required=True, help="与 DuckDB 版本匹配的公开 httpfs")
     parser.add_argument("--source-schema", choices=("tiny", "sf1"), default="tiny", help="公开 TPC-H 生成数据量")
     parser.add_argument("--output-dir", type=Path, required=True, help="本轮尚未创建的私有运行目录")

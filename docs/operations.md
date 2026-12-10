@@ -83,7 +83,7 @@ xduckdb-local-worker <worker-port> <catalog-id> <warehouse> \
 
 #### 在本机复现排空
 
-在 Linux 上使用 JDK 25、原版 Trino 484 发行包和源码、SeaweedFS 4.25、DuckDB 对应的 `httpfs` 及两个 Worker 二进制。将实际加载的同一份 `libduckdb.so` 放在两个二进制都能找到的路径。命令在 XDuckDB 仓库根目录执行，输出目录使用本轮尚未创建的路径。
+在 Linux 上使用 JDK 25、原版 Trino 484 发行包和源码、SeaweedFS 4.57、DuckDB 对应的 `httpfs` 及两个 Worker 二进制。将实际加载的同一份 `libduckdb.so` 放在两个二进制都能找到的路径。命令在 XDuckDB 仓库根目录执行，输出目录使用本轮尚未创建的路径。
 
 ```sh
 python3 deploy/java-reference/verify_worker_rollout.py \
@@ -119,7 +119,7 @@ Runner 逐台调用 Compose `stop`，确认退出码后，用保留原节点 ID 
 
 本地进程对照在所有查询检查通过后还要核对 Worker 的退出码。正常收尾要求退出 `0`。掉线用例会登记实际收到 `SIGKILL` 的原 Worker，替代 Worker 仍需正常退出。若 Runner 报某台 Worker 退出异常，应按本次运行的进程、Query 和末次 Task 状态排查。[进程管理](../deploy/java-reference/verify_native_scan.py)
 
-TPC-H 对照结束时，从 `snapshot-readback.json` 核对逐表快照和读回 QueryId，从进程退出码核对本轮收尾。SeaweedFS 4.25 测试进程收到 `SIGTERM` 后有 120 秒完成客户端、HTTP 和 gRPC 的关闭。逾期由 Runner 强制回收，再等待至多 5 秒，并将本轮记为失败。若查询已失败，Runner 在 stderr 记录存储清理异常并保留查询异常。[存储清理代码](../deploy/java-reference/run_local_iceberg.py)
+TPC-H 对照结束时，从 `snapshot-readback.json` 核对逐表快照和读回 QueryId，从进程退出码核对本轮收尾。SeaweedFS 测试进程收到 `SIGTERM` 后有 120 秒完成客户端、HTTP 和 gRPC 的关闭。逾期由 Runner 强制回收，再等待至多 5 秒，并将本轮记为失败。若查询已失败，Runner 在 stderr 记录存储清理异常并保留查询异常。[存储清理代码](../deploy/java-reference/run_local_iceberg.py)
 
 单机演示的 Compose 清理时限是 90 秒。清理失败时，Runner 在 stderr 记录 `xduckdb-demo-*` 项目名与清理异常类型。查询同时失败时，原始查询异常继续传给调用者。查询通过但清理失败时，Runner 仍以失败退出。
 
