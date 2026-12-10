@@ -8,7 +8,7 @@
 | 项 | 当前身份 |
 |---|---|
 | XDuckDB 供应链人工核对基线 | `main@82cec68ecef6d3be9b6b829a154fc31ed6edb197`（历史审计基线） |
-| XDuckDB 当前远端 HEAD | `main@9edfa53e1ff74dfc0fd74762e2aac9b67e31a905`（`Document R292 artifact progress`；R300 通过 Artifact ID 下载并校验 Run80 native-compose artifact `16449435124`，ZIP SHA256 `d00aee843cdf3c8778c3e9f119b738c73e555018965d2dafca88bfb9ea38f288`，包内 TPC-H `22/22 PASS`、6/6 Task `FINISHED`、写拒绝和 8 表快照回读通过；03:43 CST Run80 仍 `In progress`，`test` job 未终态，主链路 artifact 未出现；R299 的名称直探 404 只代表名称 bridge 入口不可用；R297 已补齐 Run79 / `b7302c1` native-compose artifact digest/content，TPC-H `22/22 PASS`，R299 又确认 Run79 `test` 已推进到 TPC-H 全数据 Stage success，但 SF1、artifact upload 与主链路 artifact 仍未闭合；R298 复核当前 shell 的 final image SBOM/Grype 环境，Docker daemon 不可用且 `syft` / `grype` 均 not found，因此最终镜像扫描仍为 `BLOCKED_ENV/NOT_RUN`；R295 已补齐旧 Run77/Run78 的 reference、主链路和 native-compose artifact digest/content，其中主链路 tiny / SF1 REST TPC-H 均 `22/22 PASS`，但只绑定 `1e1b47d...` / `ec4ca6a...` 历史 SHA；Run79 reference artifact 在 R289/R295 局部 PASS；Run76 CI / artifact 内容证据仍只绑定 `4fdf909cfbeb292f64536d030976b99df498be18`；企业级供应链/生产门禁仍 `PARTIAL`） |
+| XDuckDB 当前远端 HEAD | `main@12a5d60951d9cd373000975e0673fe3eb3bf4b3b`（`Document Run80 native artifact verification`；R301/R302 在 03:50 CST 用专用 SSH key `ls-remote` 读回一致，Run81 [`48631923715`](https://github.com/enjay-s/XDuckDB/actions/runs/48631923715) 仍为 `In progress`，不能继承历史 PASS；Run81 reference artifact ZIP SHA256 `dea03fdcbfdfee56edaade7146c270cd4b2182538a0ec4442e2cf27fd21e63df`，QueryId `20261210_194646_00005_3y8nu`，`actual == expected`，但主链路/native artifact 尚未出现；前一 HEAD `9edfa53` 的 Run80 native-compose artifact 见下；R300 通过 Artifact ID 下载并校验 Run80 native-compose artifact `16449435124`，ZIP SHA256 `d00aee843cdf3c8778c3e9f119b738c73e555018965d2dafca88bfb9ea38f288`，包内 TPC-H `22/22 PASS`、6/6 Task `FINISHED`、写拒绝和 8 表快照回读通过；R301 确认 Run79 / `b7302c1` 整 Run Success 并完成三件 Artifact 闭合，主链路 artifact `16447781711` ZIP SHA256 `3ac5f76bfb358dc58b1a91efb9fb736e321251ba3bca9078f8fcd9fbc40aa6c3`，tiny / SF1 TPC-H 均 `22/22 PASS`、32 并发和 post-load PASS、JDBC/S3 行多重集 mismatch 0，但只绑定 `b7302c1`；03:50 CST Run80 仍 `In progress`，`test` job 未终态且主链路 artifact 未出现；R298 复核当前 shell 的 final image SBOM/Grype 环境，Docker daemon 不可用且 `syft` / `grype` 均 not found，因此最终镜像扫描仍为 `BLOCKED_ENV/NOT_RUN`；Run76 CI / artifact 内容证据仍只绑定 `4fdf909cfbeb292f64536d030976b99df498be18`；企业级供应链/生产门禁仍 `PARTIAL`） |
 | XDuckDB 前一远端 / Run74 绑定身份 | `main@b4ffd4bf99c1d494c1e51e8606675b16fd7a4a73` |
 | XDuckDB 已推送且通过 Run72 三件 Artifact 校验的身份 | `main@5fdd5c63e98159f4d77ad8997d82c049755bfc48` |
 | SeaweedFS pin 落地身份 | `main@debdbb36af26c63701809694ecd47d92bb9a8238`，已包含在当前 `b7302c1` 历史中 |
@@ -318,15 +318,32 @@ Run80 主链路 artifact `trino-484-xduckdb-iceberg` 与 native artifact
 `trino-484-xduckdb-native-compose` 仍为 HTTP `404`，因此该层只闭合 Run80 reference artifact
 digest/content，不替代完整 CI、主/native artifact、final image SBOM/Grype 或生产准出。
 
-R300 在 2026-12-11 03:39–03:43 CST 复核 Artifact ID 入口和公开 Run 页面。Run80 native-compose
+R300/R301 在 2026-12-11 03:39–03:47 CST 复核 Artifact ID 入口和公开 Run 页面。Run80 native-compose
 artifact `16449435124` 已通过 ID 下载成功，ZIP `257278` bytes，SHA256
 `d00aee843cdf3c8778c3e9f119b738c73e555018965d2dafca88bfb9ea38f288`，与 Run 页面 digest 一致；
 包内 `cases.jsonl` 为 `22/22 PASS`，Native QueryId `20261210_193719_00012_cee7r` 的 6 个 Task
 均为 `FINISHED`，写拒绝 QueryId `20261210_193728_00031_cee7r` 返回 `PERMISSION_DENIED`，
 8 张 TPC-H 表的 fixture/snapshot 一致。该证据闭合 Run80/`9edfa53` 的 native-compose artifact
-digest/content 层；Run80 顶层在 03:43 CST 仍为 `In progress`，`test` Job、主链路 artifact、
+digest/content 层；Run80 顶层在 03:47 CST 仍为 `In progress`，`test` Job、主链路 artifact、
 最终镜像 SBOM/Grype、跨主机和生产验收仍未闭合。R299 的名称直探 404 与 R300 的 ID 下载成功并不
 矛盾，前者是名称 bridge 探针结果，后者是 Artifact ID 入口的直接证据。
+
+R301 补齐 Run79 / `b7302c1` 的主链路 artifact `trino-484-xduckdb-iceberg` ID
+`16447781711`：ZIP `575113` bytes，SHA256
+`3ac5f76bfb358dc58b1a91efb9fb736e321251ba3bca9078f8fcd9fbc40aa6c3`，与页面 digest 一致；包内
+tiny TPC-H `22/22 PASS`、SF1 REST TPC-H `22/22 PASS`、post-load q06 `PASS`、并发 `32/32 PASS`，
+JDBC/S3 各 8 个差分查询的行多重集 mismatch 均为 0，观察到的 Task 均为 `FINISHED`；query-memory
+合同中的 q09 Native 按预期返回 `FAILED / EXCEEDED_GLOBAL_MEMORY_LIMIT`，用于验证内存限制语义，
+不是功能 PASS。Run79 顶层已读回 `completed/success`，耗时 `36m 24s`。该层是 Run79 / `b7302c1`
+的完整三件 Artifact 内容闭合，不能迁移为当前 HEAD `12a5d60` 或 Run81 的 PASS。
+
+R301 继续发现当前 HEAD `12a5d60` 对应 Run81
+[`48631923715`](https://github.com/enjay-s/XDuckDB/actions/runs/48631923715) 正在运行。Run81
+reference artifact `trino-484-iceberg-reference` 已可下载，ZIP `75216` bytes，SHA256
+`dea03fdcbfdfee56edaade7146c270cd4b2182538a0ec4442e2cf27fd21e63df`，包内 QueryId
+`20261210_194646_00005_3y8nu` 的 `actual == expected == [["east", 3, 17], ["west", 2, 10]]`。
+Run81 主链路 artifact 与 native-compose artifact 仍为 HTTP `404`，所以最新 current HEAD 仍为
+`PARTIAL`。
 
 ## 受控文件
 
