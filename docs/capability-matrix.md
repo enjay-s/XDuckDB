@@ -161,38 +161,13 @@
 
 ## 证据使用边界
 
-矩阵中的“支持”表示代码合同和已执行测试覆盖到该形态。当前完成三件 Artifact 闭合和 R280 行集语义复核的精确验证身份是 `main@4fdf909cfbeb292f64536d030976b99df498be18` 的公开 Run [48609912459](https://github.com/enjay-s/XDuckDB/actions/runs/48609912459)（Run number `76`）：顶层终态 `Success`，三个 Artifact 的页面 digest 与下载 ZIP SHA256 已逐项匹配，主 artifact 内部身份为 `worker_source_commit=4fdf909cfbeb292f64536d030976b99df498be18` 且 `worker_source_dirty=false`。
+矩阵中的“支持”表示代码合同和已执行测试覆盖到该形态。当前权威验证身份是 `main@93faf623348f821b4d1dfdf011c3d2a5707ed86c` 的 Run83 [`48636879043`](https://github.com/enjay-s/XDuckDB/actions/runs/48636879043)。整 Run 已 `Success`，三个 Artifact 的页面 digest 与下载 ZIP SHA256 已逐项匹配，主 Artifact 内部身份为 `worker_source_commit=93faf623348f821b4d1dfdf011c3d2a5707ed86c` 且 `worker_source_dirty=false`。
 
-R301/R302 在 2026-12-11 03:39–03:50 CST 读回真实远端，当前远端 HEAD 为
-`main@12a5d60951d9cd373000975e0673fe3eb3bf4b3b`。Run77
-[`48620352904`](https://github.com/enjay-s/XDuckDB/actions/runs/48620352904) 与 Run78
-[`48621690321`](https://github.com/enjay-s/XDuckDB/actions/runs/48621690321) 已整 Run Success，
-R295 已校验三件 Artifact 的 digest/content，但这些结论分别绑定 `1e1b47d` 与 `ec4ca6a`，不能迁移到
-当前 HEAD。Run79 [`48623722738`](https://github.com/enjay-s/XDuckDB/actions/runs/48623722738)
-绑定 `b7302c1`，R301 已读回整 Run `completed/success`，并完成主链路 artifact
-`16447781711` 的 digest/content 复核；tiny/SF1 TPC-H 均 `22/22 PASS`，并发 `32/32 PASS`，
-JDBC/S3 差分 mismatch `0`。该身份已完成三件 Artifact 闭合，但不是当前 HEAD。Run80
-[`48626674359`](https://github.com/enjay-s/XDuckDB/actions/runs/48626674359) 绑定前一 HEAD
-`9edfa53`，R300 下载并校验 native-compose artifact `16449435124`，ZIP SHA256
-`d00aee843cdf3c8778c3e9f119b738c73e555018965d2dafca88bfb9ea38f288` 与页面一致，包内 TPC-H
-`22/22 PASS`、6/6 Task `FINISHED`、写拒绝和 8 表快照回读通过；03:50 CST Run80 仍为
-`In progress`，`test` Job 和主链路 Artifact 未闭合。当前 HEAD `12a5d60` 的 Run81
-[`48631923715`](https://github.com/enjay-s/XDuckDB/actions/runs/48631923715) 仍在运行，仅
-reference artifact 完成局部校验，主链路和 native artifact 尚未出现，因此当前 HEAD 仍不能取得
-完整 CI 或生产准出。
-R300 已通过 Artifact ID `16449435124` 独立下载并复核同一 ZIP，本地 SHA256 与页面 digest 一致；
-R299 的名称直探 404 是入口差异，不是 Artifact 缺失或内容失败。
+Run83 内容校验覆盖 tiny TPC-H q01–q22 `22/22 PASS`、SF1 REST TPC-H q01–q22 `22/22 PASS`、四并发 8 批 `32/32 PASS`、`query-memory=PASS`、post-load q06 `PASS`、JDBC/S3 Iceberg 差分、窗口、LIMIT、集合运算、Boolean、位置删除、schema/identity partition、TLS 负向、写拒绝和 Worker-loss 恢复。无 `ORDER BY` 的并列 `LIMIT` 用例满足 Runner 的行数、eligible 候选集合和 Native 返回子集合同；Java 与 Native 选择不同合法并列行时不判失败。Worker 恢复查询的 6 个 Task 全部 `FINISHED`。native-compose Artifact 覆盖 SF1 TPC-H `22/22 PASS`、只读拒绝和双 Worker 退出码 `0`，Java reference Artifact 覆盖 `actual == expected`。
 
-`12a5d60` 相对 Run76 完整基线 `4fdf909` 的后续提交主要是文档、注释合同、清单和审计工具变化。
-已有记录显示这些提交没有观察到 `src/`、`cmake/`、`CMakeLists.txt`、`Dockerfile`、`deploy/`、
-`tests/` 或 `.github/workflows/build.yml` 的产品运行时变更，但文档提交仍会触发新的精确 SHA CI，
-旧 SHA 的完整 PASS 不能迁移。Run79 的完整三件 Artifact 只绑定 `b7302c1`，Run80 native-compose
-的 22/22 只绑定 `9edfa53` 和 Artifact `16449435124`，均不替代 Run81/`12a5d60`、最终镜像扫描或
-生产验收。
+R320 证据目录为根仓 `test/detail/duckworker/2026-12-11-r320-run83-main-artifact-closeout/`。Run76/`4fdf909`、Run79/`b7302c1`、Run80/`9edfa53`、Run81/`12a5d60` 和 Run82/`3243074` 均保留为历史身份；旧 SHA 的 PASS 不能迁移到当前提交，也不能替代最终镜像扫描或生产验收。
 
-Full artifact 内容校验覆盖 tiny TPC-H q01–q22 `22/22 PASS`、SF1 REST+S3 TPC-H q01–q22 `22/22 PASS`、SF1 并发 `32/32 PASS`、`query-memory=PASS`、post-load q06 `PASS`、JDBC/S3 Iceberg 差分、TLS 负向和 Worker-loss 恢复。R280 行集复核确认两组各 `20/20` 主查询叶节点行多重集通过，9 个顺序一致、11 个仅顺序不同。无 `ORDER BY` 的并列 `LIMIT` 用例满足 Runner 的行数、eligible 候选集合和 Native 返回子集合同；Java 与 Native 选择不同合法并列行时不判失败。Worker 恢复查询为 6 行多重集一致，6 个 Task 全部 `FINISHED`。native-compose artifact 覆盖 TPC-H `22/22 PASS`、只读拒绝和双 Worker 退出码 `0`，Java reference artifact 覆盖 `actual == expected`。
-
-Run76 已校验的 Artifact 身份如下。Run72 的旧 Artifact ID 和 digest 只保留在[兼容性验证基线](compatibility.md)的历史上下文中，不能与 Run76 表格混用。
+Run76 已校验的历史 Artifact 身份如下。更新的 Run79 至 Run83 明细见[兼容性验证基线](compatibility.md)和[供应链审计入口](supply-chain.md)。
 
 | Run76 Artifact | ID | ZIP SHA256 digest |
 |---|---:|---|
