@@ -10,6 +10,8 @@ namespace xduckdb::task {
 namespace {
 
 // 比较 Iceberg split 的全部执行相关字段，确保同一 sequence 不能复用为不同输入。
+// sequence 只在单个 planNode 的更新流中标识一个 split；任何物理位置、删除文件或分区值变化
+// 都意味着 Coordinator 不能把它当作同一 split 重放。
 bool same_file(const iceberg::Split& a, const iceberg::Split& b)
 {
     return a.path == b.path && a.start == b.start && a.length == b.length && a.file_size == b.file_size &&
@@ -45,8 +47,9 @@ SplitQueue::SplitQueue(std::unordered_set<std::string> sources)
     }
 }
 
-// 原子应用一整批 TaskUpdate；先完成全部校验和 pending 构造，再提交队列和封口状态。
+// 原子应用一整批 TaskUpdate；先完成全部校验和 pending 构造，再提交 seen、work 和封口状态。
 // 该函数只修改队列元数据，不执行 split，也不处理已从 work_ 取出的工作项。
+// 这样整批请求中的任一来源非法、sequence 冲突或封口后新增，都不会留下部分入队状态。
 void SplitQueue::apply(const protocol::TaskUpdate& update)
 {
     const std::lock_guard<std::mutex> lock(mutex_);
@@ -59,6 +62,7 @@ void SplitQueue::apply(const protocol::TaskUpdate& update)
     }
 
     // 先独立校验本批，防止一个无效来源把前面已经接受的来源留在半提交状态。
+    // 同一 planNode 在一个请求中出现多次也按合同拒绝，避免“最后一个 assignment 覆盖”的歧义。
     std::unordered_set<std::string> updated_sources;
     std::deque<WorkItem> pending;
     for (const auto& assignment : update.assignments) {
@@ -103,6 +107,7 @@ void SplitQueue::apply(const protocol::TaskUpdate& update)
 
 // 取出队首待执行 split；调用方负责后续执行和失败重试，队列不再保留该工作项。
 // 返回的 WorkItem 拥有 split 存储；调用方需自行把它接入 ScanTask 的执行/重试状态。
+// 已弹出项不会再被 input_complete 的 work 队列口径计数，因此 Task 必须另外跟踪在途执行和 EOS。
 std::optional<WorkItem> SplitQueue::try_pop()
 {
     const std::lock_guard<std::mutex> lock(mutex_);

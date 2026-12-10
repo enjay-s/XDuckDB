@@ -19,6 +19,8 @@ using namespace duckdb_yyjson;
 using namespace json;
 
 // 解析 Trino 人类可读内存量（B、kB、MB 等）。小数按二进制单位换算并四舍五入，结果限制在 int64 范围内。
+// 输入只来自可信 Coordinator 的 Session 配置，但仍按字符串合同解析；非法单位或溢出必须
+// 转成 invalid_argument，避免把畸形内存配置静默收敛成默认额度。
 std::uint64_t data_size(std::string_view text)
 {
     constexpr std::string_view whitespace = " \t\n\r\f\v";
@@ -51,6 +53,7 @@ std::uint64_t data_size(std::string_view text)
 
 // 解码 Iceberg 物理 split，校验 catalog、planNode、文件边界、分区值和 position delete 预算。
 // 返回值持有路径、删除文件和分区块的独立字符串存储；yyjson 文档可在本函数返回后释放。
+// 这里只验证线协议形状和 split 自身边界，文件是否位于 warehouse、大小是否匹配由 Task 授权层复核。
 IcebergSplit read_split(yyjson_val* scheduled, std::string_view node, std::string_view catalog)
 {
     const auto split = property(scheduled, "split");
@@ -114,7 +117,7 @@ IcebergSplit read_split(yyjson_val* scheduled, std::string_view node, std::strin
 }
 
 // 解码 Direct Exchange split，把上游 location 中的协议、主机和端口转换为 Worker 出站连接参数。
-// 这里只做协议形状和 IPv4/端口/buffer 校验；实际连接前还必须经过 TrinoNode 的 peer 白名单。
+// 这里只做协议形状和 IPv4/端口/buffer 校验；实际连接前还必须经过 TrinoNode 的 peer 白名单和 TLS 配置校验。
 RemoteSplit read_remote_split(yyjson_val* scheduled, std::string_view node)
 {
     const auto split = property(scheduled, "split");
@@ -157,6 +160,9 @@ RemoteSplit read_remote_split(yyjson_val* scheduled, std::string_view node)
 
 }
 
+// 把一份 TaskUpdateRequest JSON 解码为 Task 自有值对象。
+// JSON 文档和其中的字符串视图只在本调用内有效；Fragment 会重新序列化并复制，split 字段也全部
+// 转为 C++ 存储。调用方可以在函数返回后释放 HTTP body，Task 构造和后续更新仍可使用结果。
 TaskUpdate decode_iceberg_task_update(std::string_view json, std::string_view catalog_id, bool static_s3)
 {
     // JSON 视图只在本次解码期间有效。fragment 会复制为自有字符串，split 字段也全部转成 C++ 值。
@@ -171,7 +177,7 @@ TaskUpdate decode_iceberg_task_update(std::string_view json, std::string_view ca
     if (!yyjson_is_obj(credentials)) {
         throw std::invalid_argument("Expected tableCredentials grouped by plan node");
     }
-    // 484 的本地 Iceberg FileIO 也会发送一个凭据对象，其中两个容器均为空。
+    // Trino 484 的本地 Iceberg FileIO 也会发送一个凭据对象，其中 storageCredentials 为空。
     yyjson_obj_iter credential_iter = yyjson_obj_iter_with(credentials);
     while (auto key = yyjson_obj_iter_next(&credential_iter)) {
         const auto credential = yyjson_obj_iter_get_val(key);
@@ -231,6 +237,9 @@ TaskUpdate decode_iceberg_task_update(std::string_view json, std::string_view ca
     return result;
 }
 
+// 解码 TaskUpdate 的 outputIds 并形成输出缓冲合同。
+// 非广播布局必须一次给出从 0 开始的连续、最终封口分区；广播布局允许消费者编号不连续，
+// 但每个消费者的初始值必须为 0。该结果交给 ScanTask 与已绑定 Fragment 的分区方案交叉校验。
 OutputBuffers decode_output_buffers(std::string_view json)
 {
     // 输出缓冲描述必须是完整、封口且编号连续的 pipelined layout；广播允许按消费者配置。
@@ -271,6 +280,9 @@ OutputBuffers decode_output_buffers(std::string_view json)
     return result;
 }
 
+// 从 Session 的 query_max_memory_per_node 和 resource_overcommit 计算本节点 Exchange 页额度。
+// 没有 Session 覆盖时沿用注册侧节点额度；普通覆盖只能下调，显式 overcommit 才允许使用节点容量。
+// 单位解析失败继续作为请求合同错误向上传播，不能回退成未受限内存。
 std::uint64_t decode_query_memory_limit(std::string_view json, std::uint64_t node_limit, std::uint64_t node_capacity)
 {
     std::unique_ptr<yyjson_doc, decltype(&yyjson_doc_free)> doc(
