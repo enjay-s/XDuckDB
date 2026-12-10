@@ -161,6 +161,16 @@
 
 ## 证据使用边界
 
-矩阵中的“支持”表示代码合同和已执行测试覆盖到该形态。当前精确验证身份 R64 `d4eba1237a5f6445d04de005a1b29f3f20005f53` 的公开 Run [48518473784](https://github.com/enjay-s/XDuckDB/actions/runs/48518473784) 与 Artifact 内容校验已覆盖 tiny/SF1 TPC-H 22/22、REST/S3 与 JDBC/Iceberg 差分、HTTPS/Worker 恢复、布尔列、集合运算、双 Worker native-compose 和 Java Page/结果对照；R63 `4ed324f10efc0195fdffabd9ea78fa3944794b35` 的 Run [48517714425](https://github.com/enjay-s/XDuckDB/actions/runs/48517714425) 同样三 Job 全绿且 Artifact digest 匹配。R56 `82cec68ecef6d3be9b6b829a154fc31ed6edb197` 的 Run [48502179008](https://github.com/enjay-s/XDuckDB/actions/runs/48502179008) 是最近产品代码扩展基线，覆盖并发、probes、排空、资源限额和更多失败矩阵。R52 `67f3ce6a95b9a6291426a5e5d4469e21d389880c`、R45 `3f86cb41840714972431d337cfe68ea16746dfdc` 和 R22 `f3a35c2937541b834ff479e3b2f4a3f25067ac1e` 分别保留为更早能力或注释合同历史证据。这些结果仍绑定单宿主或 Compose、固定 fixture、SF1/SF10 窗口和当前开关组合。
+矩阵中的“支持”表示代码合同和已执行测试覆盖到该形态。当前完成三件 Artifact 闭合的精确验证身份是 `main@aeef417bfe302badf0ef6bd79ba2a3afb06ee8e7` 的公开 Run [48542341480](https://github.com/enjay-s/XDuckDB/actions/runs/48542341480)：`java-reference`、`native-compose` 和完整 `test` 三个 Job 均 `completed/success`，三件 Artifact 的 API digest 与下载 ZIP SHA256 已逐项匹配，full artifact 内部身份为 `worker_source_commit=aeef417bfe302badf0ef6bd79ba2a3afb06ee8e7` 且 `worker_source_dirty=false`。
+
+| Artifact | ID | SHA256 digest |
+|---|---:|---|
+| `trino-484-xduckdb-iceberg` | `16407921027` | `sha256:f561d0a08fbbbfeeaba5b073792c19c2a0d8382962f04bd0b2446bf5f0257d7c` |
+| `trino-484-xduckdb-native-compose` | `16405353925` | `sha256:b3f52a976fa795724799241cb015174cb3313bb3e6f9b2745da8c91597cc92aa` |
+| `trino-484-iceberg-reference` | `16403941177` | `sha256:3d50bee43c1bc75dd38e76d104bdc37d0daf8c960c9c8e7cc9fc8de27571908e` |
+
+Full artifact 内容校验覆盖 tiny/JDBC+SQLite TPC-H q01–q22 `22/22 PASS`、SF1 REST+S3 TPC-H q01–q22 `22/22 PASS`、SF1 并发 `32/32 PASS`、`query-memory=PASS`、post-load q06 `PASS`、JDBC/S3 Iceberg 差分、TLS 负向和 Worker-loss 恢复。
+
+R64 `d4eba1237a5f6445d04de005a1b29f3f20005f53`、R63 `4ed324f10efc0195fdffabd9ea78fa3944794b35`、R56 `82cec68ecef6d3be9b6b829a154fc31ed6edb197`、R52 `67f3ce6a95b9a6291426a5e5d4469e21d389880c`、R45 `3f86cb41840714972431d337cfe68ea16746dfdc` 和 R22 `f3a35c2937541b834ff479e3b2f4a3f25067ac1e` 分别保留为历史能力、产品代码扩展或注释合同证据。历史结果仍绑定单宿主或 Compose、固定 fixture、SF1/SF10 窗口和当时开关组合，不能把旧 SHA 结果迁移到当前提交。
 
 生产平替还需要独立 Review、跨物理主机、生产 Catalog/HDFS/真实数据、长稳与泄漏、故障组合、等资源 Java/Worker 性能、滚动升级和自动回滚证据。任何一项缺失时，整体替换结论仍为 `PARTIAL`。
