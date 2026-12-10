@@ -2,6 +2,7 @@
 
 namespace xduckdb::task {
 
+// 启动固定数量的调度线程。线程创建失败时先停止已启动线程，避免构造异常留下可运行后台对象。
 Executor::Executor(std::size_t threads)
 {
     try {
@@ -14,6 +15,7 @@ Executor::Executor(std::size_t threads)
     }
 }
 
+// 析构必须同步停止线程；即使调用方遗漏显式 stop，也不能让线程继续访问正在销毁的 Task。
 Executor::~Executor()
 {
     stop();
@@ -48,6 +50,8 @@ void Executor::submit(std::function<void()> job, std::chrono::milliseconds delay
     ready_.notify_one();
 }
 
+// 工作线程循环：等待到期作业，取出后在锁外执行。锁外执行保证一个慢 Task 回调不会
+// 阻塞其他线程出队、停止或提交新作业；回调自身的资源安全由 Task owner 保证。
 void Executor::run()
 {
     while (true) {

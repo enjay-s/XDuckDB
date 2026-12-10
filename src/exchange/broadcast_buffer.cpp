@@ -5,6 +5,7 @@
 
 namespace xduckdb::exchange {
 
+// 广播缓冲同样使用未确认共享页字节预算；0 或空 Page 都不能形成合法广播数据。
 BroadcastBuffer::BroadcastBuffer(std::size_t limit) : limit_(limit)
 {
     if (limit == 0) {
@@ -12,6 +13,8 @@ BroadcastBuffer::BroadcastBuffer(std::size_t limit) : limit_(limit)
     }
 }
 
+// 校验版本化消费者集合。旧版本重放必须兼容；同版本或已封口后的配置不得缩减、
+// 替换或新增消费者，避免正在读取的下游被协议更新静默摘除。
 void BroadcastBuffer::validate_update(const protocol::OutputBuffers& buffers) const
 {
     // 版本只能前进或重放旧版本；最终配置不得删除已存在消费者，防止正在读取的下游被静默摘除。
@@ -35,6 +38,8 @@ void BroadcastBuffer::validate_update(const protocol::OutputBuffers& buffers) co
     }
 }
 
+// 应用一个可接受的输出缓冲版本并懒创建消费者。未封口时允许新消费者加入，
+// 封口后严格以已校验配置为准；随后尝试按最小消费水位回收共享页。
 void BroadcastBuffer::configure(const protocol::OutputBuffers& buffers)
 {
     // 首次配置或更高版本才创建消费者。未封口阶段允许后加入消费者，封口后必须执行严格一致性校验。
@@ -50,6 +55,7 @@ void BroadcastBuffer::configure(const protocol::OutputBuffers& buffers)
     reclaim();
 }
 
+// 是否仍可登记迟到消费者。已 abort 或最终配置已经封口后，输出拓扑不再开放。
 bool BroadcastBuffer::can_add_buffers() const
 {
     return !aborted_ && (!config_ || !config_->finalized);
@@ -89,6 +95,8 @@ bool BroadcastBuffer::push(std::string& page)
     return true;
 }
 
+// 读取指定消费者的独立 token。读取会推进该消费者的确认位置；共享页仍保留到所有
+// 未关闭消费者越过对应前缀，不能按单个最快消费者的 token 直接删除。
 ReadResult BroadcastBuffer::read(std::uint32_t id, std::uint64_t token, std::size_t max_bytes)
 {
     // 每个消费者维护独立 token，但页面存储共享。封口且所有消费者追平后才返回 EOS。
@@ -115,6 +123,8 @@ ReadResult BroadcastBuffer::read(std::uint32_t id, std::uint64_t token, std::siz
     return result;
 }
 
+// 推进单个消费者的读水位。token 超过已发布末位置属于协议错误；回收只在完整消费者
+// 配置存在且最终封口后执行，防止迟到配置需要的页被提前释放。
 void BroadcastBuffer::acknowledge(std::uint32_t id, std::uint64_t token)
 {
     // 更新该消费者的读水位并尝试回收所有消费者都已越过的共享页。
@@ -129,17 +139,21 @@ void BroadcastBuffer::acknowledge(std::uint32_t id, std::uint64_t token)
     }
 }
 
+// 关闭消费者后，它不再阻挡共享页回收；其余消费者仍可继续读取同一页集合。
 void BroadcastBuffer::close(std::uint32_t id)
 {
     consumer(id).closed = true;
     reclaim();
 }
 
+// finish 标记生产者不会再追加页，但在最终消费者配置到达并全部关闭前，不把缓冲声明为 drained。
 void BroadcastBuffer::finish()
 {
     finished_ = true;
 }
 
+// abort 用于 Task 失败或取消。它立即清空共享页并把所有已知消费者置为关闭，
+// 后续读取返回 complete=true，使 HTTP/Exchange 层进入终态错误收敛而不是继续等待。
 void BroadcastBuffer::abort()
 {
     // Task 失败或取消时丢弃共享页并关闭所有消费者；后续读取立即得到终止状态。
@@ -161,6 +175,8 @@ bool BroadcastBuffer::drained() const
     });
 }
 
+// 按所有未关闭消费者的最小 token 回收连续前缀。已关闭消费者不参与水位，
+// 因此一个慢消费者不会阻塞其他消费者读取，也不会让其未确认页被误删。
 void BroadcastBuffer::reclaim()
 {
     // 回收水位取所有未关闭消费者的最小 token；已关闭消费者不再阻挡共享页释放。

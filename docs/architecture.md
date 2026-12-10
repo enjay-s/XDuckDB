@@ -115,6 +115,8 @@ POST TaskUpdate 首包
 
 Task 状态由 `ScanTask` 的状态锁保护。HTTP 层需要读取快照时在锁内复制必要状态；执行远端网络请求时释放锁，避免慢生产者阻塞状态轮询、取消和 ACK。DuckDB 连接归具体 Task 的计算路径所有，不跨 Task 共享。进程级 DuckDB 实例和配置可以共享，但连接、临时表和 pipeline 不共享。
 
+`Executor` 是 Task 侧的延迟作业调度器。作业在调度锁内只完成出队，实际回调在锁外执行，因此一个慢扫描或远端等待不会阻塞其他作业的提交和停止。`stop()` 先禁止新作业并清空尚未开始的作业，再 join 工作线程；已经取出的回调必须返回后，`Executor` 才允许析构。回调捕获的 Task、buffer 和连接所有权由 `ScanTask` 或 HTTP 生命周期 owner 保证，不能依赖调度器延长这些对象的寿命。
+
 ## 数据如何流过执行器
 
 ### 本地 Iceberg 扫描
@@ -123,7 +125,7 @@ Coordinator 选择快照和 split。Worker 按 split 中的文件路径、半开
 
 ### RemoteSource
 
-远端 Page 到达后，`RemotePageStream` 将响应体切分为连续 Trino Page，校验页数和物理布局，再通过 DuckDB 表函数交给 pipeline。DuckDB 输入未就绪时返回 `BLOCKED`，取页线程补充数据后唤醒。每个计划输入使用独立 channel 和独立等待状态。
+远端 Page 到达后，`RemotePageStream` 将响应体切分为连续 Trino Page，校验页数和物理布局，再通过 DuckDB 表函数交给 pipeline。共享 `State` 保存当前 body、`string_view` 页切片、解码列、DuckDB `InterruptState` 和完成标记。DuckDB 执行线程在锁内推进数据，无数据时保存等待点并返回 `BLOCKED`；取页线程在同一把锁内替换 body 和页切片，释放锁后调用 `Callback()`，避免持锁唤醒。每个计划输入使用独立 channel 和独立等待状态。析构先从 DuckDB 连接的 `ClientContextState` 移除注册，再释放 `shared_ptr<State>`；Task 的串行生命周期保证没有后续 DuckDB read 访问该通道。
 
 ### 算子路径
 
@@ -136,6 +138,10 @@ Coordinator 选择快照和 split。Worker 按 split 中的文件路径、半开
 - `ReadResult` 中的空页配合 `complete=false` 表示暂时无数据，不表示 EOS。
 - 下一次 GET 或显式 ACK 会确认 token 之前的页前缀。
 - `DELETE` 关闭缓冲；Task 取消或失败时 abort/destroy 释放内存。
+
+默认 `ResultBuffer` 使用单一 token 水位。`read()` 在同一把锁内执行隐式 ACK、推进 `first_token_`、复制返回页并记录 `next_token`，因此 GET 响应中的水位和实际回收的连续前缀一致。旧 token 幂等返回当前空读位置；超过已发布范围的 token 抛协议错误。`finish()` 只封闭生产，不删除已发布页；`destroy()` 是终止路径的强制回收，HTTP/Task 锁必须保证没有并发 GET、ACK 或读取仍在使用该对象。
+
+`BroadcastBuffer` 共享一份页存储，但为每个消费者保存独立 token 和关闭状态。`validate_update()` 只接受前进版本或旧版本重放，最终配置不得删除已有消费者；未封口时允许新消费者加入，封口后严格按配置校验。共享页只在最终配置到达且所有未关闭消费者越过同一前缀后回收，回收水位取这些消费者 token 的最小值。`close()` 后该消费者不再阻挡回收，`abort()` 立即清空共享页并关闭已知消费者，使后续读取返回终止状态而不是继续等待。
 
 ## 内存和失败合同
 

@@ -16,11 +16,14 @@ namespace {
 
 using Clock = std::chrono::steady_clock;
 
+// 计算单次内部阶段耗时；计时值只进入 Task timing，不参与资源计费。
 std::chrono::nanoseconds elapsed(Clock::time_point start)
 {
     return std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - start);
 }
 
+// 将 Trino 物理 Block 映射为 DuckDB 逻辑类型。未知枚举必须 fail closed，
+// 不能把新 Block 静默解释成 BIGINT 或 BLOB。
 duckdb::LogicalType source_type(protocol::BlockType type)
 {
     using Type = duckdb::LogicalType;
@@ -34,11 +37,13 @@ duckdb::LogicalType source_type(protocol::BlockType type)
     throw std::logic_error("Unknown RemoteSource Block type");
 }
 
+// C API 连接句柄实际持有 DuckDB C++ Connection；调用方保证连接在当前 Task 中串行使用。
 duckdb::ClientContext& context(duckdb_connection connection)
 {
     return *reinterpret_cast<duckdb::Connection*>(connection)->context;
 }
 
+// 每路 RemoteSource 使用独立注册键，防止同一连接上的多个输入通道互相覆盖等待状态。
 std::string binding_key(std::int64_t channel)
 {
     return std::string(RemotePageStream::function_name) + '/' + std::to_string(channel);
@@ -132,6 +137,7 @@ struct ConnectionSource : duckdb::ClientContextState {
     std::shared_ptr<RemotePageStream::State> input;
 };
 
+// DuckDB bind 阶段按 channel 找回共享 State，并按已校验的 Page layout 声明输出列。
 duckdb::unique_ptr<duckdb::FunctionData> bind_source(duckdb::ClientContext& client, duckdb::TableFunctionBindInput& input,
                                                    duckdb::vector<duckdb::LogicalType>& types,
                                                    duckdb::vector<duckdb::Identifier>& names)
@@ -146,6 +152,7 @@ duckdb::unique_ptr<duckdb::FunctionData> bind_source(duckdb::ClientContext& clie
     return duckdb::make_uniq<BoundSource>(binding->input);
 }
 
+// DuckDB 执行线程入口；所有阻塞、解码、分批和 layout 校验都委托给通道 State。
 void read_source(duckdb::ClientContext&, duckdb::TableFunctionInput& input, duckdb::DataChunk& output)
 {
     input.bind_data->Cast<BoundSource>().source->read(input, output);
@@ -153,6 +160,7 @@ void read_source(duckdb::ClientContext&, duckdb::TableFunctionInput& input, duck
 
 }
 
+// 在连接系统 Catalog 中注册 RemoteSource 表函数。函数身份固定，channel 由参数选择 State。
 void RemotePageStream::register_function(duckdb_connection connection)
 {
     auto& client = context(connection);
@@ -163,6 +171,8 @@ void RemotePageStream::register_function(duckdb_connection connection)
     });
 }
 
+// 注册通道 State。DuckDB FunctionData 与 Exchange 线程共享 shared_ptr，
+// 因此即使 query pipeline 复制 FunctionData，也仍访问同一个输入队列和唤醒状态。
 RemotePageStream::RemotePageStream(duckdb_connection connection, std::vector<protocol::BlockType> layout, std::size_t channel)
     : connection_(connection), key_(binding_key(channel)), state_(std::make_shared<State>(std::move(layout)))
 {
@@ -173,6 +183,7 @@ RemotePageStream::RemotePageStream(duckdb_connection connection, std::vector<pro
     states.Insert(key_, duckdb::make_shared_ptr<ConnectionSource>(state_));
 }
 
+// 先移除连接级注册，再释放 State；Task 的串行生命周期保证不会有后续 DuckDB read 使用它。
 RemotePageStream::~RemotePageStream()
 {
     context(connection_).registered_state->Remove(key_);

@@ -5,6 +5,7 @@
 
 namespace xduckdb::exchange {
 
+// 构造函数只固定不可变的字节预算；零预算无法合法承载任何非空 Trino Page。
 ResultBuffer::ResultBuffer(std::size_t max_buffered_bytes) : limit_(max_buffered_bytes)
 {
     if (limit_ == 0) {
@@ -30,6 +31,8 @@ bool ResultBuffer::try_push(std::string page)
     return true;
 }
 
+// 读取从 token 开始的连续页。GET 隐式确认本次返回前缀，所以先推进水位再复制页，
+// 使返回的 next_token、ACK 水位和已回收字节保持在同一个锁内快照。
 ReadResult ResultBuffer::read(std::uint64_t token, std::size_t max_bytes)
 {
     // GET 与 ACK 共用 token。先推进确认水位，再按 max_bytes 组装连续页，避免已确认页继续占用内存。
@@ -54,12 +57,14 @@ ReadResult ResultBuffer::read(std::uint64_t token, std::size_t max_bytes)
     return result;
 }
 
+// 显式 ACK 与 GET 的隐式 ACK 走同一水位逻辑；旧 token 幂等，越界 token 拒绝。
 void ResultBuffer::acknowledge(std::uint64_t token)
 {
     const std::lock_guard<std::mutex> lock(mutex_);
     acknowledge_locked(token);
 }
 
+// 调用方必须持有 mutex_。token 可以等于当前末页的下一 token，但不能超过已发布范围。
 void ResultBuffer::acknowledge_locked(std::uint64_t token)
 {
     // token 必须落在已发布页范围内。丢弃已确认页并累计确认字节，供 Exchange 时序和资源回收使用。
@@ -81,12 +86,15 @@ void ResultBuffer::acknowledge_locked(std::uint64_t token)
     if (!acknowledgements_.first) acknowledgements_.first = acknowledgements_.last;
 }
 
+// finish 只封闭后续生产，不删除已经发布的页；消费者仍可读取并等待完整 EOS。
 void ResultBuffer::finish()
 {
     const std::lock_guard<std::mutex> lock(mutex_);
     finished_ = true;
 }
 
+// destroy 是 Task 终止路径的强制回收，不等消费者 ACK。调用方必须保证没有并发 GET/ACK
+// 正在使用该缓冲；HTTP 层的 Task 锁和生命周期 owner 负责这个先后关系。
 void ResultBuffer::destroy()
 {
     const std::lock_guard<std::mutex> lock(mutex_);
