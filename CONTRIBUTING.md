@@ -35,11 +35,11 @@ CI 的改动需要同时说明：
 | split、文件范围、字段与位置删除 | [iceberg/split.cpp](src/iceberg/split.cpp)、[iceberg/parquet_scan.cpp](src/iceberg/parquet_scan.cpp) |
 | 输出分区、取页、确认和回收 | [exchange/bigint_partition.cpp](src/exchange/bigint_partition.cpp)、[exchange/direct_exchange_client.cpp](src/exchange/direct_exchange_client.cpp)、[exchange/result_buffer.cpp](src/exchange/result_buffer.cpp)、[exchange/broadcast_buffer.cpp](src/exchange/broadcast_buffer.cpp) |
 | 逐项能力边界 | [计划能力矩阵](docs/capability-matrix.md) 按类型、表达式、运算符、函数、窗口、节点和 Exchange 列出支持、条件支持与拒绝项。 |
-| 理解 TaskUpdate 到计划的解析分层 | [TaskUpdate 与计划解析合同](docs/plan-parsing.md) 对照 tls-search Parser 分类，列出所有权、分派顺序和错误分流。 |
+| 理解 TaskUpdate 到计划的解析分层 | [TaskUpdate 与计划解析合同](docs/plan-parsing.md) 按 Trino Parser 分类列出所有权、分派顺序和错误分流。 |
 
-参考 `code/tls-search-6.11.2/src/Plan/Trino/Parser` 的分类方式，DuckWorker 不新建同名 Parser 目录，而是把 JSON 解码、计划绑定和执行 lowering 分层保留在现有 owner 中。
+DuckWorker 参考 Trino 生态中 Plan、Expression、Function、Operator 和 Type 的分层方式，但不复制某个内部仓库的 Parser 目录。它把 JSON 解码、计划绑定和执行 lowering 分层保留在现有 owner 中。
 
-| tls-search 6.11.2 分类 | DuckWorker 对应入口 | 职责差异 |
+| Trino 计划解析分类 | DuckWorker 对应入口 | 职责差异 |
 |---|---|---|
 | `PlanNode/` | [plan/node](src/plan/node) | 按 TableScan、Filter/Project、Join、Aggregation、Sort/TopN/Limit、Window、RemoteSource 绑定当前支持的节点形态。 |
 | `Expression/` 与 `ExpressionParser` | [plan/expression](src/plan/expression)、[engine/expression_evaluator.cpp](src/engine/expression_evaluator.cpp) | 先把 Trino expression JSON 绑定为内部表达式模型，再由 DuckDB SQL 或本地求值路径执行。 |

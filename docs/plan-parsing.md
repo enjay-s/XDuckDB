@@ -53,9 +53,9 @@ POST /v1/task/{taskId}
 
 ## 为什么没有 PlanParser
 
-参考 `code/tls-search-6.11.2/src/Plan/Trino/Parser` 的分类方式，DuckWorker 保留同样的分类边界，但没有复制一套空壳目录或通用注册框架。
+DuckWorker 参考 Trino 计划解析中常见的 PlanNode、Expression、Function、Operator、TypeSignature 和 OutputLayout 边界，保留分类职责，但没有复制一套空壳目录或通用注册框架。
 
-| Trino Parser 分类 | DuckWorker 合同入口 | 不做什么 |
+| Trino 计划解析分类 | DuckWorker 合同入口 | 不做什么 |
 |---|---|---|
 | `PlanNode/` | [`src/plan/node`](../src/plan/node) | 不为所有 Trino 节点建立空实现，只绑定当前执行器能证明语义的节点形态。 |
 | `Expression/` | [`expression/parser.cpp`](../src/plan/expression/parser.cpp) 和 [`engine/expression_evaluator.cpp`](../src/engine/expression_evaluator.cpp) | 不把任意 Trino AST 直接交给 DuckDB SQL，先绑定类型和输入通道。 |

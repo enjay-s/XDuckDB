@@ -97,7 +97,9 @@ struct ScanTiming {
     bool inputs_truncated = false;
 };
 
-// 调用方串行化状态访问与 step。DuckDB 连接归此 Task 的计算路径。
+// 单个 Task 的计划、split、执行器、输出缓冲和诊断状态。对象自身不持有 mutex；
+// HTTP 层和调度层共用 TaskEntry::mutex，所有公开状态方法都由该锁串行保护。
+// DuckDB 连接归此 Task 的计算路径，database 只提供进程级共享实例。
 class ScanTask {
 public:
     // 根据首个 TaskUpdate 绑定 PlanFragment，并应用其中的 split 和输出缓冲。
@@ -159,7 +161,8 @@ public:
     std::uint64_t output_bytes() const { return output_bytes_; }
     // 返回已发布输出页的累计行数，统计口径与 Trino Page 行数一致。
     std::uint64_t output_rows() const { return output_rows_; }
-    // 返回计划中已绑定的输入节点 ID；字符串视图由 ScanTask 的计划存储持有，生命周期不超过 Task。
+    // 返回计划中已绑定的输入节点 ID。调用方必须持有 TaskEntry::mutex；
+    // 视图指向 Task 内 plan_ 的字符串，生命周期不超过 ScanTask，且不能跨锁保存。
     std::vector<std::string_view> sources() const;
     bool input_complete() const { return splits_.input_complete(); }
     // 返回已由扫描聚合 pipeline 完成的 split 数，供 Runner 核对实际执行路径。
@@ -185,7 +188,8 @@ public:
     }
     // 返回已接受的远端 Page 响应体累计字节数，空响应和失败响应不计入。
     std::uint64_t remote_bytes() const { return remote_bytes_; }
-    // 读取诊断计时；该引用只在 Task 锁保护下使用，不能跨锁持有。
+    // 返回诊断计时引用。调用方必须持有 TaskEntry::mutex，引用不能跨锁保存，
+    // 也不能在调用 step/update/fetch 后继续使用，因为这些方法会更新 timing_。
     const ScanTiming& timing() const { return timing_; }
     // 标记本次执行是否已捕获数值溢出；该诊断位用于稳定错误分类。
     bool numeric_overflow() const { return numeric_overflow_; }

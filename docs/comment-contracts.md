@@ -38,6 +38,10 @@
 
 协议 JSON 访问器必须明确返回的 `yyjson_val*` 和 `string_view` 只在 JSON document 存活期间有效。`ResultBuffer`、`BroadcastBuffer`、`Executor`、`QueryPipeline` 和 `RemotePageStream` 等共享对象必须说明锁、串行调用、C API 句柄和字符串视图的失效边界。
 
+计划绑定层的 `yyjson_val*` 和 `string_view` 同样只在单次 `decode_bigint_scan_plan()` 调用内有效。`BigintScanPlan`、`ScalarExpression`、`AggregateCall` 的长期字段必须复制常量、类型枚举、精度、刻度和字符串，不能保存 JSON 指针。类型映射函数把 Trino 逻辑类型、Iceberg 扫描类型和 Trino Block 物理编码分开校验，未知类型或不匹配 Block 直接抛 `std::invalid_argument`。
+
+`ScanTask` 自身不暴露内部 `mutex`。HTTP 层和调度层在 `TaskEntry::mutex` 下调用其公开方法；需要网络取页时，调用方先释放该锁，网络返回后重新取得锁再提交响应。公开方法不得在持有 Task 锁时执行 HTTP、DuckDB 查询、Parquet 读取或磁盘 I/O，`timing()` 返回的引用也只能在同一锁保护下使用。
+
 企业级覆盖不以“每个函数都有注释”为目标，而以协议、并发、资源和生命周期关键路径无合同盲区为目标。新增模块或改变所有权边界时，应在同一变更中补齐对应合同。
 
 ## 验收边界
