@@ -6,6 +6,8 @@ XDuckDB 在原版 Trino 484 的专用只读集群中替换计算 Worker。客户
 
 当前已经完成三件 Artifact digest、核心内容和行集语义闭合的精确身份是 [XDuckDB `4fdf909`](https://github.com/enjay-s/XDuckDB/commit/4fdf909cfbeb292f64536d030976b99df498be18)。GitHub Actions Run [48609912459](https://github.com/enjay-s/XDuckDB/actions/runs/48609912459)（Run number `76`）顶层终态为 `Success`，三个 Artifact 的 ZIP SHA256 均与 Run 页面 digest 一致，主 artifact 包内身份绑定 `4fdf909` 且 `worker_source_dirty=false`，Trino 基线为 `e2d50bb733e193607c44be84ad80ce2430ba1d01`。R280 进一步确认 JDBC 与 S3 各 20 个主查询叶节点均满足行多重集合同，LIMIT 差异限定在无 `ORDER BY` 的合法无序选择，Worker 恢复查询的 6 个 Task 全部 `FINISHED`。
 
+当前远端 `main` 已前进到 [`ec4ca6a`](https://github.com/enjay-s/XDuckDB/commit/ec4ca6ad5e344a3c76bd72bd25959a82a2f7cff0)。`4fdf909..ec4ca6a` 没有运行时、构建、协议、测试或 workflow 文件变更，只有文档和依赖清单。R287 在 2026-12-11 03:01 CST 读回 Run77 [`48620352904`](https://github.com/enjay-s/XDuckDB/actions/runs/48620352904)（`1e1b47d`）和 Run78 [`48621690321`](https://github.com/enjay-s/XDuckDB/actions/runs/48621690321)（`ec4ca6a`），两者仍为 `In progress`。因此本文的 Artifact 表和能力验收只绑定 Run76/`4fdf909`，不能把 Run76 PASS 迁移到当前远端 HEAD。
+
 | Artifact | ID | Size | SHA256 digest |
 |---|---:|---:|---|
 | `trino-484-xduckdb-iceberg` | `16437519586` | `568683` | `sha256:16a732ecf8c99c89b83859484f5f1916c793a5628a20b437d457ab647c1e485b` |

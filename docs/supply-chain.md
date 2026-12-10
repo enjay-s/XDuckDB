@@ -8,10 +8,10 @@
 | 项 | 当前身份 |
 |---|---|
 | XDuckDB 供应链人工核对基线 | `main@82cec68ecef6d3be9b6b829a154fc31ed6edb197`（历史审计基线） |
-| XDuckDB 当前远端 HEAD | `main@1e1b47d71085db2a386602613c7e0a8a9ef45d05`（文档 / 清单提交；Run76 CI / artifact 证据仍只绑定 `4fdf909cfbeb292f64536d030976b99df498be18`；企业级供应链/生产门禁仍 `PARTIAL`） |
+| XDuckDB 当前远端 HEAD | `main@ec4ca6ad5e344a3c76bd72bd25959a82a2f7cff0`（文档 / 供应链说明提交；Run78 `48621690321` 已发现但仍 `In progress`；Run76 CI / artifact 内容证据仍只绑定 `4fdf909cfbeb292f64536d030976b99df498be18`；企业级供应链/生产门禁仍 `PARTIAL`） |
 | XDuckDB 前一远端 / Run74 绑定身份 | `main@b4ffd4bf99c1d494c1e51e8606675b16fd7a4a73` |
 | XDuckDB 已推送且通过 Run72 三件 Artifact 校验的身份 | `main@5fdd5c63e98159f4d77ad8997d82c049755bfc48` |
-| SeaweedFS pin 落地身份 | `main@debdbb36af26c63701809694ecd47d92bb9a8238`，已包含在当前 `1e1b47d` 历史中 |
+| SeaweedFS pin 落地身份 | `main@debdbb36af26c63701809694ecd47d92bb9a8238`，已包含在当前 `ec4ca6a` 历史中 |
 | Trino 协议和测试基线 | `484@e2d50bb733e193607c44be84ad80ce2430ba1d01` |
 | DuckDB 子模块 | `v2.0.0@d54cbbe3df17e8e5ce68312f483b4155836112aa` |
 | Docker base image | `ubuntu:24.04@sha256:261d8cb462e9e7dba34577fd5e443220b1d9cc650157958bbab4523a5c5124e2` |
@@ -214,13 +214,42 @@ R282 将 Run76 的构建身份差异固化为 release artifact 对齐输入：Gi
 但也不能证明可复现 release；发布前必须选择正式 artifact 身份并补齐受控重建、image digest、
 SBOM/Grype 和 owner 接受。
 
-R283 重新绑定当前 `main` HEAD：远端已从 Run76 绑定的 `4fdf909cfbeb292f64536d030976b99df498be18`
+R283 重新绑定当时的 `main` HEAD：远端已从 Run76 绑定的 `4fdf909cfbeb292f64536d030976b99df498be18`
 前进到 `1e1b47d71085db2a386602613c7e0a8a9ef45d05`（`docs: record Run76 semantic verification`）。
 `4fdf909..1e1b47d` 只改 `CONTRIBUTING.md`、`docs/capability-matrix.md`、
 `docs/comment-contracts.md`、`docs/compatibility.md`、`docs/dependency-manifest.json`、
 `docs/supply-chain.md`，未改 `src/`、`cmake/`、`CMakeLists.txt`、`Dockerfile`、`deploy/`、`tests/`
 或 `.github/workflows/build.yml`。因此 Run76 的 CI / artifact / 构建身份证据仍只绑定 `4fdf909`，
-不能迁移为 `1e1b47d` 的 CI PASS；当前 HEAD 只关闭文档与清单同步层。
+不能迁移为 `1e1b47d` 的 CI PASS；该 HEAD 只关闭文档与清单同步层。
+
+R285 继续读回当前 `main` HEAD：远端又前进到
+`ec4ca6ad5e344a3c76bd72bd25959a82a2f7cff0`（`Document Run76 identity rebinding`）。该提交相对
+`1e1b47d` 只改 `docs/supply-chain.md`，相对 Run76 绑定的 `4fdf909` 仍未改 `src/`、`cmake/`、
+`CMakeLists.txt`、`Dockerfile`、`deploy/`、`tests/` 或 `.github/workflows/build.yml`。GitHub
+Actions REST API 当前被匿名 rate limit 阻断；`nightly.link` 的 branch-main reference artifact 仍指向
+Run76 `48609912459` / artifact `16434463561`，主链路和 native-compose branch-main 页面均提示
+artifact not found for Run76。因此当前没有 `ec4ca6a` 自己的 CI / artifact digest / content 证据，
+不能把 Run76 的 PASS 迁移为当前 HEAD 的 CI PASS。
+
+R286 通过公开 GitHub Actions HTML 修正上述发现边界：当前 `ec4ca6a` 已有 Run78
+[`48621690321`](https://github.com/enjay-s/XDuckDB/actions/runs/48621690321)，但该 run 仍为
+`In progress`。`supply-chain` 与 `java-reference` job 已成功；`test` 仍在进行中，后续 TPC-H、
+REST/S3、SF1 与 artifact upload 未完成；`native-compose` 仍在进行中，Dockerfile Compose 与
+artifact upload 未完成。当前只可见 reference artifact `trino-484-iceberg-reference`，ID
+`16443030084`，digest `sha256:659c687bc6eef515a6f1a6751e514628b80ce686092214dd9ff896df4c3c8ebb`；
+主链路 `trino-484-xduckdb-iceberg` 与 native artifact `trino-484-xduckdb-native-compose` 仍为
+HTTP 404 / not found。因此当前供应链状态是 `CURRENT_HEAD_RUN78_LIVE_PARTIAL`，不是完整 CI /
+artifact PASS；Run76 的 artifact 内容 PASS 仍不能迁移为 `ec4ca6a` 的完整准出。
+
+R287 在 2026-12-11 03:01 CST 直接读回 GitHub Actions HTML：Run77
+[`48620352904`](https://github.com/enjay-s/XDuckDB/actions/runs/48620352904) 绑定
+`1e1b47d71085db2a386602613c7e0a8a9ef45d05`，Run78
+[`48621690321`](https://github.com/enjay-s/XDuckDB/actions/runs/48621690321) 绑定
+`ec4ca6ad5e344a3c76bd72bd25959a82a2f7cff0`，两个页面的可见状态均为 `In progress`；Run76
+[`48609912459`](https://github.com/enjay-s/XDuckDB/actions/runs/48609912459) 仍为 `Success`。R286
+已记录 Run78 的 job 层状态和 reference artifact metadata；R287 保存了 Run77、Run78、Run76 三份页面
+HTML、响应头和 JSON 观测。Run77/Run78 终态、完整 Job 结论、主/native Artifact digest 和内容校验
+仍未闭合，当前 HEAD 的精确 CI 状态保持 `PARTIAL/RUNNING`。
 
 ## 受控文件
 
@@ -250,7 +279,7 @@ R283 重新绑定当前 `main` HEAD：远端已从 Run76 绑定的 `4fdf909cfbeb
 |---|---|---|
 | 完整 SBOM | `PARTIAL` | 当前只有直接依赖 SPDX seed；仍需基于最终源码和镜像生成完整 CycloneDX 或 SPDX SBOM，并保留生成工具版本、命令和 checksum。 |
 | 传递许可证归集 | `PARTIAL` | 汇总 Ubuntu apt 包、Trino runtime jars、SQLite JDBC bundled native 内容、SeaweedFS 镜像和 DuckDB extension 的许可证与 notice。 |
-| 容器漏洞扫描 | `BLOCKED_ENV/NOT_RUN` | R237 已尝试对 `main@5fdd5c63e98159f4d77ad8997d82c049755bfc48` 构建最终镜像并执行 Syft/Grype；扫描工具可用，但隔离 `dockerd --bridge=none` 在拉取固定 `ubuntu:24.04@sha256:261d8c...` 基础镜像时连接 Docker Hub 超时，因此未生成 image ID、SBOM 或漏洞扫描结果。R276 在 Run76 绑定的 `4fdf909cfbeb292f64536d030976b99df498be18` 上复核：最终镜像输入相关路径无 dirty status 行，`syft v1.57.2`、`grype v0.104.1` 与 Grype DB `v6.1.10` 可用且 DB valid，但默认 Docker daemon 不可连接，final image 仍无法构建/读取。后续需要在可访问 Docker Hub 或已预热基础镜像的受控环境中按当前 release candidate SHA（目前 `1e1b47d71085db2a386602613c7e0a8a9ef45d05`；R276 证据绑定 `4fdf909`）重跑，记录镜像 digest、SBOM checksum、漏洞结果和分诊。 |
+| 容器漏洞扫描 | `BLOCKED_ENV/NOT_RUN` | R237 已尝试对 `main@5fdd5c63e98159f4d77ad8997d82c049755bfc48` 构建最终镜像并执行 Syft/Grype；扫描工具可用，但隔离 `dockerd --bridge=none` 在拉取固定 `ubuntu:24.04@sha256:261d8c...` 基础镜像时连接 Docker Hub 超时，因此未生成 image ID、SBOM 或漏洞扫描结果。R276 在 Run76 绑定的 `4fdf909cfbeb292f64536d030976b99df498be18` 上复核：最终镜像输入相关路径无 dirty status 行，`syft v1.57.2`、`grype v0.104.1` 与 Grype DB `v6.1.10` 可用且 DB valid，但默认 Docker daemon 不可连接，final image 仍无法构建/读取。后续需要在可访问 Docker Hub 或已预热基础镜像的受控环境中按当前 release candidate SHA（目前 `ec4ca6ad5e344a3c76bd72bd25959a82a2f7cff0`；R276 证据绑定 `4fdf909`）重跑，记录镜像 digest、SBOM checksum、漏洞结果和分诊。 |
 | Artifact payload 扫描 | `PASS_LIMITED_SCOPE` | R277 对 Run76/R275 三件已解包 artifact payload 执行 Syft/Grype：`extracted-main/`、`extracted-native/`、`extracted-reference/` 的 Syft package count 均为 `0`，Grype matches 均为 `0`。该项只覆盖 artifact 内部 JSON/JSONL/日志/运行摘要 payload，不覆盖最终镜像、基础镜像、apt 包、完整 Trino server runtime 或生产部署输入。 |
 | 依赖漏洞扫描 | `PARTIAL_WITH_FINDINGS` | R61 已用 `grype v0.104.1` 和官方 DB `v6.1.10` 扫描源码目录 Syft SBOM 与本地 CI 依赖 Syft SBOM。源码、SQLite JDBC 和 DuckDB `httpfs` 为 0 命中；Trino server 484 有 310 个 matches（Critical 20 / High 223），SeaweedFS `weed` 4.25 有 135 个 matches（Critical 13 / High 84）。R62 已把 445 个 matches 去重为 207 个唯一 target/package/version/vulnerability/fix 组合；Critical/High 唯一组合 150 个，其中 148 个有 fix version，2 个无 fix version。R65 已只读下载 SeaweedFS 4.57 release asset，并对候选 `weed` 二进制生成 Syft/SPDX/CycloneDX SBOM 与 Grype 复扫；结果为 1 个 Unknown finding，Critical/High/Medium/Low 均为 0。SeaweedFS 4.57 pin 已由 `debdbb3` 提交并进入 Run72 的三件 Artifact 校验；Run72 验证了功能和 Artifact 内容，但最终镜像层 SBOM/Grype 仍未闭合。R238 对固定 Trino 484 runtime 输入补充 security owner 裁决矩阵：`309` matches、`71` 个唯一组合，Critical `20`、High `222`、Medium `65`、Low `2`；主要集中在 Go `stdlib go1.26.5`、`golang.org/x/text`、Jackson、Guava、Jetty、MariaDB driver 和 `commons-lang`。R239 进一步提供 VEX-ready 裁决输入，逐包列出 observed location、可接受解决路径、进入 `not_affected` / `fixed` / `accepted` 前必须补的证据，以及不能用 Run72 功能 PASS 或 CI 路径假设替代的短路判断。Trino server findings 属于 Coordinator/Java Worker 发行包输入，当前拓扑仍依赖 Trino Coordinator，不能判为无关；SeaweedFS `weed` 属于 REST/S3 fixture、CI 和 demo object store，生产是否受影响取决于是否交付或复用该组件。仍需对最终镜像和生产部署输入扫描，并对这些发现做升级、误报/可利用性分诊、安全 owner 接受或 VEX。 |
 | 供应链签名和 provenance | `NOT_RUN` | 验证 release asset provenance、cosign/sigstore 或 SLSA provenance；当前只固定 digest，不证明来源签名。 |

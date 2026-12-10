@@ -163,15 +163,17 @@
 
 矩阵中的“支持”表示代码合同和已执行测试覆盖到该形态。当前完成三件 Artifact 闭合和 R280 行集语义复核的精确验证身份是 `main@4fdf909cfbeb292f64536d030976b99df498be18` 的公开 Run [48609912459](https://github.com/enjay-s/XDuckDB/actions/runs/48609912459)（Run number `76`）：顶层终态 `Success`，三个 Artifact 的页面 digest 与下载 ZIP SHA256 已逐项匹配，主 artifact 内部身份为 `worker_source_commit=4fdf909cfbeb292f64536d030976b99df498be18` 且 `worker_source_dirty=false`。
 
-当前远端 HEAD 为 `main@4fdf909cfbeb292f64536d030976b99df498be18`。Run76 已绑定该 SHA 并通过三件 Artifact 校验；R280 进一步确认 JDBC/S3 各 20 个主查询叶节点的行多重集、无序 LIMIT 子集合同和 Worker 恢复 Task 状态。文档提交仍会产生新 SHA，不能把 Run76 的结果迁移到后续文档提交。
-
-| Artifact | ID | SHA256 digest |
-|---|---:|---|
-| `trino-484-xduckdb-iceberg` | `16430211515` | `sha256:ceed9e4b5f0f5525af8b69cb7332079651738e9d711b70fb8b860020fdd1933d` |
-| `trino-484-xduckdb-native-compose` | `16428612273` | `sha256:6cdeedbb981753ff32913d4a423a0aa51de91ab5401d45c6a1402bc179456fd2` |
-| `trino-484-iceberg-reference` | `16426609343` | `sha256:0e3e8b79d89100923aadc4b40187174ca24d15e34a3c0ee0f68f418be90100a9` |
+当前远端 HEAD 为 `main@ec4ca6ad5e344a3c76bd72bd25959a82a2f7cff0`。`4fdf909..ec4ca6a` 只包含文档、注释合同、清单和审计工具相关变更，没有观察到 `src/`、`cmake/`、`CMakeLists.txt`、`Dockerfile`、`deploy/`、`tests/` 或 `.github/workflows/build.yml` 变更。R287 在 2026-12-11 03:01 CST 读回时，Run77 [`48620352904`](https://github.com/enjay-s/XDuckDB/actions/runs/48620352904) 绑定 `1e1b47d`、Run78 [`48621690321`](https://github.com/enjay-s/XDuckDB/actions/runs/48621690321) 绑定 `ec4ca6a`，两者页面状态均为 `In progress`。因此 Run76 的 PASS 仍只绑定 `4fdf909`，不能迁移到 `1e1b47d` 或 `ec4ca6a`。
 
 Full artifact 内容校验覆盖 tiny TPC-H q01–q22 `22/22 PASS`、SF1 REST+S3 TPC-H q01–q22 `22/22 PASS`、SF1 并发 `32/32 PASS`、`query-memory=PASS`、post-load q06 `PASS`、JDBC/S3 Iceberg 差分、TLS 负向和 Worker-loss 恢复。R280 行集复核确认两组各 `20/20` 主查询叶节点行多重集通过，9 个顺序一致、11 个仅顺序不同。无 `ORDER BY` 的并列 `LIMIT` 用例满足 Runner 的行数、eligible 候选集合和 Native 返回子集合同；Java 与 Native 选择不同合法并列行时不判失败。Worker 恢复查询为 6 行多重集一致，6 个 Task 全部 `FINISHED`。native-compose artifact 覆盖 TPC-H `22/22 PASS`、只读拒绝和双 Worker 退出码 `0`，Java reference artifact 覆盖 `actual == expected`。
+
+Run76 已校验的 Artifact 身份如下。Run72 的旧 Artifact ID 和 digest 只保留在[兼容性验证基线](compatibility.md)的历史上下文中，不能与 Run76 表格混用。
+
+| Run76 Artifact | ID | ZIP SHA256 digest |
+|---|---:|---|
+| `trino-484-xduckdb-iceberg` | `16437519586` | `16a732ecf8c99c89b83859484f5f1916c793a5628a20b437d457ab647c1e485b` |
+| `trino-484-xduckdb-native-compose` | `16436054540` | `2d46fbdd157db98f43d0b7c3e8a4cd6b6ba86de913b389dec2d1c5f6812dff3d` |
+| `trino-484-iceberg-reference` | `16434463561` | `42e7cd8575bf83cc10c912f30875bd4637f649ab817d7154f28a18d426593a55` |
 
 R64 `d4eba1237a5f6445d04de005a1b29f3f20005f53`、R63 `4ed324f10efc0195fdffabd9ea78fa3944794b35`、R56 `82cec68ecef6d3be9b6b829a154fc31ed6edb197`、R52 `67f3ce6a95b9a6291426a5e5d4469e21d389880c`、R45 `3f86cb41840714972431d337cfe68ea16746dfdc` 和 R22 `f3a35c2937541b834ff479e3b2f4a3f25067ac1e` 分别保留为历史能力、产品代码扩展或注释合同证据。历史结果仍绑定单宿主或 Compose、固定 fixture、SF1/SF10 窗口和当时开关组合，不能把旧 SHA 结果迁移到当前提交。
 
