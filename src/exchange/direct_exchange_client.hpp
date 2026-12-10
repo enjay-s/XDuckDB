@@ -11,6 +11,8 @@ namespace xduckdb::exchange {
 // 执行一次同步取页，校验上游实例和 token，收到 EOS 时关闭上游缓冲。
 // 正常空页和可重试传输失败均由 Task 决定何时用原 token 重试，只有后者累计传输失败时间。
 // 远端身份、协议不匹配或永久性错误通过异常终止该次 Task 执行。
+// 本函数不访问 Task 锁或 ScanTask 状态，也不修改调用方 token。它只执行一次有界 HTTP GET，
+// 重试和退避由上层 ScanTask 按 RemoteFetch.retry_reason/retry_instance 统一处理。
 // previous_instance 用于识别生产者 Task 已被重试替换；request_bytes 是单次响应上限。
 // 返回值中的页拥有独立序列化内存，调用方可在锁外写入 RemotePageStream 或批次。
 //

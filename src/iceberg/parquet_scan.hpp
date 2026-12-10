@@ -38,6 +38,7 @@ public:
     // 关闭 Parquet 扫描并释放 DuckDB 读取状态；调用方必须保证没有批次仍被使用。
     ~ParquetScan();
     // 读取下一批 BIGINT 列。返回 nullopt 表示 split 已读完。
+    // 该接口保留早期单 BIGINT 扫描合同；复杂投影应使用 next_columns()/next_projection()。
     std::optional<protocol::BigintPage> next();
     // VARCHAR 视图在下一次读取或销毁 ParquetScan 前有效。
     // byte_limit 限制本次投影编码的逻辑字节，用于和 HTTP 响应上限对齐。

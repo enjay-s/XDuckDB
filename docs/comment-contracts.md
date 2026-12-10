@@ -61,6 +61,9 @@
 | `engine::QueryPipeline` | 连接由外部持有且晚于 pipeline；`output()` 的字符串视图只在当前 chunk/下一次推进前有效。 |
 | `engine::RemotePageStream` | `State` 持有响应 body 和页视图；DuckDB 执行与取页替换通过状态锁协调；析构前不得仍有 DuckDB 读取。 |
 | `iceberg::ParquetScan` | 连接由调用方持有并串行使用；`next_columns()` 返回的变长视图在下一次读取或析构前有效。 |
+| `task::Executor` | 调度锁只保护到期作业队列；回调在锁外执行，`stop()` join 已出队回调，不延长 Task 或连接所有权。 |
+| `exchange::fetch_remote()` | 一次调用只做一次有界 GET；重试、退避和 token 推进留在 `ScanTask`，返回 body 归 `RemotePage`。 |
+| `plan::BigintScanPlan` | 长期计划只保存复制值和类型枚举，不保存 `yyjson_val*`、`string_view` 或 HTTP body 指针。 |
 
 新增公开函数时，如果它返回借用视图、接受 `yyjson_val*`、管理 C API 句柄、执行阻塞 I/O 或改变共享缓冲水位，头文件注释必须至少覆盖所有权、异常和锁三项。简单 getter 可以只写语义，避免复述函数名。
 

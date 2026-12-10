@@ -22,6 +22,7 @@ struct JoinInput {
     std::vector<BlockType> layout;
     bool distinct = false;
     bool broadcast = false;
+    // keys/layout 均为已复制的输出通道和物理 Block 类型；执行层不得再访问 Fragment JSON。
 };
 
 // 一个已绑定的等值 Join。projection 是输出通道映射，filter/match_filter 保存剩余谓词。
@@ -164,6 +165,8 @@ struct BigintScanPlan {
     std::optional<GroupedAggregationPlan> finalize_local_aggregation;
     std::optional<WindowPlan> window;
     std::optional<std::uint64_t> row_limit;
+    // 所有字符串、常量、精度、刻度、通道和类型枚举都归本结构所有；
+    // decode_bigint_scan_plan() 返回后，yyjson document 和原始 HTTP body 均可释放。
 };
 
 using PartitionValues = std::unordered_map<std::int32_t, Scalar>;

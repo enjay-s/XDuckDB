@@ -11,6 +11,8 @@
 namespace xduckdb::task {
 
 // 按 steady_clock 到期时间调度作业。队列容量由调用方的 Task 准入和去重约束。
+// 调度器只管理延迟回调的出队和线程生命周期，不拥有 Task、DuckDB 连接或 HTTP 响应。
+// 回调必须在其捕获对象的生命周期内自行完成同步或取消；stop() 只保证已出队回调返回。
 class Executor {
 public:
     // 启动固定数量的调度线程；线程在 stop() 前持续等待到期作业。
