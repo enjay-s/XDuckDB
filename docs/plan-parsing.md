@@ -124,6 +124,24 @@ POST /v1/task/{taskId}
 
 例如 `DATE` 和 `INTEGER` 可以共享 `INT_ARRAY`，但逻辑比较、函数和日期语义不同。DECIMAL `p <= 18` 使用 `LONG_ARRAY`，`p > 18` 使用 `INT128_ARRAY`，执行层还要处理独立进位和溢出。只让 C++ 编译通过不能证明类型正确。
 
+## Page 编解码所有权
+
+Trino 数据从计划绑定进入执行后，还要经过 Block、Page 和 HTTP 多页 framing 三层编码。三者不能合并成一个“JSON/Page Parser”。
+
+| 层 | 当前入口 | 输入和输出 | 生命周期合同 |
+|---|---|---|---|
+| Block | `append_column()`、`read_fixed()`、`read_variable()`、`read_projection_column()` | C++ optional 列与 Trino Block 字节 | 编码结果追加到调用方的 `std::string`。解码固定宽度列和数值列时拥有值。 |
+| Page | `encode_projection()`、`decode_projection()`、`PageProjection::decode()` | 多列 `ProjectionColumn` 与单个 Page 字节 | Page 头记录 positions、raw size、serialized size 和 channel 数。VARCHAR 解码出的 `string_view` 借用 Page body，调用方必须在 body 存活期内消费或复制。 |
+| HTTP framing | `frame_serialized_pages()`、`split_serialized_pages()`、`encode_bigint_pages()`、`decode_bigint_pages()` | 一个或多个完整 Page 与响应 body | framing 写入 magic、XXH64 checksum、页数和连续 Page 载荷。切分函数只返回指向 body 的 Page 视图，不复制 Page。 |
+
+`PageProjection` 先按 Fragment 声明的 `BlockType` 校验物理变体，再按 `output_channels` 重排。同一源列输出到多个通道时，非最后一次引用复制，最后一次引用可以移动。这样重复输出不会让两个通道共享同一可变列所有权。
+
+Remote Source 的所有权更严格。`exchange::fetch_remote()` 返回的 `RemotePage.body` 拥有 HTTP 响应内存，`RemotePageStream::State` 保存该 body 和 `split_serialized_pages()` 产生的视图。DuckDB 表函数读取 VARCHAR 时，字符串视图必须在同一 State 或当前 chunk 生命周期内有效。DuckDB 执行线程取数和 Exchange 线程替换 body 通过同一把状态锁协调，不能在锁外让旧视图继续被 DuckDB 访问。
+
+JSON Domain 和常量中的 Block 使用 base64。`decode_scalar_block()` 先解码并规范化 base64，再按单值或两位置 RLE 边界解析。返回的 `Scalar` 拥有字符串副本，因此计划对象可以长期保存；这与 Direct Exchange Page 中借用 body 的 VARCHAR 视图不同。
+
+解码侧还会校验 Page positions 上限、channel 上限、声明长度、checksum、Block 名称、空值位图数量、offset 单调性、字典 ID 边界和尾随字节。任何一项不匹配都抛出协议错误，不能用零值或截断页继续执行。
+
 ## 错误分流
 
 | 异常 | 典型触发点 | 注册模式行为 | 本地回放行为 |
