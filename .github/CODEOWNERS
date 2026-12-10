@@ -1,0 +1,18 @@
+# CODEOWNERS is the repository-local review ownership contract.
+# It becomes enforcement only when GitHub branch protection enables
+# "Require review from Code Owners" for the protected branch.
+
+* @enjay-s
+
+# Keep runtime, protocol, deployment, tests and governance changes under
+# explicit maintainer review when branch protection is enabled.
+/src/ @enjay-s
+/deploy/ @enjay-s
+/tests/ @enjay-s
+/docs/ @enjay-s
+/.github/ @enjay-s
+/Dockerfile @enjay-s
+/CMakeLists.txt @enjay-s
+/README.md @enjay-s
+/SECURITY.md @enjay-s
+/CONTRIBUTING.md @enjay-s

@@ -13,6 +13,12 @@
 - 文档：
 - 配置或 CI：
 
+## 评审与合入治理
+
+- [ ] 已有维护者或 CODEOWNERS 对应 owner 复核；协议、执行、资源、安全、CI 或部署改动不得自审合入。
+- [ ] 如果 GitHub branch protection 尚未启用 required review / code-owner review，本 PR 已在说明中记录替代审批证据。
+- [ ] 如果改动直接进入 `main`，已说明为什么不能通过 PR，并补齐同等的事后审计、CI 和回滚记录。
+
 ## 验证
 
 | Gate | 命令 | 结果 |

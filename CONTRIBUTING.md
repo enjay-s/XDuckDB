@@ -1,5 +1,20 @@
 # XDuckDB 开发指南
 
+## 评审与合入治理
+
+仓库使用 [CODEOWNERS](.github/CODEOWNERS) 记录默认维护 owner。该文件本身只是仓内合同，只有在
+GitHub 分支保护中启用 required review 和 code-owner review 后才会形成平台强制门禁。未启用保护时，
+协议、执行、资源、安全、CI 或部署改动仍必须在 PR 或提交说明中记录独立维护者复核证据，不能把
+公开 CI 成功、单人自测或直接推送写成 Review 已闭合。
+
+影响 Trino 协议、Task 生命周期、Direct Exchange、资源记账、TLS/认证、对象存储凭据、部署脚本或
+CI 的改动需要同时说明：
+
+- 目标 SHA、运行环境、构建物或镜像身份；
+- 已执行的本地 Gate、GitHub Actions Run 和 Artifact 摘要；
+- 未执行的跨主机、长稳、等资源性能、灰度、回滚或安全审计项；
+- 如果通过直接推送进入 `main`，为什么未走 PR，以及对应的事后审计与回滚方式。
+
 ## 沿调用链定位
 
 | 要改什么 | 从哪里开始 |
