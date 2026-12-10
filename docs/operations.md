@@ -59,6 +59,7 @@ xduckdb-local-worker <worker-port> <catalog-id> <warehouse> \
 | 现象 | 核对顺序 |
 |---|---|
 | 未注册或未调度 | 查 Worker 进程和 `/v1/info`，再核对 Coordinator 端口、environment、node ID、内部认证和 TLS 证书。注册成功后再查实际 Task 路由。 |
+| TPC-H Runner 报 Java Worker membership 超时 | 先看异常中的 `last_observed` 和 `last_query_error`，再看输出目录 `java-coordinator`、`java-a`、`java-b` 的 `data/var/log/server.log` 与 `launcher.log`。默认等待 120 秒；高负载 Runner 可用 `--java-node-ready-timeout-seconds` 调整。成员长期缺失通常是 JVM 启动失败、端口冲突或注册配置错误，不应继续按 DuckWorker 结果错误排查。 |
 | 首包 TaskUpdate 返回 `400` | 核对 JSON、Task ID、输出缓冲、凭据、增量更新冲突、Coordinator 版本、split 类型、输出布局和连接器配置。这些请求合同错误保持同步 `400`。[源码定位与回放](../CONTRIBUTING.md#用-taskupdate-定位拒绝原因) |
 | Task 快速 `FAILED` 且错误为 `REMOTE_TASK_ERROR` | 查 `TaskStatus.failures[0]` 的具体类型。`XDuckDBUnsupportedFragment` 表示 Fragment 已识别但当前算子、函数或 frame 语义未实现，例如 `lag()` 或带偏移窗口。注册模式返回 `200 TaskInfo` 和稳定失败终态，不是首包 `400`。`XDuckDBUpstreamTaskFailure` 表示下游已采信匹配的上游 `REMOTE_TASK_ERROR`，应沿首个失败 Task 继续定位。 |
 | `503` 持续增加 | 读取 `X-XDuckDB-Unavailable-Reason` 及认证端点 `/v1/xduckdb/metrics`。按活跃 Task 上限、终态记录上限、未登记、锁等待、预留实例上限或停机分类。计数在进程重启时清零。 |

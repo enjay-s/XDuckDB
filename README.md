@@ -130,6 +130,8 @@ python3 deploy/java-reference/run_tpch_iceberg.py \
 
 默认使用 `tpch.tiny`（SF 0.01）生成八张 Iceberg v2 Parquet 表。两个独立的原版 Coordinator 分别调度两个 Java Worker 和两个 XDuckDB。两套拓扑读取同一组快照。脚本检查列类型、行值、顺序和全部数据 Stage 的 Task 落点及终态，保存 `fixture.json`、`probes.json`、`cases.jsonl` 和 `identity.json`。`--source-schema sf1` 执行容量验证，可加 `--check-query-memory` 对照 Q9、Q21 的全局限额与 Q9、Q18、Q21 的每节点限额。该检查同时验证并发 Q6 和余额回收，结果写入 `query-memory.json`。传入 `--seaweedfs /path/to/weed --httpfs /path/to/httpfs.duckdb_extension` 可在 REST Catalog 和 S3 Parquet 上使用同一套对照。对照失败时退出码为 `1`。可用 `--query q01 --query q06` 聚焦查询，或加上 `--capture-fragments` 在私有运行目录保存实际计划。
 
+Java Worker 成员默认等待 120 秒并要求节点集合稳定 2 秒。超时错误会包含最后观察到的节点、节点查询异常和三个 Java 节点的有界日志尾部；高负载环境可用 `--java-node-ready-timeout-seconds` 延长窗口。CI Artifact 同时保留 `java-coordinator`、`java-a`、`java-b` 的 `server.log*`、`launcher.log` 和 `object-store.log`，用于区分启动慢与 JVM 启动失败。
+
 Runner 从 Linux `/proc` 读取两台 Worker 的可执行文件和实际加载的 DuckDB 动态库，在派发查询前检查同一拓扑内的库指纹一致。使用 `--duckdb-library-sha256` 可指定构建产物的 SHA256。实际指纹写入 `native-runtime.json`，配对测量另写入 `baseline-runtime.json`，可使用 `--baseline-duckdb-library-sha256` 固定对照库。
 
 Runner 在关闭测试服务前把逐表快照、预期快照 ID 和读回 QueryId 写入 `snapshot-readback.json`。正常收尾后，`identity.json` 记录该文件的 SHA256。若查询结束后清理失败，退出码仍非零，已写出的快照回执和查询证据可独立复查。快照不一致时会报表名和读回 QueryId。
