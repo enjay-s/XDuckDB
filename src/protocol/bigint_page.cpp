@@ -19,6 +19,7 @@ constexpr std::uint32_t pages_magic = 0xfea4f001;
 constexpr std::uint64_t no_checksum = 0x0123456789abcdef;
 
 // 按 Trino 小端线格式写入固定宽度整数；宽度来自 Block 编码，调用方必须保证值可容纳。
+// 不做符号扩展或溢出截断，超宽值属于调用方合同错误。
 void append(std::string& output, std::uint64_t value, unsigned width)
 {
     for (unsigned byte = 0; byte < width; ++byte) {
@@ -26,7 +27,8 @@ void append(std::string& output, std::uint64_t value, unsigned width)
     }
 }
 
-// 从当前读取位置精确取走 size 字节；越界时保留输入位置，由调用方返回协议错误。
+// 从当前读取位置精确取走 size 字节；返回视图仍借用输入缓冲区。
+// 越界时抛出协议错误；调用方不得在输入缓冲区释放后保存返回视图。
 std::string_view take(std::string_view& input, std::size_t size)
 {
     if (size > input.size()) {
@@ -38,6 +40,7 @@ std::string_view take(std::string_view& input, std::size_t size)
 }
 
 // 读取一个无符号小端整数，并把读取位置推进到该字段之后。
+// width 只能是 1、2、4 或 8；调用方负责把返回位模式转换为对应有符号类型。
 std::uint64_t read(std::string_view& input, unsigned width)
 {
     const auto bytes = take(input, width);
@@ -49,6 +52,7 @@ std::uint64_t read(std::string_view& input, unsigned width)
 }
 
 // 对整组序列化 Page 计算 XXH64。禁用校验时返回固定占位值，避免合法摘要恰好等于占位值。
+// 输入必须是一个或多个连续 Page 的完整字节；启用校验时由调用方比较线上 checksum。
 std::uint64_t pages_checksum(std::string_view serialized_pages, bool enabled)
 {
     if (!enabled) {
@@ -59,6 +63,7 @@ std::uint64_t pages_checksum(std::string_view serialized_pages, bool enabled)
 }
 
 // 生成 Trino 空值位图。位图以 64 行一个 word 打包，并返回实际非空行数。
+// 空 optional 表示 NULL；位图位为 1 表示非空。调用方必须保证所有列行数相同。
 template <typename Column>
 bool append_validity(std::string& body, const Column& values, std::size_t& valid_count)
 {
@@ -81,6 +86,7 @@ bool append_validity(std::string& body, const Column& values, std::size_t& valid
 }
 
 // 编码固定宽度列的名称、空值位图和非空值；NULL 行不写入数据载荷，只由位图表达。
+// 模板列必须使用与 Block 编码匹配的 C++ 类型；输出追加到调用方拥有的 string。
 template <typename Column>
 void append_fixed_column(std::string& body, std::string_view name, const Column& values)
 {
@@ -138,6 +144,8 @@ void append_column(std::string& body, const BooleanColumn& values)
     }
 }
 
+// VARCHAR 载荷按 offsets 中的连续区间写入，NULL 不占载荷但计入位图。
+// 单行和整列载荷都受响应字节上限约束，超限在编码阶段失败而不是产生截断 Page。
 void append_column(std::string& body, const VarcharColumn& values)
 {
     constexpr std::string_view name = "VARIABLE_WIDTH";
@@ -163,6 +171,8 @@ void append_column(std::string& body, const VarcharColumn& values)
     }
 }
 
+// 为已编码 Block body 写入 Trino Page 头。rawSize 与 serializedSize 在当前未压缩路径相同。
+// body 按值接管以避免额外复制；positions 必须等于各 Block 的公共行数。
 std::string wrap_page(std::string body, std::size_t positions)
 {
     if (body.size() > max_response_bytes - 12) {
@@ -180,9 +190,12 @@ struct Validity {
     std::vector<std::uint64_t> words;
     bool nullable;
 
+    // 返回某行是否存在非 NULL 值；word 数组按 64 行打包，越界 row 由调用方保证。
     bool valid(std::size_t row) const { return (words[row / 64] >> (row % 64)) & 1; }
 };
 
+// 读取 Block 空值位图。nullable=0 时所有行均非空；nullable=1 时必须读取 ceil(positions/64) 个 word。
+// 返回的 words 保留未使用高位，valid() 只访问真实行号。
 Validity read_validity(std::string_view& bytes, std::size_t positions)
 {
     const auto nullable = read(bytes, 1);
@@ -198,6 +211,7 @@ Validity read_validity(std::string_view& bytes, std::size_t positions)
     return {std::move(validity), nullable != 0};
 }
 
+// 把小端解码得到的位模式按目标有符号整数宽度还原，避免算术右移依赖实现定义行为。
 template <typename Signed>
 Signed signed_bits(std::uint64_t bits)
 {
@@ -208,6 +222,8 @@ Signed signed_bits(std::uint64_t bits)
     return result;
 }
 
+// 解码固定宽度 Block。expected 是非空值数量；它必须与位图中的非空位一致，且数据字节不能越界。
+// 对 INT128 按高 64 位有符号、低 64 位无符号的 Trino 布局还原。
 template <typename Column>
 Column read_fixed(std::string_view& bytes, std::size_t positions)
 {
@@ -240,6 +256,7 @@ Column read_fixed(std::string_view& bytes, std::size_t positions)
     return result;
 }
 
+// 读取并校验 LONG_ARRAY Block 名称和行数，再交给固定宽度解码器。
 BigintColumn read_column(std::string_view& bytes, std::size_t positions)
 {
     if (take(bytes, read(bytes, 4)) != encoding_name || read(bytes, 4) != positions) {
@@ -248,6 +265,8 @@ BigintColumn read_column(std::string_view& bytes, std::size_t positions)
     return read_fixed<BigintColumn>(bytes, positions);
 }
 
+// 解码 VARIABLE_WIDTH Block。offsets 必须单调不减，payload 视图只借用 bytes。
+// 每个非空行得到独立 string_view；调用方必须在原始 Page body 存活期内消费这些视图。
 VarcharColumn read_variable(std::string_view& bytes, std::size_t positions)
 {
     const auto validity = read_validity(bytes, positions);
@@ -283,6 +302,7 @@ VarcharColumn read_variable(std::string_view& bytes, std::size_t positions)
     return values;
 }
 
+// 解码 BIT_ARRAY。每个 word 保存 64 个布尔位，NULL 仍由独立 validity 位图表达。
 BooleanColumn read_boolean(std::string_view& bytes, std::size_t positions)
 {
     const auto validity = read_validity(bytes, positions);
@@ -298,6 +318,8 @@ BooleanColumn read_boolean(std::string_view& bytes, std::size_t positions)
     return values;
 }
 
+// 按 Block 名称分派解码器，并支持 RLE/DICTIONARY 包装。
+// 包装层递归只允许一层；字典 ID 和 RLE 展开后的位置数都必须受 Page positions 约束。
 ProjectionColumn read_projection_column(std::string_view& bytes, std::size_t positions, bool allow_wrapper = true)
 {
     const auto name = take(bytes, read(bytes, 4));
@@ -348,6 +370,7 @@ struct PageHeader {
     std::size_t channels;
 };
 
+// 读取并校验 Trino Page 头。当前路径要求 raw size 等于 serialized size，且 header 声明长度正好覆盖剩余字节。
 PageHeader read_page_header(std::string_view& bytes)
 {
     const auto positions = read(bytes, 4);
@@ -363,6 +386,8 @@ PageHeader read_page_header(std::string_view& bytes)
     return {positions, channels};
 }
 
+// 解码 JSON Block 中的标准 base64，并重新编码做规范化校验，拒绝非规范填充或等价改写。
+// 输入长度有界，避免单个 TaskUpdate JSON 触发超大解码分配。
 std::string decode_block_base64(std::string_view encoded)
 {
     if (encoded.empty() || encoded.size() > 8192 || encoded.size() % 4 != 0) {
@@ -385,6 +410,7 @@ std::string decode_block_base64(std::string_view encoded)
     return decoded;
 }
 
+// 解码单值或两位置 RLE 标量 Block。positions=0 用于空 Domain，positions=2 用于等值边界。
 Scalar read_scalar(std::string_view& bytes, bool varchar, unsigned positions)
 {
     if (!varchar) {

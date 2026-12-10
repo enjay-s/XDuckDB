@@ -25,6 +25,8 @@ struct Prepared {
 };
 
 // 准备 Parquet 查询并绑定文件路径和可选 row group position 值。
+// SQL 已由字段映射和白名单构造；path 是精确文件路径，positions 可空。
+// 返回的 prepared handle 归调用方，失败时内部 statement 会释放。
 duckdb_prepared_statement prepare(duckdb_connection connection, const std::string& sql,
                                   const std::string& path, duckdb_value positions = nullptr)
 {
@@ -43,9 +45,11 @@ duckdb_prepared_statement prepare(duckdb_connection connection, const std::strin
 class Result {
 public:
     // 执行查询；stream=true 时调用方通过 C API 逐 chunk 读取，否则结果由 Result 持有。
+    // connection 只在构造期间使用，Result 持有执行后的 duckdb_result。
     Result(duckdb_connection connection, const std::string& sql, const std::string& path, bool stream = false)
         : Result(prepare(connection, sql, path), stream) {}
 
+    // 接管已 prepare 的句柄；构造成功后由 Result 负责销毁 result 和 prepared statement。
     Result(duckdb_prepared_statement prepared, bool stream)
     {
         Prepared statement{prepared};
@@ -72,6 +76,7 @@ public:
 };
 
 // 转义 DuckDB SQL 标识符中的双引号，字段名不能直接拼接未转义文本。
+// 只用于已通过 Parquet schema 校验的列名，不接受调用方任意 SQL 片段。
 std::string quote_identifier(std::string_view name)
 {
     std::string quoted = "\"";
@@ -85,6 +90,7 @@ std::string quote_identifier(std::string_view name)
 }
 
 // 将已校验的 Iceberg 投影类型转换为 DuckDB 逻辑类型 SQL。
+// DECIMAL 在此再次校验精度和刻度，防止计划层与扫描层的边界不一致。
 std::string logical_type(const ColumnProjection& column)
 {
     switch (column.type) {
@@ -103,6 +109,7 @@ std::string logical_type(const ColumnProjection& column)
 }
 
 // 将字符串编码为十六进制字面量，避免分区值中的引号或控制字符破坏 SQL。
+// 输出是 DuckDB 可解码的纯 ASCII 表达式，不把原始字符串直接拼进 SQL。
 std::string string_expression(std::string_view text)
 {
     constexpr std::string_view digits = "0123456789abcdef";
@@ -115,6 +122,7 @@ std::string string_expression(std::string_view text)
 }
 
 // 构造 identity 分区值表达式；当前仅支持 BIGINT 和 VARCHAR。
+// NULL 与具体值分开生成，避免把 optional null 误编码成字符串 NULL。
 std::string partition_expression(const protocol::Scalar& value, ColumnType type)
 {
     if (type != ColumnType::bigint && type != ColumnType::varchar) {
@@ -130,6 +138,7 @@ std::string partition_expression(const protocol::Scalar& value, ColumnType type)
 }
 
 // 查询 Parquet schema，建立 Iceberg field ID 到文件列表达式的映射并校验类型兼容性。
+// 返回表达式只引用当前文件的顶层列或受控 NULL 表达式；分区列优先使用 Coordinator 下发值。
 std::unordered_map<std::int32_t, std::string> field_expressions(
     duckdb_connection connection, const std::string& path, const std::vector<ColumnProjection>& columns,
     bool data_file = false, bool has_deletes = false,
@@ -223,6 +232,7 @@ std::unordered_map<std::int32_t, std::string> field_expressions(
 }
 
 // 将内部比较操作映射为安全的 SQL 运算符。
+// 运算符来自计划绑定白名单，未知枚举值必须失败而不是拼接默认条件。
 const char* comparison_operator(Comparison operation)
 {
     switch (operation) {
@@ -247,6 +257,8 @@ struct ParquetScan::State {
 
 namespace {
 
+// 读取 Parquet footer 的行数和文件大小，并与 Iceberg split 或删除文件声明核对。
+// 元数据不一致时拒绝扫描，避免按错误记录边界应用位置删除。
 std::uint64_t parquet_record_count(duckdb_connection connection, const std::string& path, std::uint64_t size)
 {
     Result metadata(connection, "SELECT file_size_bytes, num_rows FROM parquet_file_metadata(?)", path);
@@ -264,6 +276,8 @@ struct DeletePositions {
     duckdb_value list = nullptr;
     ~DeletePositions() { duckdb_destroy_value(&list); }
 
+    // 加载一个数据文件的全部位置删除，只保留匹配 data_location 的绝对行号。
+    // 每个删除文件先核对 footer 行数，再校验流式读取数量和每条记录，防止越界删除。
     void load(duckdb_connection connection, const Split& split)
     {
         // Iceberg MetadataColumns.DELETE_FILE_PATH 和 DELETE_FILE_POS。
@@ -341,6 +355,9 @@ struct DeletePositions {
 
 }
 
+// 构造并准备一个 split 的 Parquet 查询。
+// 返回 nullptr 表示按行组选择后没有可读行组，调用方应把它视为空 split 而不是错误。
+// projection、predicate、like 和 delete positions 共用同一 schema 映射和精确文件路径合同。
 duckdb_prepared_statement prepare_parquet_query(
     duckdb_connection connection, const Split& split, const std::vector<ColumnProjection>& projection,
     const std::optional<ColumnComparison>& predicate, const std::unordered_map<std::int32_t, protocol::Scalar>& partitions,
@@ -422,6 +439,8 @@ duckdb_prepared_statement prepare_parquet_query(
     return prepare(connection, sql, split.path, positions.list);
 }
 
+// 构造扫描并立即校验 DuckDB 返回列的逻辑类型与计划投影一致。
+// prepare 返回空句柄时表示没有选中行组，此时对象仍有效但 next* 直接返回结束。
 ParquetScan::ParquetScan(duckdb_connection connection, const Split& split, const std::vector<ColumnProjection>& projection,
                          std::optional<ColumnComparison> predicate,
                          const std::unordered_map<std::int32_t, protocol::Scalar>& partitions,
@@ -458,6 +477,8 @@ ParquetScan::ParquetScan(duckdb_connection connection, const Split& split, const
 
 ParquetScan::~ParquetScan() = default;
 
+// 读取下一个 DuckDB chunk 并转换为单 BIGINT 页。
+// 成功结束时释放流式 Result；底层错误优先映射为资源错误，其余按扫描失败抛出。
 std::optional<protocol::BigintPage> ParquetScan::next()
 {
     if (!state_) {
@@ -475,6 +496,8 @@ std::optional<protocol::BigintPage> ParquetScan::next()
     return engine::read_bigint_chunk(chunk.handle);
 }
 
+// 按 byte_limit 切分投影批次，同时保留 DuckDB chunk 内 VARCHAR 的 string_view。
+// byte_limit 是逻辑编码预算而不是精确字节数；单行超限时直接失败，不返回截断行。
 std::optional<ProjectedRows> ParquetScan::next_columns(std::size_t byte_limit)
 {
     if (!state_) {
@@ -583,6 +606,7 @@ std::optional<ProjectedRows> ParquetScan::next_columns(std::size_t byte_limit)
     return ProjectedRows{std::move(output), state_->next_row - start};
 }
 
+// 读取并立即编码一个投影批次。返回的 bytes 已脱离 DuckDB chunk 生命周期。
 std::optional<EncodedProjection> ParquetScan::next_projection(std::size_t byte_limit)
 {
     const auto batch = next_columns(byte_limit);
@@ -592,6 +616,8 @@ std::optional<EncodedProjection> ParquetScan::next_projection(std::size_t byte_l
     return EncodedProjection{protocol::encode_projection(batch->columns, batch->count), batch->count};
 }
 
+// 组件测试入口：读取单个 BIGINT 字段的全部行并复制为 optional 值。
+// 它用于验证 split、字段 ID 和行组选择，不作为生产 Task 的流式路径。
 BigintRows scan_bigint(duckdb_connection connection, const Split& split, std::int32_t field_id)
 {
     ParquetScan scan(connection, split, {{field_id, ColumnType::bigint}});
