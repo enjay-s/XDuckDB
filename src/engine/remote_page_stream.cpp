@@ -189,18 +189,22 @@ RemotePageStream::~RemotePageStream()
     context(connection_).registered_state->Remove(key_);
 }
 
+// 查询当前是否存在 DuckDB 等待点。锁只保护 waiter 句柄是否存在，不执行唤醒回调。
 bool RemotePageStream::waiting() const
 {
     const std::lock_guard<std::mutex> lock(state_->mutex);
     return state_->waiter.has_value();
 }
 
+// 返回当前 State 持有的 HTTP body 字节数。调用方用它做 Exchange 预算和诊断，
+// 不把已经切出的 string_view 页切片重复计入另一份独立内存。
 std::size_t RemotePageStream::retained_page_bytes() const
 {
     const std::lock_guard<std::mutex> lock(state_->mutex);
     return state_->body.size();
 }
 
+// 复制累计计时和页数统计。计时包含帧切分、解码和 chunk 展开，但不包含 HTTP 传输等待。
 RemotePageWork RemotePageStream::work() const
 {
     const std::lock_guard<std::mutex> lock(state_->mutex);

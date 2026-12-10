@@ -304,6 +304,8 @@ std::optional<Int128> evaluate_numeric(const ScalarExpression& expression, const
 
 namespace {
 
+// 判断单个 ScanDomain 是否包含当前行。NULL 行不进入任何区间，只按 null_allowed
+// 决定是否保留；非 NULL 行按 OR 合并区间，并严格保留每个端点的开闭语义。
 bool matches(const plan::ScanDomain& domain, const std::vector<ProjectionColumn>& columns, std::size_t row)
 {
     const auto value = read_value(columns.at(domain.channel), row);

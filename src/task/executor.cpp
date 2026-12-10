@@ -21,6 +21,8 @@ Executor::~Executor()
     stop();
 }
 
+// 幂等停止调度器。第一次调用清空未开始作业并 join 全部线程；重复调用时线程 vector 已空，
+// 因此仍可安全用于析构和显式 shutdown 两条路径。已出队回调必须自行返回，join 不强杀任务。
 void Executor::stop()
 {
     // 先置停止标志并清空未开始作业，再 join 线程；正在执行的作业不能在其函数返回前销毁 Task 资源。
@@ -37,6 +39,8 @@ void Executor::stop()
     }
 }
 
+// 提交一个延迟回调。delay 从提交时刻开始计算；stop 后的作业被丢弃且不抛异常，
+// 这是关闭路径的显式合同，调用方不能把“提交成功”理解为停机后仍会执行。
 void Executor::submit(std::function<void()> job, std::chrono::milliseconds delay)
 {
     // 作业按到期时间放入有序 multimap。停止后的提交静默丢弃，调用方需在 shutdown 合同中接受未执行工作。

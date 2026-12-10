@@ -61,11 +61,15 @@ bool BroadcastBuffer::can_add_buffers() const
     return !aborted_ && (!config_ || !config_->finalized);
 }
 
+// 只读判断消费者编号是否在固定数组范围内。未封口时即使尚未懒创建，也允许结果请求
+// 先登记该消费者；这里不修改状态，调用方随后通过 consumer() 完成创建。
 bool BroadcastBuffer::has_consumer(std::uint32_t id) const
 {
     return id < consumers_.size() && (consumers_[id].has_value() || can_add_buffers());
 }
 
+// 取得消费者状态并在允许加入时懒创建。该函数只在 Task 状态锁内调用，不自行加锁；
+// 越界或已 abort 的编号抛出 out_of_range，HTTP 层据此返回 404 而不是创建游离消费者。
 BroadcastBuffer::Consumer& BroadcastBuffer::consumer(std::uint32_t id)
 {
     if (!has_consumer(id)) {
@@ -77,6 +81,8 @@ BroadcastBuffer::Consumer& BroadcastBuffer::consumer(std::uint32_t id)
     return *consumers_[id];
 }
 
+// 接收一页共享数据。page 以左值引用传入并在成功入队时移动，失败或背压时仍归调用方；
+// 所有消费者已关闭时页面被逻辑吸收且不占预算，容量不足返回 false 让生产侧保留原页重试。
 bool BroadcastBuffer::push(std::string& page)
 {
     // 所有消费者都已关闭时直接吸收页面；否则按最慢消费者的共享队列容量做背压。
@@ -168,6 +174,8 @@ void BroadcastBuffer::abort()
     }
 }
 
+// drained 同时要求最终配置已封口且每个已知消费者都已关闭。仅有 finished 或全部读取
+// 到 token 末位并不足够，因为消费者可能仍需显式关闭来解除广播拓扑的生命周期。
 bool BroadcastBuffer::drained() const
 {
     return config_ && config_->finalized && std::none_of(consumers_.begin(), consumers_.end(), [](const auto& reader) {

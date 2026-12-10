@@ -103,18 +103,23 @@ void ResultBuffer::destroy()
     bytes_ = 0;
 }
 
+// 返回锁内快照的未确认页字节数。该计数只覆盖 ResultBuffer 保留的序列化 Page，
+// 不包含 HTTP 响应副本、DuckDB chunk、线程栈或进程 RSS。
 std::size_t ResultBuffer::buffered_bytes() const
 {
     const std::lock_guard<std::mutex> lock(mutex_);
     return bytes_;
 }
 
+// 返回下一个尚未被连续确认前缀越过的 token。GET 隐式 ACK 后该值与 pages_ 队首同步推进。
 std::uint64_t ResultBuffer::first_token() const
 {
     const std::lock_guard<std::mutex> lock(mutex_);
     return first_token_;
 }
 
+// 复制 ACK 统计快照。first/last 是 steady_clock 时间点，只用于 Exchange 时序诊断，
+// 不代表消费者处理一页所需的完整端到端延迟。
 ResultAcknowledgements ResultBuffer::acknowledgements() const
 {
     const std::lock_guard<std::mutex> lock(mutex_);
