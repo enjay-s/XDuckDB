@@ -43,6 +43,16 @@ REQUIREMENTS = (
         ("invalid_argument", "node_capacity"),
     ),
     ContractRequirement(
+        "protocol/json_fields.hpp",
+        "string_field",
+        ("string_view", "JSON document", "复制"),
+    ),
+    ContractRequirement(
+        "protocol/json_fields.hpp",
+        "array_field",
+        ("yyjson_val*", "JSON document", "invalid_argument"),
+    ),
+    ContractRequirement(
         "plan/fragment.hpp",
         "decode_bigint_scan_plan",
         ("复制", "不保留 JSON 指针", "invalid_argument"),
@@ -61,6 +71,16 @@ REQUIREMENTS = (
         "server/trino_node.hpp",
         "announce",
         ("2xx", "Coordinator"),
+    ),
+    ContractRequirement(
+        "server/trino_node.hpp",
+        "authenticate",
+        ("HS256", "过期", "sub"),
+    ),
+    ContractRequirement(
+        "server/trino_node.hpp",
+        "allows_exchange",
+        ("白名单", "回环"),
     ),
     ContractRequirement(
         "task/scan_task.hpp",
@@ -211,6 +231,21 @@ REQUIREMENTS = (
         "task/split_queue.hpp",
         "apply",
         ("整批校验", "原子", "不执行 split"),
+    ),
+    ContractRequirement(
+        "task/split_queue.hpp",
+        "try_pop",
+        ("nullopt", "封口"),
+    ),
+    ContractRequirement(
+        "task/split_queue.hpp",
+        "input_complete",
+        ("不代表", "完成"),
+    ),
+    ContractRequirement(
+        "plan/fragment.hpp",
+        "bind_partition_values",
+        ("复制", "field ID", "invalid"),
     ),
     ContractRequirement(
         "task/resource_limit.hpp",

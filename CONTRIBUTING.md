@@ -131,9 +131,11 @@ HTTP 线程完成新 Task 的登记或已有 Task 的输入更新，然后把 Ta
 ```sh
 python3 -m unittest tests.contract_comment_audit_test tests.comment_token_audit_test
 python3 -m unittest tests.workflow_command_audit_test
+python3 -m unittest tests.docs_contract_audit_test
 python3 tests/contract_comment_audit.py
 python3 tests/comment_token_audit.py src src
 python3 tests/workflow_command_audit.py
+python3 tests/docs_contract_audit.py
 ```
 
 企业级注释分级、禁止项和审计口径见 [函数注释与合同审计](docs/comment-contracts.md)。

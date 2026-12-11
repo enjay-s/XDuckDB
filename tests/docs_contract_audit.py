@@ -1,0 +1,324 @@
+#!/usr/bin/env python3
+"""审计 DuckWorker 文档链接、HTTP 路由与 SVG 合同。
+
+检查器固定以下企业文档不变量：
+
+1. Markdown 中的仓库相对链接必须解析到真实文件，外部 URL 和页内锚点不在检查范围。
+2. ``docs/api.md`` 的路由表必须与 ``src/server/local_worker.cpp`` 注册的 Trino 路由一致。
+3. Markdown 反引号中的仓库源码路径必须存在。
+4. 仓内 SVG 图必须自包含，具备可访问的 title/description 和足够的主题色，且不能包含活动或远程内容。
+
+路由检查只做合同级文本匹配，不实现完整 C++ 解析器。它围绕共享 ``route`` 变量提取具体路由片段，
+确认文档中的每个模板都能在源码中找到对应注册表达式。
+"""
+
+from __future__ import annotations
+
+import argparse
+import re
+import sys
+import urllib.parse
+from dataclasses import dataclass
+from pathlib import Path
+
+
+DEFAULT_REPO_ROOT = Path(__file__).resolve().parents[1]
+DOCS_GLOB = "*.md"
+
+
+@dataclass(frozen=True)
+class RouteContract:
+    method: str
+    path: str
+    source_fragment: str
+
+
+ROUTE_CONTRACTS = (
+    RouteContract("GET", "/v1/info", 'server.Get("/v1/info"'),
+    RouteContract("GET", "/v1/memory", 'server.Get("/v1/memory"'),
+    RouteContract("GET", "/v1/xduckdb/metrics", 'server.Get("/v1/xduckdb/metrics"'),
+    RouteContract("POST", "/v1/task/{taskId}", "server.Post(route"),
+    RouteContract("GET", "/v1/task/{taskId}", "server.Get(route,"),
+    RouteContract("GET", "/v1/task/{taskId}/status", 'route + "/status"'),
+    RouteContract("GET", "/v1/task/{taskId}/exchange-timing", 'route + "/exchange-timing"'),
+    RouteContract(
+        "GET",
+        "/v1/task/{taskId}/results/{buffer}/{token}",
+        'route + "/results/:buffer/:token"',
+    ),
+    RouteContract(
+        "GET",
+        "/v1/task/{taskId}/results/{buffer}/{token}/acknowledge",
+        'route + "/results/:buffer/:token/acknowledge"',
+    ),
+    RouteContract(
+        "DELETE",
+        "/v1/task/{taskId}/results/{buffer}",
+        'route + "/results/:buffer"',
+    ),
+    RouteContract("DELETE", "/v1/task/{taskId}", "server.Delete(route,"),
+)
+
+
+MARKDOWN_LINK_PATTERN = re.compile(r"\[[^\]]+\]\(([^)]+)\)")
+INLINE_CODE_PATTERN = re.compile(r"`([^`\n]+)`")
+SVG_ROOT_PATTERN = re.compile(r"<svg\b[^>]*>", re.IGNORECASE)
+SVG_COLOR_PATTERN = re.compile(
+    r"(?:fill|stroke)\s*=\s*[\"'](#[0-9a-fA-F]{3,8})[\"']",
+    re.IGNORECASE,
+)
+SVG_EXTERNAL_CONTENT_PATTERNS = (
+    re.compile(r"<script\b", re.IGNORECASE),
+    re.compile(r"\son[a-z]+\s*=", re.IGNORECASE),
+    re.compile(r"(?:href|xlink:href)\s*=\s*[\"']https?://", re.IGNORECASE),
+    re.compile(r"url\(\s*['\"]?https?://", re.IGNORECASE),
+    re.compile(r"@import", re.IGNORECASE),
+)
+INLINE_PATH_PREFIXES = (
+    "src/",
+    "tests/",
+    "docs/",
+    "deploy/",
+    ".github/",
+)
+INLINE_ROOT_FILES = {
+    "README.md",
+    "CONTRIBUTING.md",
+    "SECURITY.md",
+    "CODE_OF_CONDUCT.md",
+    "THIRD_PARTY_NOTICES.md",
+    "CMakeLists.txt",
+}
+PATH_SUFFIXES = (
+    ".cpp",
+    ".cc",
+    ".cxx",
+    ".hpp",
+    ".h",
+    ".hh",
+    ".py",
+    ".md",
+    ".json",
+    ".svg",
+    ".yml",
+    ".yaml",
+    ".sh",
+)
+
+
+def markdown_files(repo_root: Path) -> list[Path]:
+    """返回文档 Gate 覆盖的根 README 和顶层 docs Markdown。"""
+    return sorted([repo_root / "README.md", *(repo_root / "docs").glob(DOCS_GLOB)])
+
+
+def audit_relative_links(repo_root: Path = DEFAULT_REPO_ROOT) -> tuple[list[str], int]:
+    """审计相对 Markdown 链接，返回缺失目标和检查数量。
+
+    远程 URL、页内锚点和仅含锚点的目标不由文件系统解析；``<...>`` 包裹与
+    查询片段会先归一化。该函数只做静态存在性检查，不验证锚点章节。
+    """
+    failures: list[str] = []
+    relative_link_count = 0
+    for markdown in markdown_files(repo_root):
+        text = markdown.read_text(encoding="utf-8")
+        for raw_target in MARKDOWN_LINK_PATTERN.findall(text):
+            target = raw_target.strip().split()[0].strip("<>")
+            if not target or target.startswith("#"):
+                continue
+            if re.match(r"^[a-z][a-z0-9+.-]*:", target, flags=re.IGNORECASE):
+                continue
+
+            path_part = urllib.parse.unquote(target.partition("#")[0])
+            if not path_part:
+                continue
+            relative_link_count += 1
+            resolved = (markdown.parent / path_part).resolve()
+            if not resolved.exists():
+                failures.append(f"{markdown.relative_to(repo_root)} -> {target}")
+    return failures, relative_link_count
+
+
+def _inline_path_candidates(raw_code: str) -> list[str]:
+    """从行内代码中提取仓库路径候选，避免把普通命令参数误判为文件。
+
+    候选必须带有受支持的目录前缀和文件后缀，或命中根目录固定文档白名单。
+    行号后缀和 C++ 作用域后缀会在检查前移除。
+    """
+    candidates: list[str] = []
+    for token in raw_code.split():
+        candidate = token.strip("()[]{},;:。，；：")
+        candidate = re.sub(r"#L?\d+(?:-\d+)?$", "", candidate)
+        candidate = candidate.split("::", 1)[0]
+        if candidate.startswith(INLINE_PATH_PREFIXES) and candidate.endswith(PATH_SUFFIXES):
+            candidates.append(candidate)
+        elif candidate in INLINE_ROOT_FILES:
+            candidates.append(candidate)
+    return candidates
+
+
+def audit_inline_source_paths(repo_root: Path = DEFAULT_REPO_ROOT) -> tuple[list[str], int]:
+    """检查 Markdown 正文行内代码引用的仓库路径是否存在。
+
+    围栏代码块整体跳过，因为其中可能是命令、输出或生成代码。通配符路径先按
+    仓库根目录匹配，再按文件名递归查找，以支持 ``src/*.hpp`` 一类合同表达。
+    """
+    failures: list[str] = []
+    path_count = 0
+    for markdown in markdown_files(repo_root):
+        in_fence = False
+        for line_number, line in enumerate(markdown.read_text(encoding="utf-8").splitlines(), start=1):
+            stripped = line.strip()
+            if stripped.startswith("```"):
+                in_fence = not in_fence
+                continue
+            if in_fence:
+                continue
+
+            for raw_code in INLINE_CODE_PATTERN.findall(line):
+                for target in _inline_path_candidates(raw_code):
+                    path_count += 1
+                    path_part = urllib.parse.unquote(target)
+                    if "*" in path_part or "?" in path_part:
+                        direct_matches = list(repo_root.glob(path_part))
+                        if not direct_matches:
+                            pattern_name = Path(path_part).name
+                            direct_matches = list(repo_root.rglob(pattern_name))
+                        if not direct_matches:
+                            failures.append(
+                                f"{markdown.relative_to(repo_root)}:{line_number} -> {target}"
+                            )
+                        continue
+                    resolved = (repo_root / path_part).resolve()
+                    if not resolved.exists():
+                        failures.append(
+                            f"{markdown.relative_to(repo_root)}:{line_number} -> {target}"
+                        )
+    return failures, path_count
+
+
+def route_template_to_doc_path(source_route: str) -> str:
+    """把 cpp-httplib 的 ``:param`` 路由语法转换为文档使用的 ``{param}`` 形式。"""
+    return re.sub(r":([A-Za-z_]\w*)", r"{\1}", source_route)
+
+
+def audit_api_routes(repo_root: Path = DEFAULT_REPO_ROOT) -> list[str]:
+    """对照源码注册表达式和 ``docs/api.md`` 检查固定路由合同。
+
+    这里使用文本锚点而不是完整 C++ AST 解析，目的是防止新增/删除路由时文档
+    表漏更新。它不能证明方法、处理函数或运行时状态码完全正确。
+    """
+    failures: list[str] = []
+    source = (repo_root / "src" / "server" / "local_worker.cpp").read_text(encoding="utf-8")
+    api_text = (repo_root / "docs" / "api.md").read_text(encoding="utf-8")
+
+    for contract in ROUTE_CONTRACTS:
+        if contract.source_fragment not in source:
+            failures.append(f"missing source route fragment for {contract.method} {contract.path}: {contract.source_fragment}")
+        if contract.path not in api_text:
+            failures.append(f"docs/api.md missing route {contract.method} {contract.path}")
+
+    # 本地回放路由是单独且已明确文档化的模式，必须通过同一个 route 选择表达式与 POST 注册保持关联。
+    if 'const std::string route = node ? "/v1/task/:task" : "/v1/task/local";' not in source:
+        failures.append("missing registration/local route selection")
+    if "POST /v1/task/local" not in api_text:
+        failures.append("docs/api.md missing local replay POST /v1/task/local")
+
+    return failures
+
+
+def audit_external_client_contracts(repo_root: Path = DEFAULT_REPO_ROOT) -> list[str]:
+    """确认节点注册和 Direct Exchange 两个出站 client 的文档锚点仍存在。"""
+    failures: list[str] = []
+    api_text = (repo_root / "docs" / "api.md").read_text(encoding="utf-8")
+    architecture = (repo_root / "docs" / "architecture.md").read_text(encoding="utf-8")
+    required = (
+        ("POST /v1/announce", api_text),
+        ("direct_exchange_client.cpp", api_text),
+        ("TrinoNode::announce()", architecture),
+        ("exchange::fetch_remote()", architecture),
+    )
+    for needle, text in required:
+        if needle not in text:
+            failures.append(f"missing outbound client contract {needle!r}")
+    return failures
+
+
+def audit_svg_contracts(repo_root: Path = DEFAULT_REPO_ROOT) -> tuple[list[str], int]:
+    """检查仓内 SVG 的可访问元数据、主题色和自包含边界。
+
+    该 Gate 不渲染图形，也不做视觉语义验收；它只阻止缺少 viewBox/title/desc
+    或包含脚本、事件处理器、远程资源和 CSS import 的 SVG 进入文档。
+    """
+    failures: list[str] = []
+    svg_files = sorted((repo_root / "docs").rglob("*.svg"))
+
+    for svg_path in svg_files:
+        relative_path = svg_path.relative_to(repo_root)
+        text = svg_path.read_text(encoding="utf-8")
+        root_match = SVG_ROOT_PATTERN.search(text)
+        if root_match is None:
+            failures.append(f"{relative_path}: missing <svg> root")
+            continue
+
+        root_tag = root_match.group(0)
+        if not re.search(r"viewBox\s*=\s*[\"'][^\"']+[\"']", root_tag):
+            failures.append(f"{relative_path}: svg root missing viewBox")
+        if "<title" not in text:
+            failures.append(f"{relative_path}: missing <title>")
+        if "<desc" not in text:
+            failures.append(f"{relative_path}: missing <desc>")
+
+        colors = {color.lower() for color in SVG_COLOR_PATTERN.findall(text)}
+        if len(colors) < 5:
+            failures.append(
+                f"{relative_path}: expected at least 5 theme colors, found {len(colors)}"
+            )
+
+        for pattern in SVG_EXTERNAL_CONTENT_PATTERNS:
+            if pattern.search(text):
+                failures.append(f"{relative_path}: contains active or external SVG content {pattern.pattern}")
+
+    return failures, len(svg_files)
+
+
+def main(argv: list[str] | None = None) -> int:
+    """运行全部文档合同检查并输出有界摘要；任何失败都返回退出码 1。"""
+    parser = argparse.ArgumentParser(description="审计 DuckWorker 文档、路由和 SVG 合同")
+    parser.add_argument("--src-root", type=Path, default=DEFAULT_REPO_ROOT, help="repository root for ad-hoc checks")
+    args = parser.parse_args(argv)
+
+    repo_root = args.src_root.resolve()
+    link_failures, relative_link_count = audit_relative_links(repo_root)
+    inline_path_failures, inline_path_count = audit_inline_source_paths(repo_root)
+    svg_failures, svg_count = audit_svg_contracts(repo_root)
+    failures = (
+        link_failures
+        + inline_path_failures
+        + audit_api_routes(repo_root)
+        + audit_external_client_contracts(repo_root)
+        + svg_failures
+    )
+    if failures:
+        print("docs contract audit FAILED:", file=sys.stderr)
+        for failure in failures:
+            print(f"  {failure}", file=sys.stderr)
+        return 1
+
+    link_count = sum(
+        len(MARKDOWN_LINK_PATTERN.findall(path.read_text(encoding="utf-8")))
+        for path in markdown_files(repo_root)
+    )
+    print(
+        "docs contract audit PASS:",
+        f"markdown={len(markdown_files(repo_root))}",
+        f"markdown_links={link_count}",
+        f"relative_links={relative_link_count}",
+        f"inline_source_paths={inline_path_count}",
+        f"routes={len(ROUTE_CONTRACTS)}",
+        f"svg={svg_count}",
+    )
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -18,6 +18,7 @@
 | 入站 | `GET /v1/info` | `local_worker.cpp` 的路由注册 | Coordinator 节点发现和就绪检查 |
 | 入站 | `GET /v1/memory` | `local_worker.cpp` 的路由注册 | Coordinator 内存观测 |
 | 入站 | `GET /v1/xduckdb/metrics` | `local_worker.cpp` 的路由注册 | 运维指标采集 |
+| 入站 | `POST /v1/task/local` | `local_worker.cpp` 的 `route = "/v1/task/local"` 分支 | `tests/replay_trino_scan.py` 和本地组件回放 |
 | 入站 | `POST /v1/task/{taskId}` | `local_worker.cpp` → `task_update.cpp` → `fragment.cpp` | Trino Coordinator |
 | 入站 | `GET /v1/task/{taskId}`、`/status` | `local_worker.cpp` 的状态路由 | Coordinator Task 轮询 |
 | 入站 | `GET /v1/task/{taskId}/exchange-timing` | `local_worker.cpp` 的诊断路由 | 本地诊断和 Runner 证据 |

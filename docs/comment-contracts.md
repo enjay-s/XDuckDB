@@ -46,11 +46,21 @@ python3 -m unittest tests.contract_comment_audit_test
 python3 tests/contract_comment_audit.py
 python3 -m unittest tests.workflow_command_audit_test
 python3 tests/workflow_command_audit.py
+python3 -m unittest tests.docs_contract_audit_test
+python3 tests/docs_contract_audit.py
 ```
 
-该检查维护 39 个高风险入口的最小合同词，覆盖协议解码、Fragment 绑定、HTTP 入站、注册和
-Direct Exchange、Task 状态机、Split 原子准入、资源/上游错误分类、输出缓冲、DuckDB pipeline、
-Remote Page、Parquet 扫描和调度器。它不要求简单 getter 或纯访问器堆叠长注释，也不能替代代码审查和精确 SHA CI。
+该检查维护 46 个高风险入口的最小合同词，覆盖协议解码、JSON 视图所有权、Fragment 绑定、HTTP 入站、注册和
+JWT 校验、Exchange peer 白名单、Direct Exchange、Task 状态机、Split 原子准入与完成口径、
+分区绑定、资源/上游错误分类、输出缓冲、DuckDB pipeline、Remote Page、Parquet 扫描和调度器。
+它不要求简单 getter 或纯访问器堆叠长注释，也不能替代代码审查和精确 SHA CI。
+
+文档合同检查使用
+[`tests/docs_contract_audit.py`](../tests/docs_contract_audit.py)，校验仓内 README 和
+`docs/*.md` 的相对链接、Markdown 反引号中的仓库源码路径、`docs/api.md` 与
+`local_worker.cpp` 的 Trino 路由表、两个出站 HTTP client 入口的文档锚点，以及
+`docs/assets/*.svg` 的 `viewBox`、`title`、`desc`、主题色数量和自包含边界。该检查只证明
+文档、路由和图形合同没有明显漂移，不替代真实 HTTP 回放、Trino 端到端验证或视觉三视口语义验收。
 
 CI 的 `核对注释 token 审计工具` 步骤还运行
 [`tests/workflow_command_audit.py`](../tests/workflow_command_audit.py) 及其单测。该 guard
@@ -60,8 +70,9 @@ CI 的 `核对注释 token 审计工具` 步骤还运行
 单文件或目录都可以作为参数。工具退出码 `0` 表示 token 流一致，`1` 表示存在可执行 token
 差异，`2` 表示输入文件集合或词法状态不合法。工具保留普通字符串、字符常量、C++ 编码前缀和原始
 字符串字面量；`tests/comment_token_audit_test.py` 固定这些词法边界。CI 的 supply-chain Job 会运行
-注释 token 测试、合同注释测试、workflow 路径 guard、合同关键词审计和 `src` 自比较。文档链接、`git diff --check`、聚焦 Python 合同、增量构建和
-CTest 仍按风险执行。纯注释提交仍会触发精确 SHA CI，不能把旧 SHA 的成功迁移到新 SHA。
+注释 token 测试、合同注释测试、workflow 路径 guard、文档链接与路由合同、合同关键词审计和
+`src` 自比较。`git diff --check`、聚焦 Python 合同、增量构建和 CTest 仍按风险执行。纯注释提交
+仍会触发精确 SHA CI，不能把旧 SHA 的成功迁移到新 SHA。
 
 ## 当前范围
 

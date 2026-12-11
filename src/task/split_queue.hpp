@@ -31,7 +31,8 @@ public:
     std::optional<WorkItem> try_pop();
 
     // 所有输入节点封口且待处理队列为空，或队列已被取消。
-    // 已取出 split 的执行进度和远端 EOS 由 Task 单独跟踪。
+    // 该口径只表示 SplitQueue 的输入完成，不代表 ScanTask 完成；已取出 split 的
+    // 执行进度和远端 EOS 由 Task 单独跟踪。
     bool input_complete() const;
     // 判断指定 planNode 是否已经收到 noMoreSplits。
     bool source_sealed(const std::string& node) const;

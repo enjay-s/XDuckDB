@@ -41,6 +41,15 @@ CMAKE_BUILD_PARALLEL_LEVEL=2 cmake --build build/release --parallel 2
 ctest --test-dir build/release --output-on-failure --parallel 1
 ```
 
+提交前可运行不依赖 C++ 构建产物的文档与合同 Gate：
+
+```sh
+python3 -m unittest discover -s tests -p '*_test.py'
+python3 tests/contract_comment_audit.py
+python3 tests/docs_contract_audit.py
+python3 tests/workflow_command_audit.py
+```
+
 测试用固定 DuckDB 版本在本地生成包含字段 ID 和多个行组的真实 Parquet 文件，并检查相邻 split 合并后是否漏行、重读或丢失 NULL。HTTP 用例生成一百万行验证增量消费和结果回收。
 
 构建版 Worker 动态加载 `libduckdb.so`。运行环境使用与构建工具链匹配的 C++ 运行时。遇到 `GLIBCXX_* not found` 或 `CXXABI_* not found`，先用 `ldd build/release/xduckdb-local-worker` 核对实际解析到的 `libstdc++` 和 DuckDB 库，再使用匹配的运行时或仓内容器。

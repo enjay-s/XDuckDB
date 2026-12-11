@@ -39,6 +39,9 @@ inline std::string_view value_string(yyjson_val* value, const char* key)
 }
 
 // 读取必填字符串字段。
+//
+// 返回的 string_view 不拥有字符存储，生命周期跟随 JSON document；调用方必须在
+// document 存活期间消费或复制，不能跨 decode_* 调用保存。
 inline std::string_view string_field(yyjson_val* object, const char* key)
 {
     return value_string(property(object, key), key);
@@ -75,6 +78,9 @@ inline bool present(yyjson_val* object, const char* key)
 }
 
 // 读取必填数组字段。
+//
+// 返回的 yyjson_val* 仍归 JSON document 所有，调用方不得释放或修改；字段缺失或
+// 类型不是数组时抛出 invalid_argument。
 inline yyjson_val* array_field(yyjson_val* object, const char* key)
 {
     const auto value = property(object, key);

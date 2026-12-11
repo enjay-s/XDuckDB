@@ -13,6 +13,7 @@ if str(TESTS_DIR) not in sys.path:
     sys.path.insert(0, str(TESTS_DIR))
 
 from workflow_command_audit import (
+    WORKFLOW_PATH,
     audit_workflow_commands,
     find_dotted_script_commands,
     find_python_script_commands,
@@ -80,6 +81,11 @@ class WorkflowCommandAuditTest(unittest.TestCase):
 
     def test_current_workflow_script_paths_exist(self) -> None:
         self.assertEqual(audit_workflow_commands(), [])
+
+    def test_workflow_runs_docs_contract_gate(self) -> None:
+        workflow_text = WORKFLOW_PATH.read_text(encoding="utf-8")
+        self.assertIn("python3 tests/docs_contract_audit.py", workflow_text)
+        self.assertIn("tests.docs_contract_audit_test", workflow_text)
 
 
 if __name__ == "__main__":

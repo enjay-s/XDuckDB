@@ -171,9 +171,10 @@ struct BigintScanPlan {
 
 using PartitionValues = std::unordered_map<std::int32_t, Scalar>;
 
-// 用 Fragment 中该 spec 的字段顺序将 split 的单值 Block 绑定到 Iceberg 字段 ID。
+// 用 Fragment 中该 spec 的字段顺序将 split 的单值 Block 绑定到 Iceberg 字段 ID
+// （field ID）。
 // 返回值只包含已经复制的分区标量，可跨 split 生命周期保存。spec、Block 布局或
-// 固定分区约束不匹配时抛出绑定错误，调用方必须把该 split 判定为不可接受。
+// 固定分区约束不匹配时抛出 invalid_argument 绑定错误，调用方必须把该 split 判定为不可接受。
 PartitionValues bind_partition_values(const BigintScanPlan& plan, const iceberg::Split& split);
 
 // 绑定根算子、输入节点、输出布局与分区。输入是 TaskUpdate 中拥有独立存储的
