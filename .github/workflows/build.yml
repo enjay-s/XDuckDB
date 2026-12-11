@@ -247,10 +247,12 @@ jobs:
         run: |
           set -o pipefail
           mkdir -p test/localrun/ci-native-compose/diagnostics
-          python3 deploy/native-iceberg/run_demo.py \
+          python3 -u deploy/native-iceberg/run_demo.py \
             --trino-source test/localrun/ci-deps/trino-source \
             --source-schema sf1 --build-jobs 2 \
-            --output-dir test/localrun/ci-native-compose 2>&1 | tee test/localrun/ci-native-compose/run.log
+            --output-dir test/localrun/ci-native-compose 2>&1 | \
+            python3 -u deploy/native-iceberg/run_demo.py --redact-stream | \
+            tee test/localrun/ci-native-compose/run.log
       - uses: actions/upload-artifact@v4
         if: always()
         with:

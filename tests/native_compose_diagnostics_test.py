@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import importlib.util
+import io
 import json
 import sys
 import tempfile
@@ -19,6 +20,20 @@ RUNNER = importlib.util.module_from_spec(SPEC)
 assert SPEC.loader is not None
 sys.modules[SPEC.name] = RUNNER
 SPEC.loader.exec_module(RUNNER)
+
+
+class _ListStream:
+    """收集文本流写入，用于验证脱敏包装器。"""
+
+    def __init__(self, output):
+        self.output = output
+
+    def write(self, text):
+        self.output.append(text)
+        return len(text)
+
+    def flush(self):
+        return None
 
 
 class NativeComposeDiagnosticsTest(unittest.TestCase):
@@ -88,6 +103,23 @@ class NativeComposeDiagnosticsTest(unittest.TestCase):
                 RUNNER.collect_failure_diagnostics(
                     ["docker", "compose"], {}, diagnostics_dir, "build", RuntimeError("original"),
                 )
+
+
+class RedactStreamTest(unittest.TestCase):
+    def test_redact_stream_filters_lines(self) -> None:
+        secret = "stream-secret-value-123456"
+        original_env = RUNNER.os.environ.copy()
+        RUNNER.os.environ["XDUCKDB_FIXTURE_STREAM_SECRET"] = secret
+        output = []
+        source = io.StringIO(f"token={secret}\n")
+        target = _ListStream(output)
+        try:
+            RUNNER.redact_stream(source, target)
+        finally:
+            RUNNER.os.environ.clear()
+            RUNNER.os.environ.update(original_env)
+
+        self.assertEqual("".join(output), "token=[REDACTED_SECRET]\n")
 
 
 if __name__ == "__main__":

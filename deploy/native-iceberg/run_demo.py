@@ -61,9 +61,17 @@ def redact_diagnostic_text(text, env):
     for key, value in env.items():
         if not SENSITIVE_ENV_PATTERN.search(key):
             continue
-        if isinstance(value, str) and len(value) >= 8:
+        if isinstance(value, str) and value:
             redacted = redacted.replace(value, "[REDACTED_SECRET]")
     return redacted
+
+
+def redact_stream(source=None, target=None):
+    """按行过滤合并后的 Runner 和子进程日志。"""
+    source = source or sys.stdin
+    target = target or sys.stdout
+    for line in source:
+        target.write(redact_diagnostic_text(line, os.environ))
 
 
 def write_diagnostic_command(diagnostics_dir, filename, command, env, timeout):
@@ -373,4 +381,7 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    if len(sys.argv) == 2 and sys.argv[1] == "--redact-stream":
+        redact_stream()
+    else:
+        main()
