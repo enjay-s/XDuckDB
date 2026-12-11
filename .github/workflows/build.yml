@@ -247,6 +247,7 @@ jobs:
         run: |
           set -o pipefail
           mkdir -p test/localrun/ci-native-compose/diagnostics
+          export XDUCKDB_REDACTION_HANDSHAKE=1
           python3 -u deploy/native-iceberg/run_demo.py \
             --trino-source test/localrun/ci-deps/trino-source \
             --source-schema sf1 --build-jobs 2 \

@@ -1,6 +1,7 @@
 """用隔离的 Compose 项目验证原版 Trino 与两个 XDuckDB Worker。"""
 
 import argparse
+import base64
 from collections import Counter
 from datetime import datetime, timezone
 import json
@@ -33,6 +34,7 @@ DIAGNOSTIC_COMMAND_TIMEOUT_SECONDS = 30
 COMPOSE_LOG_TAIL_LINES = 4000
 SENSITIVE_ENV_PATTERN = re.compile(r"(?:SECRET|TOKEN|PASSWORD|CREDENTIAL|PRIVATE_KEY)", re.IGNORECASE)
 JWT_PATTERN = re.compile(r"eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+")
+REDACTION_HANDSHAKE_PREFIX = "@@XDUCKDB_REDACTION_HANDSHAKE_V1@@"
 
 
 def wait_for_coordinator(endpoint):
@@ -55,29 +57,72 @@ def diagnostic_timestamp():
     return datetime.now(timezone.utc).isoformat()
 
 
-def redact_diagnostic_text(text, env):
-    """移除诊断输出中的敏感环境变量值和常见 JWT。"""
+def redact_diagnostic_text(text, env, extra_values=()):
+    """移除诊断输出中的敏感环境变量、运行时密钥和常见 JWT。
+
+    ``extra_values`` 用于外层日志过滤器接收 Runner 启动后才生成的密钥。
+    所有密钥替换先按长度降序执行，避免较短前缀先破坏较长密钥。
+    """
     redacted = JWT_PATTERN.sub("[REDACTED_JWT]", text)
+    secret_values = []
     for key, value in env.items():
         if not SENSITIVE_ENV_PATTERN.search(key):
             continue
         if isinstance(value, str) and value:
-            redacted = redacted.replace(value, "[REDACTED_SECRET]")
+            secret_values.append(value)
+    secret_values.extend(value for value in extra_values if isinstance(value, str) and value)
+    for value in sorted(set(secret_values), key=len, reverse=True):
+        redacted = redacted.replace(value, "[REDACTED_SECRET]")
     return redacted
 
 
+def redaction_handshake_line(secrets):
+    """构造只在 Runner 与外层过滤器之间传递的密钥握手行。"""
+    payload = json.dumps({"secrets": list(secrets)}, separators=(",", ":")).encode("utf-8")
+    encoded = base64.urlsafe_b64encode(payload).decode("ascii").rstrip("=")
+    return f"{REDACTION_HANDSHAKE_PREFIX}{encoded}"
+
+
+def parse_redaction_handshake(line):
+    """解析握手行并返回密钥列表；普通日志或无效握手返回 ``None``。"""
+    if not line.startswith(REDACTION_HANDSHAKE_PREFIX):
+        return None
+    encoded = line[len(REDACTION_HANDSHAKE_PREFIX):].strip()
+    padding = "=" * (-len(encoded) % 4)
+    try:
+        payload = json.loads(base64.urlsafe_b64decode(encoded + padding))
+    except (ValueError, json.JSONDecodeError):
+        return []
+    secrets = payload.get("secrets") if isinstance(payload, dict) else None
+    if not isinstance(secrets, list):
+        return []
+    return [value for value in secrets if isinstance(value, str) and value]
+
+
 def redact_stream(source=None, target=None):
-    """按行过滤合并后的 Runner 和子进程日志。"""
+    """按行过滤合并后的 Runner 和子进程日志。
+
+    过滤器先消费密钥握手，再处理后续日志。握手行只输出脱敏标记，避免把
+    编码后的密钥集合写入 ``run.log`` 或 GitHub Actions 日志。
+    """
     source = source or sys.stdin
     target = target or sys.stdout
+    dynamic_secrets = []
     for line in source:
-        target.write(redact_diagnostic_text(line, os.environ))
+        handshake_secrets = parse_redaction_handshake(line)
+        if handshake_secrets is not None:
+            dynamic_secrets.extend(handshake_secrets)
+            ending = "\n" if line.endswith("\n") else ""
+            target.write(f"[REDACTED_REDACTION_HANDSHAKE]{ending}")
+            continue
+        target.write(redact_diagnostic_text(line, os.environ, dynamic_secrets))
 
 
-def write_diagnostic_command(diagnostics_dir, filename, command, env, timeout):
-    """执行一条有界诊断命令并保存完整输出。
+def write_diagnostic_command(diagnostics_dir, filename, command, env, timeout, extra_values=()):
+    """执行一条有界诊断命令并保存脱敏后的完整输出。
 
     诊断采集不能覆盖原始业务异常，因此命令缺失、超时或非零退出都只写入证据文件。
+    ``extra_values`` 显式传入本次运行生成的密钥，避免只依赖环境变量命名规则。
     """
     path = diagnostics_dir / filename
     lines = [
@@ -96,16 +141,19 @@ def write_diagnostic_command(diagnostics_dir, filename, command, env, timeout):
         lines.extend([
             f"exit_code: {result.returncode}",
             "--- stdout ---",
-            redact_diagnostic_text(result.stdout, env),
+            redact_diagnostic_text(result.stdout, env, extra_values),
             "--- stderr ---",
-            redact_diagnostic_text(result.stderr, env),
+            redact_diagnostic_text(result.stderr, env, extra_values),
         ])
     except (OSError, subprocess.SubprocessError) as error:
-        lines.append(f"diagnostic_command_error: {type(error).__name__}: {error}")
+        lines.append(
+            "diagnostic_command_error: "
+            f"{type(error).__name__}: {redact_diagnostic_text(str(error), env, extra_values)}"
+        )
     path.write_text("\n".join(lines).rstrip() + "\n", encoding="utf-8")
 
 
-def collect_compose_diagnostics(compose, env, diagnostics_dir):
+def collect_compose_diagnostics(compose, env, diagnostics_dir, extra_values=()):
     """在 Compose 清理前收集状态、镜像和容器日志。"""
     diagnostics_dir.mkdir(parents=True, exist_ok=True)
     write_diagnostic_command(
@@ -114,6 +162,7 @@ def collect_compose_diagnostics(compose, env, diagnostics_dir):
         [*compose, "ps", "--all"],
         env,
         DIAGNOSTIC_COMMAND_TIMEOUT_SECONDS,
+        extra_values,
     )
     write_diagnostic_command(
         diagnostics_dir,
@@ -121,6 +170,7 @@ def collect_compose_diagnostics(compose, env, diagnostics_dir):
         [*compose, "images", "--format", "json"],
         env,
         DIAGNOSTIC_COMMAND_TIMEOUT_SECONDS,
+        extra_values,
     )
     write_diagnostic_command(
         diagnostics_dir,
@@ -128,6 +178,7 @@ def collect_compose_diagnostics(compose, env, diagnostics_dir):
         [*compose, "logs", "--no-color", f"--tail={COMPOSE_LOG_TAIL_LINES}"],
         env,
         min(90, DIAGNOSTIC_COMMAND_TIMEOUT_SECONDS * 3),
+        extra_values,
     )
     if compose and Path(compose[0]).name == "docker":
         write_diagnostic_command(
@@ -136,18 +187,22 @@ def collect_compose_diagnostics(compose, env, diagnostics_dir):
             [compose[0], "info"],
             env,
             DIAGNOSTIC_COMMAND_TIMEOUT_SECONDS,
+            extra_values,
         )
 
 
-def collect_failure_diagnostics(compose, env, diagnostics_dir, stage, error):
-    """保存失败阶段、堆栈和 Compose 现场；诊断错误不掩盖原始异常。"""
+def collect_failure_diagnostics(compose, env, diagnostics_dir, stage, error, extra_values=()):
+    """保存失败阶段、堆栈和 Compose 现场；诊断错误不掩盖原始异常。
+
+    ``extra_values`` 覆盖 Runner 本次生成、可能出现在异常或容器日志中的密钥。
+    """
     try:
         diagnostics_dir.mkdir(parents=True, exist_ok=True)
         failure = {
             "captured_at": diagnostic_timestamp(),
             "stage": stage,
             "error_type": type(error).__name__,
-            "error": redact_diagnostic_text(str(error), env),
+            "error": redact_diagnostic_text(str(error), env, extra_values),
         }
         (diagnostics_dir / "failure.json").write_text(
             json.dumps(failure, ensure_ascii=False, indent=2) + "\n",
@@ -156,12 +211,12 @@ def collect_failure_diagnostics(compose, env, diagnostics_dir, stage, error):
         traceback_text = "".join(
             traceback.format_exception(type(error), error, error.__traceback__)
         )
-        traceback_text = redact_diagnostic_text(traceback_text, env)
+        traceback_text = redact_diagnostic_text(traceback_text, env, extra_values)
         (diagnostics_dir / "traceback.txt").write_text(
             traceback_text,
             encoding="utf-8",
         )
-        collect_compose_diagnostics(compose, env, diagnostics_dir)
+        collect_compose_diagnostics(compose, env, diagnostics_dir, extra_values)
     except Exception as diagnostic_error:
         print(
             "native-compose diagnostics collection failed: "
@@ -311,6 +366,22 @@ def main():
                XDUCKDB_FIXTURE_READ_SECRET=reader, XDUCKDB_FIXTURE_WRITE_SECRET=writer,
                XDUCKDB_FIXTURE_S3_CONFIG=str(s3_config), XDUCKDB_NATIVE_PORT=str(native_port),
                XDUCKDB_JAVA_PORT=str(java_port), BUILD_JOBS=str(args.build_jobs))
+    runtime_secrets = (
+        env["XDUCKDB_TRINO_SHARED_SECRET"],
+        reader,
+        writer,
+    )
+    # 只有显式接入外层日志过滤器的 CI 管道才发送握手。握手必须早于 Compose
+    # 构建和任何子进程输出；外层过滤器继承同一 CI 环境，但无法直接看到这里
+    # 新生成的三个运行时密钥。直接运行 Runner 时不输出编码后的密钥集合。
+    if os.environ.get("XDUCKDB_REDACTION_HANDSHAKE") == "1":
+        print(
+            redaction_handshake_line([
+                *runtime_secrets,
+            ]),
+            file=sys.stderr,
+            flush=True,
+        )
     compose = [*args.compose, "-p", project, "-f", str(Path(__file__).with_name("compose.yaml").resolve())]
     diagnostics_dir = root / "diagnostics"
     verified = False
@@ -366,7 +437,9 @@ def main():
             raise RuntimeError(f"TPC-H comparison failed: {dict(outcomes)}")
         verified = True
     except Exception as error:
-        collect_failure_diagnostics(compose, env, diagnostics_dir, stage, error)
+        collect_failure_diagnostics(
+            compose, env, diagnostics_dir, stage, error, runtime_secrets
+        )
         raise
     finally:
         stage = "docker compose down"

@@ -144,6 +144,20 @@ CI 还运行文档新鲜度审计及其单测，防止能力矩阵和第三方�
 | `server::main()` | 负责信号屏蔽、配置加载、DuckDB/TrinoNode 装配和 HTTP 生命周期；运行期 Task 错误不直接终止进程。 |
 | `plan::BigintScanPlan` | 长期计划只保存复制值和类型枚举，不保存 `yyjson_val*`、`string_view` 或 HTTP body 指针。 |
 
+### Python 诊断与脱敏入口
+
+Native Compose Runner 的脱敏函数属于安全边界，注释必须固定输入密钥来源、替换顺序和失败诊断所有权，不能只描述字符串替换。
+
+| 入口 | 必须让调用方直接确认的合同 |
+|---|---|
+| `redact_diagnostic_text()` | 同时处理 JWT、环境变量中的敏感命名值和 `extra_values` 运行时密钥；先按长度降序去重替换，避免短密钥前缀破坏长密钥。 |
+| `redaction_handshake_line()` / `parse_redaction_handshake()` | 握手只用于 Runner 与同一 CI 管道中的外层过滤器，base64 不构成加密；解析失败返回空列表或 `None` 的语义必须区分普通日志与无效握手。 |
+| `redact_stream()` | 消费握手后才学习动态密钥；握手行不得原样透传；未启用握手时只使用过滤器进程环境。 |
+| `write_diagnostic_command()` / `collect_compose_diagnostics()` / `collect_failure_diagnostics()` | 诊断命令超时或失败只写入证据，不覆盖原始业务异常；`extra_values` 必须贯穿 stdout、stderr、异常文本、traceback 和 Compose 日志。 |
+| `run_demo.main()` | 仅在 `XDUCKDB_REDACTION_HANDSHAKE=1` 时于 Compose 输出前发送一次握手；三个运行时密钥必须同时传给失败诊断；直接运行不输出握手。 |
+
+这些入口由 `tests/native_compose_diagnostics_test.py` 和 `tests/workflow_command_audit_test.py` 固定行为与 CI 接线。合同注释不能替代真实 CI Artifact 的密钥扫描和内容复算。
+
 新增公开函数时，如果它返回借用视图、接受 `yyjson_val*`、管理 C API 句柄、执行阻塞 I/O 或改变共享缓冲水位，头文件注释必须至少覆盖所有权、异常和锁三项。简单 getter 可以只写语义，避免复述函数名。
 
 复杂 `.cpp` 实现还应在状态转移点写清“谁移动所有权、何时推进 token、失败后由谁释放”。`src/task/scan_task.cpp` 的审计落点如下。

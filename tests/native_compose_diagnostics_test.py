@@ -6,6 +6,7 @@ from __future__ import annotations
 import importlib.util
 import io
 import json
+import contextlib
 import sys
 import tempfile
 import unittest
@@ -59,13 +60,22 @@ class NativeComposeDiagnosticsTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             output_dir = Path(temporary)
             diagnostics_dir = output_dir / "diagnostics"
-            error = TimeoutError("Trino coordinator did not start reader-secret-value")
+            dynamic_secret = "dynamic-diagnostic-secret-value-654321"
+            error = TimeoutError(
+                "Trino coordinator did not start "
+                "reader-secret-value "
+                f"{dynamic_secret}"
+            )
             compose = ["docker", "compose", "-p", "project"]
             env = {"XDUCKDB_FIXTURE_READ_SECRET": "reader-secret-value"}
 
             def run(command, **kwargs):
                 if "logs" in command:
-                    stdout = "native-a ready\nreader-secret-value\n"
+                    stdout = (
+                        "native-a ready\n"
+                        "reader-secret-value\n"
+                        f"{dynamic_secret}\n"
+                    )
                 else:
                     stdout = json.dumps([{"ID": "sha256:" + "a" * 64}])
                 return RUNNER.subprocess.CompletedProcess(
@@ -74,7 +84,12 @@ class NativeComposeDiagnosticsTest(unittest.TestCase):
 
             with patch.object(RUNNER.subprocess, "run", side_effect=run):
                 RUNNER.collect_failure_diagnostics(
-                    compose, env, diagnostics_dir, "wait for coordinator", error,
+                    compose,
+                    env,
+                    diagnostics_dir,
+                    "wait for coordinator",
+                    error,
+                    [dynamic_secret],
                 )
 
             failure = json.loads((diagnostics_dir / "failure.json").read_text())
@@ -82,15 +97,19 @@ class NativeComposeDiagnosticsTest(unittest.TestCase):
             self.assertEqual(failure["error_type"], "TimeoutError")
             self.assertIn("Trino coordinator", failure["error"])
             self.assertNotIn("reader-secret-value", json.dumps(failure))
+            self.assertNotIn(dynamic_secret, json.dumps(failure))
             self.assertIn("TimeoutError", (diagnostics_dir / "traceback.txt").read_text())
             self.assertNotIn("reader-secret-value", (diagnostics_dir / "traceback.txt").read_text())
+            self.assertNotIn(dynamic_secret, (diagnostics_dir / "traceback.txt").read_text())
 
             ps = (diagnostics_dir / "compose-ps.txt").read_text()
             logs = (diagnostics_dir / "compose-logs.log").read_text()
             self.assertIn("docker compose -p project ps --all", ps)
             self.assertIn("native-a ready", logs)
             self.assertNotIn("reader-secret-value", logs)
+            self.assertNotIn(dynamic_secret, logs)
             self.assertIn("[REDACTED_SECRET]", logs)
+            self.assertGreaterEqual(logs.count("[REDACTED_SECRET]"), 2)
 
     def test_diagnostic_collection_error_does_not_raise(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
@@ -121,6 +140,90 @@ class RedactStreamTest(unittest.TestCase):
 
         self.assertEqual("".join(output), "token=[REDACTED_SECRET]\n")
 
+    def test_redact_stream_learns_runtime_secrets_from_handshake(self) -> None:
+        runtime_secret = "runtime-generated-secret-value-123456"
+        handshake = RUNNER.redaction_handshake_line([runtime_secret])
+        source = io.StringIO(f"{handshake}\nseen={runtime_secret}\n")
+        output = []
+        target = _ListStream(output)
+
+        RUNNER.redact_stream(source, target)
+
+        rendered = "".join(output)
+        self.assertNotIn(runtime_secret, rendered)
+        self.assertNotIn(handshake, rendered)
+        self.assertIn("[REDACTED_REDACTION_HANDSHAKE]", rendered)
+        self.assertIn("seen=[REDACTED_SECRET]", rendered)
+
+    def test_redact_diagnostic_text_sorts_long_dynamic_values_first(self) -> None:
+        short_secret = "prefix-secret"
+        long_secret = "prefix-secret-value-123456"
+
+        redacted = RUNNER.redact_diagnostic_text(
+            f"{short_secret} {long_secret}",
+            {},
+            [short_secret, long_secret],
+        )
+
+        self.assertNotIn(short_secret, redacted)
+        self.assertNotIn(long_secret, redacted)
+        self.assertEqual(redacted.count("[REDACTED_SECRET]"), 2)
+
+    def test_main_emits_redaction_handshake_before_compose_output(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            output_dir = Path(temporary) / "ci-native-compose"
+            output_dir.mkdir()
+            original_argv = RUNNER.sys.argv
+            RUNNER.sys.argv = ["run_demo.py", "--output-dir", str(output_dir)]
+            calls = []
+            stderr = io.StringIO()
+
+            def run(command, **kwargs):
+                calls.append(command)
+                if len(calls) == 1:
+                    raise RUNNER.subprocess.CalledProcessError(1, command)
+                return RUNNER.subprocess.CompletedProcess(command, 0, stdout="", stderr="")
+
+            try:
+                with patch.dict(RUNNER.os.environ, {"XDUCKDB_REDACTION_HANDSHAKE": "1"}):
+                    with patch.object(RUNNER.subprocess, "run", side_effect=run):
+                        with contextlib.redirect_stderr(stderr):
+                            with self.assertRaises(RUNNER.subprocess.CalledProcessError):
+                                RUNNER.main()
+            finally:
+                RUNNER.sys.argv = original_argv
+
+            handshake = stderr.getvalue().strip().splitlines()[0]
+            secrets = RUNNER.parse_redaction_handshake(handshake)
+            self.assertIsNotNone(secrets)
+            self.assertEqual(len(secrets), 3)
+            self.assertTrue(all(secret and secret not in handshake for secret in secrets))
+            self.assertIn("docker compose build native-a", json.loads(
+                (output_dir / "diagnostics" / "failure.json").read_text()
+            )["stage"])
+
+    def test_main_does_not_emit_handshake_without_explicit_filter_contract(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            output_dir = Path(temporary) / "ci-native-compose"
+            output_dir.mkdir()
+            original_argv = RUNNER.sys.argv
+            RUNNER.sys.argv = ["run_demo.py", "--output-dir", str(output_dir)]
+            stderr = io.StringIO()
+
+            def run(command, **kwargs):
+                raise RUNNER.subprocess.CalledProcessError(1, command)
+
+            try:
+                with patch.dict(RUNNER.os.environ, {}, clear=False):
+                    RUNNER.os.environ.pop("XDUCKDB_REDACTION_HANDSHAKE", None)
+                    with patch.object(RUNNER.subprocess, "run", side_effect=run):
+                        with contextlib.redirect_stderr(stderr):
+                            with self.assertRaises(RUNNER.subprocess.CalledProcessError):
+                                RUNNER.main()
+            finally:
+                RUNNER.sys.argv = original_argv
+
+            self.assertNotIn(RUNNER.REDACTION_HANDSHAKE_PREFIX, stderr.getvalue())
 
 class ExistingOutputDirectoryTest(unittest.TestCase):
     def test_main_accepts_ci_precreated_output_directory(self) -> None:
@@ -139,8 +242,9 @@ class ExistingOutputDirectoryTest(unittest.TestCase):
 
             try:
                 with patch.object(RUNNER.subprocess, "run", side_effect=run):
-                    with self.assertRaises(RUNNER.subprocess.CalledProcessError):
-                        RUNNER.main()
+                    with contextlib.redirect_stderr(io.StringIO()):
+                        with self.assertRaises(RUNNER.subprocess.CalledProcessError):
+                            RUNNER.main()
             finally:
                 RUNNER.sys.argv = original_argv
 

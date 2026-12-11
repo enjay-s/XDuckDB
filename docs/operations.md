@@ -67,7 +67,15 @@ xduckdb-local-worker <worker-port> <catalog-id> <warehouse> \
 | `PAGE_TRANSPORT_TIMEOUT` | 核对首次报错 Task、最后失败的操作及 producer 的实例状态。该超时记录连续传输失败，正常的未完成空页会重置计时。 |
 | 算子内存或磁盘不足 | 同时查看进程内存、磁盘水位、DuckDB 临时目录和异常原因。修改资源参数前固定查询、快照、并发和 spill 目录，重复同一输入确认触发边界。 |
 | Compose 的 Java 对照建表超时 | 从异常中取得 QueryId，核对 `CREATE TABLE` 是否仍在等待 Iceberg 元数据的 S3 `PutObject`，再检查 SeaweedFS 的 `failed to find writable volumes` 及 `/data` 实际可用空间。确认可写卷后启动新演示项目，原查询和镜像可直接复用。 |
-| Compose Runner 在构建、启动、等待或查询阶段失败 | 先读输出目录的 `run.log` 确认完整 Runner 输出。CI 管道会对 Runner 和 Compose 输出做已知敏感值及 JWT 脱敏，再读 `diagnostics/failure.json` 的失败阶段、异常类型和错误信息，并用 `diagnostics/traceback.txt` 定位调用栈。`compose-ps.txt`、`compose-images.txt` 和 `compose-logs.log` 用于核对容器、镜像与服务日志，`docker-info.txt` 用于核对 Docker Engine 状态。CI 会上传脱敏后的 `run.log` 和整个 `diagnostics/` 目录；诊断写入或单条命令失败只记录错误，不覆盖原始业务异常。 |
+| Compose Runner 在构建、启动、等待或查询阶段失败 | 先读输出目录的 `run.log` 确认完整 Runner 输出。CI 管道会对 Runner 和 Compose 输出做 JWT、CI 环境敏感值和 Runner 当次生成密钥的脱敏；Runner 在任何 Compose 输出前通过一次性握手把动态密钥交给外层过滤器，握手本身替换为脱敏标记。再读 `diagnostics/failure.json` 的失败阶段、异常类型和错误信息，并用 `diagnostics/traceback.txt` 定位调用栈。`compose-ps.txt`、`compose-images.txt` 和 `compose-logs.log` 用于核对容器、镜像与服务日志，`docker-info.txt` 用于核对 Docker Engine 状态。CI 会上传脱敏后的 `run.log` 和整个 `diagnostics/` 目录；诊断写入或单条命令失败只记录错误，不覆盖原始业务异常。 |
+
+### Native Compose 日志脱敏合同
+
+`run_demo.py` 每次运行都会生成三个仅存在于本次 Compose 项目的密钥，即 `XDUCKDB_TRINO_SHARED_SECRET`、SeaweedFS reader secret 和 writer secret。它们不来自 CI 静态环境，因此普通环境变量名扫描无法让外层 `--redact-stream` 提前知道这些值。
+
+CI 的 native-compose Step 显式设置 `XDUCKDB_REDACTION_HANDSHAKE=1`。Runner 在 Compose 构建和子进程输出前向 stderr 输出一次 base64 握手，外层过滤器解析握手后按长度降序替换三个动态密钥，并把握手行本身写成 `[REDACTED_REDACTION_HANDSHAKE]`。`failure.json`、`traceback.txt`、`compose-logs.log` 等诊断文件由 Runner 直接写入，因此 `collect_failure_diagnostics()` 还会显式接收同一组运行时密钥，不依赖密钥名匹配。
+
+直接执行 `run_demo.py` 时不设置握手开关，也不会向终端打印编码后的密钥集合。若需要把本地输出交给其他日志系统，应自行通过 `--redact-stream` 管道或受控重定向处理；脱敏过滤器不保证覆盖未经该管道的原始输出。
 
 ## 排空与回退
 

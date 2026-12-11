@@ -102,6 +102,12 @@ class WorkflowCommandAuditTest(unittest.TestCase):
         self.assertIn("python3 tests/final_image_grype_gate.py", workflow_text)
         self.assertIn("test/localrun/ci-final-image-supply-chain/final-image-grype.json", workflow_text)
 
+    def test_native_compose_wires_runtime_secret_handshake_to_stream_filter(self) -> None:
+        workflow_text = WORKFLOW_PATH.read_text(encoding="utf-8")
+        self.assertIn("export XDUCKDB_REDACTION_HANDSHAKE=1", workflow_text)
+        self.assertIn("deploy/native-iceberg/run_demo.py --redact-stream", workflow_text)
+        self.assertIn("tee test/localrun/ci-native-compose/run.log", workflow_text)
+
 
 if __name__ == "__main__":
     unittest.main()
