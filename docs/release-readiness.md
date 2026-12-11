@@ -6,9 +6,81 @@
 
 当前状态是 `PARTIAL`。DuckWorker 已能在冻结的 Trino 484 专用只读集群中承担多数 TPC-H 和 Iceberg v2/Parquet 查询形态，并具备 TaskUpdate、Direct Exchange、Page 编解码、结果缓冲、HTTPS、停机排空和故障分类合同。公开 CI、Artifact、本地 CTest 和差分证据可以证明特定 SHA 在特定测试拓扑中的行为，不能替代生产环境的跨主机、数据规模、长稳、安全和回滚验收。
 
-当前远端 HEAD 是文档提交 `5fea76e8d37a4fb4e38968c82908790043399671`，其 Run87 [`48654970227`](https://github.com/enjay-s/XDuckDB/actions/runs/48654970227) 已由 R363 确认整 Run `Success`，四个 Job 全部成功。三件 Artifact 均完成数字 ID 下载、ZIP SHA256/GitHub digest 匹配、`unzip -t` 和包内内容复算；主 Artifact identity 绑定 `5fea76e` 且 `worker_source_dirty=false`。
+当前远端 HEAD 已推进到 `48b21a7cd6aadb7e4bad211a467ed9092b722736`，本地 `HEAD` 与 `origin/main` 相同。R408 中的未提交 source / workflow / tests / docs 候选已由 `9a4fa20`、`caa0e03`、`48b21a7` 收口并推送；R408 作为历史边界保留，但不再代表当前 source/workflow/tests dirty 状态。当前最新权威 CI 是 Run91 [`48705379475`](https://github.com/enjay-s/XDuckDB/actions/runs/48705379475)，标题 `Refresh DuckWorker evidence boundaries`，触发时间 `2026-12-11T03:23:06Z`，公开页面已为 `Success`，`supply-chain`、`java-reference`、`native-compose` 与 `test` 四个 Job 均成功。R410 已闭合 Run91 reference Artifact `trino-484-iceberg-reference`：ID `16483781161`，ZIP `81210` bytes，SHA256 `d0c86758ce10bded6f0d6cb73c11b6346d332619c6a5d3261cddc5c589e3a270` 与页面 digest 一致，`unzip -t` PASS；包内 `result.json` 绑定 Trino `484`、QueryId `20261211_032418_00005_ikc8d`，`actual == expected == [["east", 3, 17], ["west", 2, 10]]`。R414 已闭合 Run91 native-compose Artifact `trino-484-xduckdb-native-compose`：ID `16485100413`，ZIP `257346` bytes，SHA256 `9ad0c719e9d6ddb505699aca1b125ff4a992b2deb0370ffd72b42a9a823803c5` 与页面 digest 一致，`unzip -t` PASS；包内 TPC-H SF1 q01–q22 `22/22 PASS`、native demo `6/6` Task `FINISHED`、8 张表 snapshot readback 全匹配。R415 已闭合 Run91 main/test Artifact `trino-484-xduckdb-iceberg`：ID `16483579558`，ZIP `571955` bytes，SHA256 `c5ef99effceeb96cfb1d57cfbfe9b8a365fffa02d4c97bb45298248f65710f34` 与页面 digest 一致，`unzip -t` PASS；包内 `worker_source_commit=48b21a7...`、`worker_source_dirty=false`，tiny TPC-H `22/22 PASS`，REST/S3 SF1 TPC-H `22/22 PASS`，SF1 并发 `32/32 PASS`，query-memory、post-load、JDBC / S3 Iceberg 差分均有证据。因此 `48b21a7` 的公开 CI / 三件 Artifact 内容层升级为 `PASS_LIMITED_SCOPE`。
 
-Run87 的公开 CI/Artifact 层在 GitHub Actions 单宿主机和公开 fixture 拓扑中为 `VERIFIED`。它覆盖 tiny/SF1 TPC-H、并发、JDBC/S3 Iceberg 差分、TLS 负向、写拒绝和 Worker-loss 恢复。企业生产替换仍为 `PARTIAL`，因为跨物理主机、生产 Catalog/HDFS/真实数据、长稳泄漏、等资源性能、镜像 SBOM/Grype、灰度回滚和独立 Review 尚未闭合。更早的 Run86 / `b69d2d2`、Run85 / `0ac5929` 和 Run83 / `93faf62` 保留为历史闭合基线。
+R409 本地聚焦 Gate 已通过：37 个 unittest 为 `OK`，`contract_comment_audit`、`header_contract_audit`、`comment_token_audit.py src src`、`workflow_command_audit`、`docs_contract_audit` 和 `doc_freshness_audit` 均为 `PASS`。这些只证明当前提交的本地静态/治理层，不替代 final image、SBOM/Grype 或生产 canary。Run91 三件 Artifact 内容层证据见 `test/detail/duckworker/2026-12-11-r410-run91-reference-artifact-content/summary.md`、`test/detail/duckworker/2026-12-11-r414-run91-native-artifact-content/summary.md` 与 `test/detail/duckworker/2026-12-11-r415-run91-main-artifact-content/summary.md`；R409/R411/R413 保留为等待过程证据。
+
+上一闭合文档基线是 `796dbda2a4a8c6ef059af8e6386e9ce4c637d42b`，R387 曾读回本地 `HEAD` 与 `origin/main` 一致。R398 读回该基线对应 Run90 [`48695946374`](https://github.com/enjay-s/XDuckDB/actions/runs/48695946374)，标题 `Document R384 docs gate closeout`；公开 Run 页面已为 `Success`，`supply-chain`、`java-reference`、`native-compose` 与 `test` 均终态成功。reference Artifact `trino-484-iceberg-reference` ID `16479635758` 已由 R392 完成 ZIP SHA256、`unzip` 和 QueryId/行集复算，ZIP SHA256 为 `e0e2942bd4e9204994ef7502beb5104a689899bbc2b8648b512b5ebc6523ad05`。native-compose Artifact ID `16479639003` 已由 R395 闭合，ZIP SHA256 `8e1de84a14b5f0afd78be03f92fea51703316a774f65a9f88ed178e0cc581235`，包内 TPC-H SF1 q01–q22 `22/22 PASS`，native task `240/240 FINISHED`，8 表 snapshot readback 全匹配，写拒绝为 `PERMISSION_DENIED`。main/test Artifact `trino-484-xduckdb-iceberg` ID `16481241824` 已由 R398 闭合，ZIP SHA256 `8061e3f3e9affd6693799db57c3fd650bcfeb725017f4177ff321ea21e31c956`，`unzip -t` PASS；包内 `worker_source_commit=796dbda...`、`worker_source_dirty=false`、Trino `e2d50bb7...`；tiny TPC-H `22/22 PASS` 且 Java/Native 各 `221` 个 Task 全 `FINISHED`，REST/S3 SF1 TPC-H `22/22 PASS` 且 Java/Native 各 `240` 个 Task 全 `FINISHED`，SF1 并发 `32/32 PASS` 且 `350` 个 Task 全 `FINISHED`，`query-memory` 与 `post-load` 均 `PASS`。因此 Run90 / `796dbda` 的精确公开 CI / Artifact 内容层为 `PASS_LIMITED_SCOPE`。
+
+R398 已刷新上述 Run90 main/test Artifact 边界：`trino-484-xduckdb-iceberg` 已能通过 artifact-id 入口下载 ZIP，SHA256 `8061e3f3e9affd6693799db57c3fd650bcfeb725017f4177ff321ea21e31c956`，`unzip` PASS，包内 identity、tiny/SF1 TPC-H、SF1 并发、query-memory、post-load、JDBC/S3 差分和 Worker-loss 恢复证据已复算。因此 Run90 / `796dbda` 的精确公开 CI / Artifact 内容层改判为 `PASS_LIMITED_SCOPE`；这仍不等同于企业生产 `VERIFIED`。
+
+Run88 的公开 CI/Artifact 层在 GitHub Actions 单宿主机、公开 fixture、双 Worker/Compose 拓扑中为 `PASS_LIMITED_SCOPE`。它覆盖 tiny/SF1 TPC-H、并发、JDBC/S3 Iceberg 差分、TLS 负向、写拒绝和 Worker-loss 恢复；其中 S3 Worker-loss 原 QueryId 按预期 `FAILED`，恢复 QueryId 的 `6` 个 Task 全部 `FINISHED` 且行集一致。Run87 的三件 Artifact 也已由 R363 完整闭合，可作为相邻历史基线。企业生产替换仍为 `PARTIAL`，因为跨物理主机、生产 Catalog/HDFS/真实数据、长稳泄漏、等资源性能、最终镜像 SBOM/Grype、灰度回滚和独立 Review 尚未闭合。更早的 Run86 / `b69d2d2`、Run85 / `0ac5929` 和 Run83 / `93faf62` 保留为历史闭合基线。
+
+R383 已把安全 / 漏洞治理拆成 owner action matrix：final image / supply-chain、源码 dirty、Trino runtime security、Java plugin inventory、SeaweedFS fixture、security/compliance、release governance 和生产部署安全分别有明确待补证据。该矩阵只说明下一步 owner 和证据，不生成正式 VEX、不替安全 owner 接受风险，也不关闭 final image SBOM/Grype。
+
+R385 已把 canary / rollback / observability 拆成 owner matrix：候选身份、跨主机验证、本机进程排空/回退、Compose 换版/回退、生产 canary、自动回滚、观测接口、停止条件和 incident collect 分别有明确状态。仓内 runbook 与接口合同存在，历史本机/Compose 演练可作为局部演练证据；生产 canary、自动回滚、生产 dashboard / alert、跨物理主机验证仍为 `NOT_RUN`，不关闭企业级准出。
+
+R386 已把 production canary 的硬前置拆成 Go / No-Go preflight。当前判定为 `NO_GO/PARTIAL`：Run88 公开 CI / Artifact 内容层为 `GO_LIMITED_SCOPE`，但 final image identity、final image SBOM/Grype、源码输入干净度、安全 VEX / risk acceptance、GitHub 平台发布保护、跨主机验证、canary target/data window、生产 dashboard / alert、停止阈值、正式回滚演练和 production canary execution 均未满足进入生产 canary 的前置条件。
+
+R387 重新核对 final image preflight 后，源码输入干净度不再是当前观测点的 blocker：`Dockerfile`、`.dockerignore`、`CMakeLists.txt`、`cmake/`、`src/`、`third_party/duckdb` 的 status/diff 均为空，状态改为 `CLEAN_OBSERVED_FOR_DOCKERFILE_INPUTS`。R398 已把当前 `796dbda...` 精确 CI / Artifact 推进到 Run90 `Success` 和三件 Artifact 内容闭合。final image identity、final image SBOM/Grype、安全 VEX / risk acceptance、GitHub 平台发布保护、跨主机验证、canary target/data window、生产 dashboard / alert、停止阈值、正式回滚演练和 production canary execution 仍未闭合，所以 production canary 仍为 `NO_GO/PARTIAL`。
+
+R398 仅把当时 HEAD / Run90 的公开 CI / Artifact 内容层推进为 `PASS_LIMITED_SCOPE`；production canary 的判定不变，仍为 `NO_GO/PARTIAL`。
+
+R399 继续复核 final Docker image owner：当前 `796dbda...` 的 Dockerfile 构建输入
+`Dockerfile`、`.dockerignore`、`CMakeLists.txt`、`cmake/`、`src/`、`third_party/duckdb`
+仍无 status/diff 输出，维持 `CLEAN_OBSERVED_FOR_DOCKERFILE_INPUTS`；但 Docker daemon 仍不可连接，
+buildx 默认 builder 为 `error`，`podman/buildah/nerdctl/skopeo/syft/grype/buildctl/rootlesskit/buildkitd`
+当前 PATH 均未找到。因此 final image build、image digest、SPDX/CycloneDX SBOM、Grype JSON 和
+同一 final image 运行回读仍为 `BLOCKED_ENV/NOT_RUN`，production canary 仍为 `NO_GO/PARTIAL`。
+证据见 `test/detail/duckworker/2026-12-11-r399-final-image-env-recheck-current-head/summary.md`。
+
+R400 继续复核 GitHub 平台保护：匿名 API core remaining 为 `0`，repo、branch、branch protection、
+rulesets 和 workflows 端点响应体均为 rate-limit message，不是有效平台配置。仓内治理材料继续只算
+`PRESENT_CONTRACT_ONLY`，required review、CODEOWNERS review、required checks、signed commits 和
+rulesets 仍为 `NOT_VERIFIED`；发布治理仍为 `PARTIAL_WITH_PLATFORM_UNVERIFIED`。证据见
+`test/detail/duckworker/2026-12-11-r400-platform-protection-recheck/summary.md`。
+
+R401 刷新 production canary Go / No-Go：将 R386 的 Run88 / `5c18e200...` 口径重绑到当前
+Run90 / `796dbda...`。当前 `exact_commit_public_ci_artifact=GO_LIMITED_SCOPE`，因为 R398 已闭合
+当前 HEAD 三件 Artifact 内容；`source_input_cleanliness=GO_LIMITED_SCOPE`，因为 R399 已在当前观测点
+确认 Dockerfile build inputs clean。但 final image identity、final image SBOM/Grype、formal VEX /
+security owner acceptance、GitHub 平台强制保护、跨主机验证、production canary 目标与数据窗口、
+生产 dashboard / alert、停止阈值、正式回滚演练和 production canary execution 仍为 `NO_GO`。因此
+production canary 仍为 `NO_GO/PARTIAL`，企业级整体仍为 `PARTIAL`；本轮没有生产 canary、没有 Docker
+build、没有镜像或 SBOM/Grype、没有产品代码变更、没有提交或推送。证据见
+`test/detail/duckworker/2026-12-11-r401-production-canary-go-no-go-refresh/summary.md`。
+
+R405 进一步把安全 owner 接受输入包固化到
+`test/detail/duckworker/2026-12-11-r405-security-owner-acceptance-package/`：当前可交给 owner 审阅的正向
+材料包括 Run90 Artifact 内容层、R402 Artifact payload Syft/Grype、R404 Dockerfile copied input scan 和
+R399 build input clean observation，均只能算 `PASS_LIMITED_SCOPE` 或 `GO_LIMITED_SCOPE`。该包不生成正式
+VEX、不替安全 owner 接受风险；final image identity/SBOM/Grype、Trino runtime findings 分诊、平台保护、
+cross-host validation、正式回滚演练和 production canary 仍为 `NO_GO` 或 `NOT_RUN`，security owner
+acceptance 仍 `NOT_ACCEPTED`，企业级整体仍 `PARTIAL`。
+
+R406 后置状态核对发现当前工作树 Dockerfile `src/` 输入范围已有 4 个 comment-only dirty header：
+`src/server/trino_node.hpp`、`src/task/bigint_join.hpp`、`src/task/scan_aggregation_pipeline.hpp`、
+`src/task/scan_task.hpp`。这些只读 diff 目前只显示中文合同注释新增，但仍属于 build input，所以不能把
+R399/R404 的历史 clean input 结论外推为当前工作树可直接构建 final image。后续 final image 只能在这 4 个
+dirty 收口并触发新精确 SHA CI / Artifact 后构建，或从干净 `796dbda...` source 在受控 builder 上构建并重查输入。
+
+R407 使用仓内 `tests/comment_token_audit.py` 验证上述 4 个 dirty header 相对 `HEAD` 的非注释 token 流等价，
+4 个文件全部 `PASS`。这只把 source dirty 类型确认成 `DIRTY_COMMENT_ONLY_VERIFIED`，不恢复 source input clean；
+直接从当前工作树构建 final image 仍为 `NO_GO/SOURCE_INPUT_DIRTY`。同轮 GitHub API core `remaining=0`，
+平台保护仍无法匿名读回。
+
+R408 进一步修正候选边界：当前本地 worktree 有 `22` 条 porcelain 状态，不只是 4 个 header。除 Dockerfile
+`src/` 输入中的 4 个 comment-only dirty header 外，还存在 `.github/workflows/build.yml`、测试审计脚本、
+根 Markdown、仓内 docs 和 4 个未跟踪测试脚本。`796dbda...` / Run90 仍是干净远端候选，公开 CI / 三件
+Artifact 内容层为 `PASS_LIMITED_SCOPE`；但当前 worktree 作为候选与 Run90 身份不一致，不能继承 Run90
+准出。若继续用 `796dbda...`，后续应从 clean checkout / source archive 在受控 builder 构建 final image
+并重查输入；若采用当前 worktree 改动，必须先 owner 收口、提交、触发新精确 SHA CI / Artifact，再进入
+final image / SBOM / Grype。证据见
+`test/detail/duckworker/2026-12-11-r408-current-worktree-enterprise-candidate-audit/summary.md`。
+
+R409/R410/R411/R413/R414/R415 已把 R408 的未提交候选推进为当前 `main@48b21a7cd6aadb7e4bad211a467ed9092b722736`，并闭合 Run91 reference、native-compose 与 main/test 三件 Artifact 内容。完整候选现在从 `NO_GO_SOURCE_INPUT_DIRTY_AND_UNCOMMITTED_GOVERNANCE_INPUTS` 改为 `PASS_LIMITED_SCOPE_PUBLIC_CI_ARTIFACT_CONTENT`。后续可以继续进入 final image / SBOM / Grype；final image、安全 owner、平台保护和 production canary 缺口不变。
+
+R416 在 Run91 内容层闭合后复查 final image 与平台保护 owner：当前 `HEAD` 与 `origin/main` 仍为 `48b21a7cd6aadb7e4bad211a467ed9092b722736`；`Dockerfile`、`.dockerignore`、`CMakeLists.txt`、`cmake/`、`src/`、`third_party/duckdb`、`.github/workflows`、`tests`、`README.md`、`CONTRIBUTING.md`、`THIRD_PARTY_NOTICES.md`、`docs/capability-matrix.md`、`docs/comment-contracts.md` 的 `git status --short` 与 `git diff --stat` 均无输出，构建/治理输入为 `CLEAN_OBSERVED_FOR_BUILD_INPUTS`。但 Docker daemon 仍不可连接，buildx default builder 为 `error`，`podman/buildah/nerdctl/skopeo/syft/grype/buildctl/rootlesskit/buildkitd` 不在 PATH，因此 final image build、image / registry digest、SPDX/CycloneDX SBOM、Grype JSON / DB 状态和同一 final image 运行回读仍为 `BLOCKED_ENV/NOT_RUN`。GitHub API core `remaining=0`，`branches/main/protection` 与 `rulesets` 均 HTTP `403` / rate limit exceeded；branch protection、rulesets、required checks、required review、CODEOWNERS review 与 signed commits 仍为 `NOT_VERIFIED`，发布治理继续 `PARTIAL_WITH_PLATFORM_RATE_LIMITED`。证据见 `test/detail/duckworker/2026-12-11-r416-final-image-platform-recheck-after-run91/summary.md`。
 
 本轮本地注释合同、workflow 命令、文档链接/HTTP 路由/SVG 合同、21 个 Python 测试、供应链 manifest 和 `git diff --check` 均通过。新增文档合同 Gate 会校验 Markdown 相对链接、反引号内源码路径、`docs/api.md` 与源码路由、出站 client 锚点以及 SVG 自包含/可访问元数据；合同注释已扩展到 46 个高风险入口，并补入 JSON `string_view` 与 `yyjson_val*` 生命周期合同。三个 C++ 头文件相对 `HEAD` 的非注释 token 流逐 token 相同，说明本轮 C++ 变更仅增加合同注释。受控 GCC11 Runtime 的既有 Release CTest 在低争用窗口复跑为 `5/5 PASS`，总耗时 119.36 秒；高负载窗口曾出现第 5 项外层超时但四个内部场景均 PASS，低争用复跑已排除稳定失败。这些本地 Gate 不替代当前新提交的精确 SHA CI。
 
@@ -29,8 +101,8 @@ image digest and loaded libduckdb digest
 
 | Gate | 通过条件 | 当前证据边界 |
 |---|---|---|
-| 精确提交 CI | 当前 `main` SHA 的四个公开 Job 全部终态成功，而不是仅最近一次历史 Run 成功。 | `5fea76e` / Run87 已四 Job 成功，R363 已保存终态页面和步骤证据；Run86 等历史 Run 只作为基线。 |
-| Artifact 完整性 | 下载 Artifact，校验 ZIP/SHA256 与 GitHub digest，检查 `identity.json` 中源码 SHA、dirty 状态、DuckDB/镜像身份。 | Run87 三件 Artifact 已由 R363 逐项闭合，ZIP digest 全匹配，主 Artifact identity 为 `5fea76e` 且 dirty=false。 |
+| 精确提交 CI | 当前 `main` SHA 的四个公开 Job 全部终态成功，而不是仅最近一次历史 Run 成功。 | 当前 `48b21a7` 对应 Run91 已为 `Success`；`supply-chain`、`java-reference`、`native-compose` 与 `test` 四个公开 Job 均终态成功。因此最新 HEAD 精确 CI 为 `PASS_LIMITED_SCOPE`。 |
+| Artifact 完整性 | 下载 Artifact，校验 ZIP/SHA256 与 GitHub digest，检查 `identity.json` 中源码 SHA、dirty 状态、DuckDB/镜像身份。 | Run91 reference Artifact `16483781161` 已由 R410 下载校验并复算行集；Run91 native-compose Artifact `16485100413` 已由 R414 下载、校验 ZIP digest、`unzip -t` 并复算 TPC-H/Snapshot/runtime 内容；Run91 main/test Artifact `16483579558` 已由 R415 下载、校验 ZIP digest、`unzip -t` 并复算 identity、tiny/SF1 TPC-H、SF1 concurrency、query-memory、post-load、JDBC/S3 Iceberg 差分。三件 Artifact 内容层为 `PASS_LIMITED_SCOPE`。 |
 | 正确性差分 | 与原版 Trino Java Worker 使用同一 Iceberg 快照比较结果、类型、NULL、重复行和错误类别。 | 已覆盖 TPC-H tiny/SF1/SF10、布尔、删除、schema/partition evolution、集合运算和窗口等；生产数据形态仍需抽样。 |
 | 路由证据 | 每个数据 Stage 和 Task 记录实际 Worker、实例、终态、split 数和交换量。 | 单机双 Worker 和 Compose 已验证；跨物理主机待验收。 |
 | 协议兼容 | TaskUpdate、output buffers、TaskStatus、Page token、ACK、DELETE、失败头和 JWT/TLS 与 Trino 484 一致。 | 有 Java Page oracle、HTTP 组件测试、token gap 测试和真实 Coordinator 差分。 |
@@ -38,10 +110,11 @@ image digest and loaded libduckdb digest
 | 稳定性 | 并发、慢消费者、网络中断、Worker 掉线、Task 取消、SIGTERM/SIGINT、重复 POST 和迟到 DELETE 均有确定终态。 | 多项故障注入和排空测试已通过；完整故障矩阵和长稳泄漏未闭合。 |
 | 性能 | 固定快照、硬件、CPU 绑定、缓存、并发和资源配置下与 Java Worker 配对，报告墙钟、CPU、RSS、交换量和 P50/P95/P99。 | 有小型配对和 SF1/SF10 结果；不等同于企业等资源性能准出。 |
 | 安全 | JWT、TLS、Exchange peer 白名单、只读访问控制、凭据注入、日志脱敏和私钥扫描通过。 | 有 HTTPS/白名单/写入拒绝测试；生产安全评审、密钥管理和认证审计未闭合。 |
-| 供应链 | 源码 SBOM、镜像层 SBOM、漏洞分诊、许可证归集、依赖签名/provenance、镜像 digest 和构建可复现性闭合。 | 已有源码/依赖 SBOM、漏洞扫描和对象存储候选版本证据；Trino 与对象存储历史漏洞仍需 owner 决策，最终镜像扫描未闭合。 |
-| 发布治理 | 分支保护、required review、CODEOWNERS、CI 必需检查、签名提交、发布说明和回滚演练启用。 | 仓内已有治理模板和流程；公开 `main` 是否强制 review/protection 需平台配置确认。 |
-| 灰度与回滚 | 支持按节点摘除、在途 Task 排空、新旧镜像并存、回退到已知 SHA，并验证新查询恢复。 | 已有进程/Compose 排空和换版演练；生产 canary、流量比例、监控阈值和自动回滚需人工批准。 |
-| 可观测性 | QueryId、Stage/Task、错误码、exchange timing、资源计数、日志和指标可关联且不含凭据。 | 有 `/v1/xduckdb/metrics`、exchange-timing 和 Runner 证据；生产监控看板和告警未在本仓闭合。 |
+| 供应链 | 源码 SBOM、镜像层 SBOM、漏洞分诊、许可证归集、依赖签名/provenance、镜像 digest 和构建可复现性闭合。 | R405 已把当前正向证据与硬 `NO_GO` 固化为安全 owner 接受输入包：Artifact payload 与 Dockerfile copied inputs 只为 `PASS_LIMITED_SCOPE`，不能替代 final image；formal VEX / security acceptance 仍 `NOT_ACCEPTED`，Trino 484 findings 仍 `PARTIAL_WITH_FINDINGS`，最终镜像扫描仍 `BLOCKED_ENV/NOT_RUN`。 |
+| 发布治理 | 分支保护、required review、CODEOWNERS、CI 必需检查、签名提交、发布说明和回滚演练启用。 | R416 只读复核确认匿名 GitHub API 仍受 core rate limit 阻断，branch protection / rulesets 端点 HTTP `403` / rate-limit message；平台层 required review、code-owner review、required checks、rulesets 和签名提交均 `NOT_VERIFIED`。仓内合同不能替代平台强制保护，发布治理为 `PARTIAL_WITH_PLATFORM_RATE_LIMITED`。 |
+| 灰度与回滚 | 支持按节点摘除、在途 Task 排空、新旧镜像并存、回退到已知 SHA，并验证新查询恢复。 | R385 确认已有本机进程排空/回退和 Compose 换版/回退演练，可作为 `LOCAL_REHEARSAL_PASS/PARTIAL`；生产 canary、流量比例、监控阈值和自动回滚仍 `NOT_RUN`，需人工批准和目标环境证据。 |
+| 可观测性 | QueryId、Stage/Task、错误码、exchange timing、资源计数、日志和指标可关联且不含凭据。 | 有 `/v1/xduckdb/metrics`、`/v1/memory`、exchange-timing、503 reason 和 Runner 证据；生产 dashboard、alert、日志关联和 incident collect 演练未在本仓闭合。 |
+| 生产 canary 准入 | final image、安全裁决、发布治理、跨主机目标环境、观测阈值和回滚演练全部为 `GO` 后才允许执行。 | Run91 / `48b21a7` 的公开 CI 与三件 Artifact 内容已闭合为 `PASS_LIMITED_SCOPE`，R416 只证明当前 build inputs clean-observed，不能关闭 final image / platform owner；production canary 仍为 `NO_GO/PARTIAL`。final image identity/SBOM/Grype、安全 VEX / owner acceptance、平台发布保护、跨主机目标环境、观测阈值、回滚演练和 production canary execution 仍需单独闭合。不能用公开 CI、历史本机演练、R405 输入包、R416 clean input observation 或接口合同替代生产 canary 授权。 |
 | 数据与环境 | 在目标 Catalog、HDFS/S3、真实表、分区、删除文件、压缩和权限模型上完成只读验收。 | 当前主要是公开 Iceberg REST/SQLite/S3 兼容 fixture 和 SeaweedFS；生产 Catalog/HDFS 未验证。 |
 
 ## 发布候选建议顺序
