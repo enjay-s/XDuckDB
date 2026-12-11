@@ -1,36 +1,36 @@
 {
   "schema": "xduckdb.dependency-manifest/v1",
-  "generated_at": "2026-12-12T03:18:00+08:00",
+  "generated_at": "2026-12-12T03:55:20+08:00",
   "status": "partial_direct_dependency_manifest",
   "scope": "Direct source, container, Compose, and CI/test dependencies visible in the repository at the review baseline. This is not a complete SBOM and does not enumerate all transitive packages.",
   "review_baseline": {
     "xduckdb_commit": "82cec68ecef6d3be9b6b829a154fc31ed6edb197",
-    "review_baseline_note": "该提交是 R56 供应链人工核对历史基线；当前已读回并通过 Run109 四件 Artifact 严格语义校验的代码身份是 4386c5da7734355ac251404078d480eec9620462；Run108/c4c7259 保留为相邻闭合基线。SeaweedFS 4.57 pin 已由 debdbb36af26c63701809694ecd47d92bb9a8238 落地并包含在当前 HEAD 中；不能把 R56 的依赖审计或更早 Run 的代码验证互相迁移。",
+    "review_baseline_note": "该提交是 R56 供应链人工核对历史基线；当前已读回并通过 Run110 四件 Artifact 严格语义校验的代码身份是 193f8b18f910e49c582a1a26fef6286721596859；Run109/4386c5d 保留为相邻闭合基线。SeaweedFS 4.57 pin 已由 debdbb36af26c63701809694ecd47d92bb9a8238 落地并包含在当前 HEAD 中；不能把 R56 的依赖审计或更早 Run 的代码验证互相迁移。",
     "trino_commit": "e2d50bb733e193607c44be84ad80ce2430ba1d01",
     "duckdb_commit": "d54cbbe3df17e8e5ce68312f483b4155836112aa"
   },
   "current_verified_baseline": {
-    "xduckdb_commit": "4386c5da7734355ac251404078d480eec9620462",
-    "run_id": 48849043155,
-    "run_number": 109,
+    "xduckdb_commit": "193f8b18f910e49c582a1a26fef6286721596859",
+    "run_id": 48857052828,
+    "run_number": 110,
     "run_conclusion": "success_terminal_five_jobs",
     "artifact_digest_content_verified": true,
-    "semantic_recheck": "R564_ERROR_COUNT_0_PASS_RUN109_ARTIFACT_SEMANTIC_SCOPE",
+    "semantic_recheck": "R566_ERROR_COUNT_0_PASS_RUN110_ARTIFACT_SEMANTIC_SCOPE",
     "artifact_ids": {
-      "reference": 16557424281,
-      "native_compose": 16559218764,
-      "main_test": 16560555830,
-      "final_image_supply_chain": 16558788370
+      "reference": 16562175165,
+      "final_image_supply_chain": 16561978325,
+      "main_test": 16563781478,
+      "native_compose": 16562649879
     },
     "artifact_sha256": {
-      "reference": "747908a6acaf6985bea5a6ca38ee028bd05e46f3757fc510f2e3bd306e123221",
-      "native_compose": "8d10eec4e3af7a1e205324b70bac6d4fed10e7b2bc7a353dbb164f5161b3c41d",
-      "main_test": "55932214782a2505a0e7f05eeb0d0864d9be83a254299d904f6948f03caccfc7",
-      "final_image_supply_chain": "f3df190b8b4abf98908f98dfaac6cefc5fc2ddf5af4974842b0368f95205c074"
+      "reference": "fc13484f5cb5e24498f9d76367d4eb934d3ab592b4adc6ca4c66ee0e83baa24d",
+      "final_image_supply_chain": "42a2a529f78a41d5d55a249ad1d3d4fc264ef4c85de0f7adedc70c7fc29d5c52",
+      "main_test": "97c5f2e438286d7ac87a36e5aafec6b67cce2eb6a0abf447e0063da2ed97a65f",
+      "native_compose": "c79ef6aa061dff09616c642f810adaaed602f7db1766b561cfa7b9c24716b296"
     },
     "final_image_identity": {
-      "image_id": "sha256:077edab40c057088dec833f9fd66f65a55f28fb01318359a307bd90f1f405a05",
-      "image_tar_sha256": "771bdabda75edfaa8d21c6b6483a05edd397ac98238cc8f1ebd129073ecc2d33",
+      "image_id": "sha256:81c01d714f592779742fd3f77446275350c4598f69050d12bab1277ee5545344",
+      "image_tar_sha256": "6787f4be95a03fe9bff8928bc9461746f19d4a567165a49564aeb45367ce64f1",
       "grype_critical": 0,
       "grype_high": 0,
       "grype_medium": 61,
@@ -38,9 +38,9 @@
       "grype_negligible": 2,
       "unique_cves": 38
     },
-    "artifact_payload_scan": "R563_R564_RUN109_FOUR_ARTIFACT_STRICT_SEMANTIC_RECHECK_PASS_LIMITED_SCOPE",
-    "local_gates": "R563_RUN108_DOCS_COMMENT_PYTHON_AND_CTEST_GATES_PASS_FOR_PARENT_SOURCE_IDENTITY",
-    "final_image_sbom_grype": "RUN109_PASS_LIMITED_SCOPE_CRITICAL_HIGH_GATE_RECHECKED_MEDIUM_LOW_REMAIN",
+    "artifact_payload_scan": "R565_R566_RUN110_FOUR_ARTIFACT_STRICT_SEMANTIC_RECHECK_PASS_LIMITED_SCOPE",
+    "local_gates": "R566_DOCS_COMMENT_PYTHON_AND_CTEST_GATES_PASS_FOR_193f8b1_PARENT_SOURCE_IDENTITY",
+    "final_image_sbom_grype": "RUN110_PASS_LIMITED_SCOPE_CRITICAL_HIGH_GATE_RECHECKED_MEDIUM_LOW_REMAIN",
     "enterprise_overall": "PARTIAL_NO_GO"
   },
   "components": [
