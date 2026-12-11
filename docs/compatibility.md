@@ -2,24 +2,37 @@
 
 XDuckDB 在原版 Trino 484 的专用只读集群中替换计算 Worker。客户端仍连接 Trino Coordinator，SQL 解析、访问控制、计划优化、Iceberg 快照选择和 Task 派发由 Coordinator 负责。
 
-## 当前权威状态（R536 校订，2026-12-11）
+## 当前权威状态（R544 校订，2026-12-12）
 
 本文保存兼容性与 CI/Artifact 时间线。最新已推送身份、提交后的新 Run 和实时状态以 [发布准出清单](release-readiness.md) 与 [供应链审计入口](supply-chain.md) 为准。
 
-最新已读回并完成四件 Artifact 内容闭合的身份是 [`bad5a143bc2c2b9392263432b1af588d41746a22`](https://github.com/enjay-s/XDuckDB/commit/bad5a143bc2c2b9392263432b1af588d41746a22)，标题为 `Harden Grype gate malformed match handling`。该提交加固 final image Grype 门禁对畸形 match 的处理，并包含 Run103 已引入的 Critical/High 阻断。推送后触发的 Run104 [`48801911834`](https://github.com/enjay-s/XDuckDB/actions/runs/48801911834) 已终态 `Success`，五个 Job `supply-chain`、`test`、`native-compose`、`final-image-supply-chain`、`java-reference` 全部成功。reference、native-compose、main/test 与 final-image supply-chain 四件 Artifact 均已通过精确 Artifact ID 下载、校验 ZIP SHA256、执行 `unzip -t` 并复算包内语义。
+最新已读回并完成四件 Artifact 内容闭合的身份是 [`38379af4d5b29b9561dfc984adad1bd8b744d87e`](https://github.com/enjay-s/XDuckDB/commit/38379af4d5b29b9561dfc984adad1bd8b744d87e)，标题为 `Document Run104 CI and artifact closeout`。该提交是 docs-only closeout，产品源码与 Run104 / `bad5a143bc2c2b9392263432b1af588d41746a22` 相同，但 Run105 已按该精确提交重新构建并独立闭合。推送后触发的 Run105 [`48809253315`](https://github.com/enjay-s/XDuckDB/actions/runs/48809253315) 已终态 `Success`，五个 Job `supply-chain`、`test`、`native-compose`、`final-image-supply-chain`、`java-reference` 全部成功。reference、native-compose、main/test 与 final-image supply-chain 四件 Artifact 均已通过精确 Artifact ID 下载、校验 ZIP SHA256、执行 `unzip -t` 并复算包内语义。
+
+| Run105 Artifact | ID / 来源 | ZIP SHA256 | 内容闭合 |
+|---|---:|---|---|
+| `trino-484-xduckdb-final-image-supply-chain` | `16538390128` | `32d782c8bac9eaaeb9655c33a692b87c55c4062082cc369aaac2c53cbec6d11c` | `worker_source_commit=38379af`、`worker_source_dirty=false`，image ID `sha256:8e19027a7854acc26ca353fc819e8cfa2712573499f41b9ef37a034b259d4f14`，image tar SHA256 `5e7dad811241d7a0dfde0f656fb13643941a95085e3fadb3cd458ecf2ff09f80`，Grype matches `70`，Critical `0`、High `0`、Medium `61`、Low `7`、Negligible `2`，Critical/High gate 在 Run105 实际执行并成功 |
+| `trino-484-iceberg-reference` | `16536850175` | `b25a5d4e9e66389205b8cf358cabcd58de8a40a0857caab0dd60c3e7e90df5d4` | QueryId `20261211_150511_00005_b4weq`，`actual == expected == [["east", 3, 17], ["west", 2, 10]]` |
+| `trino-484-xduckdb-native-compose` | `16537192589` | `c4b65d82a693d5b17b62307121e1207ef3d03daf863e9567e35d815d377750b8` | TPC-H SF1 `22/22 PASS`，8 张表 snapshot 匹配，72 个任务全部 `FINISHED` |
+| `trino-484-xduckdb-iceberg` | `16539915289` | `84d2a00279c79927b2f02b219c1c1a7a126dd43bcb8eabde1295ef5008640635` | `worker_source_commit=38379af`、`worker_source_dirty=false`，tiny 与 REST/S3 SF1 TPC-H 各 `22/22 PASS`，SF1 并发 `32/32 PASS`，probes `3/3 PASS`，JDBC/S3 共 79 组行多重集比较 `0` mismatch |
+
+Run105 final-image 与 native-compose 记录同一 Worker SHA256 `d4b35d3f7ee5f2c7005a3d3010b27a6c5d3d52b4a49fdb0d206e95bceb4f3eb1`、DuckDB library SHA256 `3a85c89bb05686a75dec4faae3aa7f818fabb3751be831e72ccbe1aca8806b1b`。JDBC 差分 39 组、S3 差分 40 组均无行多重集 mismatch；insert、delete、alter、create 均返回 `PERMISSION_DENIED`。S3 Worker-loss 原查询 `20261211_153040_00040_2c5fi` 按预期失败，恢复查询 `20261211_153103_00065_2c5fi` 的 6 个 Task 全部 `FINISHED` 且行多重集匹配。
+
+因此 `38379af` / Run105 的公开 CI、四件 Artifact 内容层和 final image Critical/High 阻断执行层为 `PASS_LIMITED_SCOPE_RUN105_PUBLIC_CI_FOUR_ARTIFACT_AND_GRYPE_GATE`。该结论证明该精确源码身份在 GitHub Actions 单宿主机、公开 fixture、双 Worker Compose、JDBC/SQLite、REST/S3、TLS 负向和 Worker-loss 恢复拓扑中通过正确性与恢复合同，并且 Run105 已实际执行 Critical/High Grype gate。它不覆盖跨物理主机、生产 Catalog/HDFS/真实业务数据、长稳与泄漏、等资源性能、Medium/Low 与 Trino runtime findings 的安全 owner 裁决、canary、灰度、滚动升级、自动回滚、GitHub 平台保护或生产 dashboard/alert，企业级整体保持 `PARTIAL`。
+
+Run105 的公开可核验证据以 GitHub Actions Run105、Artifact ID、ZIP SHA256、包内 identity 和本页公开摘要为准。本页后续文档提交会产生新的 SHA 和新 Run；Run105 的结论不能迁移给该提交，必须读回新 Run 后才能更新“当前权威状态”。
+
+## 前一内容闭合基线（R536，Run104，2026-12-11）
+
+`bad5a143bc2c2b9392263432b1af588d41746a22` 标题为 `Harden Grype gate malformed match handling`，加固 final image Grype 门禁对畸形 match 的处理，并包含 Run103 已引入的 Critical/High 阻断。Run104 [`48801911834`](https://github.com/enjay-s/XDuckDB/actions/runs/48801911834) 已终态 `Success`，五个 Job 全部成功；reference、native-compose、main/test 与 final-image supply-chain 四件 Artifact 均通过精确 Artifact ID 下载、ZIP SHA256、`unzip -t` 和包内语义复算。
 
 | Run104 Artifact | ID / 来源 | ZIP SHA256 | 内容闭合 |
 |---|---:|---|---|
-| `trino-484-xduckdb-final-image-supply-chain` | `16534058730` | `73e3ff35fc011939e6be01d3b37cc3d853a31a920d5f617e7b81179978cb17d4` | `worker_source_commit=bad5a14`、`worker_source_dirty=false`，image ID `sha256:a785dfcd76f6144bee5e4ae174718a6610e2b31be49a5a45186a56d6740ea9ca`，image tar SHA256 `7916cbd8233ab038537a9f731e63d02aea124545e656fcaa7094b04fa2132e00`，Grype matches `70`，Critical `0`、High `0`、Medium `61`、Low `7`、Negligible `2`，Critical/High gate 在 Run104 实际执行并成功 |
-| `trino-484-iceberg-reference` | `16529978040` | `72f1a74620f882132b5789431a88d16447637e09cff6b7f1ff048e1c88373b66` | QueryId `20261211_142513_00005_8guj9`，`actual == expected == [["east", 3, 17], ["west", 2, 10]]` |
-| `trino-484-xduckdb-native-compose` | `16534757374` | `f9351bf84f0b6cc03a1638c1f33f162eb3333a4171008217bf40a49209e1e50d` | TPC-H SF1 `22/22 PASS`，8 张表 snapshot 匹配，15 组行比较无 mismatch，72 个任务全部 `FINISHED` |
-| `trino-484-xduckdb-iceberg` | `16534634909` | `828ad8d82bd2ed79ad006457b6be3882a3b66b52f4c8a06c6773352b64c3e49a` | `worker_source_commit=bad5a14`、`worker_source_dirty=false`，tiny 与 REST/S3 SF1 TPC-H 各 `22/22 PASS`，SF1 并发 `32/32 PASS`，probes `3/3 PASS`，JDBC/S3 共 79 组行多重集比较 `0` mismatch |
+| `trino-484-xduckdb-final-image-supply-chain` | `16534058730` | `73e3ff35fc011939e6be01d3b37cc3d853a31a920d5f617e7b81179978cb17d4` | `worker_source_commit=bad5a14`、`worker_source_dirty=false`，image ID `sha256:a785dfcd76f6144bee5e4ae174718a6610e2b31be49a5a45186a56d6740ea9ca`，Grype Critical `0`、High `0`、Medium `61`、Low `7`、Negligible `2` |
+| `trino-484-iceberg-reference` | `16529978040` | `72f1a74620f882132b5789431a88d16447637e09cff6b7f1ff048e1c88373b66` | QueryId `20261211_142513_00005_8guj9`，行集一致 |
+| `trino-484-xduckdb-native-compose` | `16534757374` | `f9351bf84f0b6cc03a1638c1f33f162eb3333a4171008217bf40a49209e1e50d` | TPC-H SF1 `22/22 PASS`，8 张表 snapshot 匹配，72 个任务全部 `FINISHED` |
+| `trino-484-xduckdb-iceberg` | `16534634909` | `828ad8d82bd2ed79ad006457b6be3882a3b66b52f4c8a06c6773352b64c3e49a` | tiny 与 REST/S3 SF1 TPC-H 各 `22/22 PASS`，并发 `32/32 PASS`，79 组差分 `0` mismatch |
 
-Run104 final-image 与 native-compose 记录同一 Worker SHA256 `d4b35d3f7ee5f2c7005a3d3010b27a6c5d3d52b4a49fdb0d206e95bceb4f3eb1`、DuckDB library SHA256 `3a85c89bb05686a75dec4faae3aa7f818fabb3751be831e72ccbe1aca8806b1b`。JDBC 差分 39 组、S3 差分 40 组均无行多重集 mismatch；insert、delete、alter、create 均返回 `PERMISSION_DENIED`。S3 Worker-loss 原查询 `20261211_144546_00041_u4q4n` 按预期失败，恢复查询 `20261211_144610_00068_u4q4n` 的 6 个 Task 全部 `FINISHED` 且行集匹配。
-
-因此 `bad5a14` / Run104 的公开 CI、四件 Artifact 内容层和 final image Critical/High 阻断执行层为 `PASS_LIMITED_SCOPE_RUN104_PUBLIC_CI_FOUR_ARTIFACT_AND_GRYPE_GATE`。该结论证明该精确源码身份在 GitHub Actions 单宿主机、公开 fixture、双 Worker Compose、JDBC/SQLite、REST/S3、TLS 负向和 Worker-loss 恢复拓扑中通过正确性与恢复合同，并且 Run104 已实际执行 Critical/High Grype gate。它不覆盖跨物理主机、生产 Catalog/HDFS/真实业务数据、长稳与泄漏、等资源性能、Medium/Low 与 Trino runtime findings 的安全 owner 裁决、canary、灰度、滚动升级、自动回滚、GitHub 平台保护或生产 dashboard/alert，企业级整体保持 `PARTIAL`。
-
-Run104 证据入口为 Codex 工作区根下的 `test/detail/duckworker/2026-12-11-r534-run104-live-closeout/summary.md`。这些路径是工作区证据入口，不进入 GitHub 独立 checkout 的仓内链接合同。Run102 / `90bc5ab` 保留为前一内容闭合基线，其结论不能迁移给 Run104 之后的新提交。
+Run104 状态为 `PASS_LIMITED_SCOPE_RUN104_PUBLIC_CI_FOUR_ARTIFACT_AND_GRYPE_GATE`，证据入口为 `test/detail/duckworker/2026-12-11-r534-run104-live-closeout/summary.md`。Run102 / `90bc5ab` 保留为更早内容闭合基线，其结论不能迁移给 Run104 或 Run105。
 
 ## 前一内容闭合基线（R495，2026-12-11）
 
