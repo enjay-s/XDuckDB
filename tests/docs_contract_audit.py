@@ -3,7 +3,7 @@
 
 检查器固定以下企业文档不变量：
 
-1. Markdown 中的仓库相对链接必须解析到真实文件，外部 URL 和页内锚点不在检查范围。
+1. Markdown 中的仓库相对链接必须解析到仓库内真实文件，外部 URL 和页内锚点不在检查范围。
 2. ``docs/api.md`` 的路由表必须与 ``src/server/local_worker.cpp`` 注册的 Trino 路由一致。
 3. Markdown 反引号中的仓库源码路径必须存在。
 4. 仓内 SVG 图必须自包含，具备可访问的 title/description 和足够的主题色，且不能包含活动或远程内容。
@@ -165,8 +165,18 @@ def audit_relative_links(repo_root: Path = DEFAULT_REPO_ROOT) -> tuple[list[str]
             if not path_part:
                 continue
             relative_link_count += 1
+            repo_root_resolved = repo_root.resolve()
             resolved = (markdown.parent / path_part).resolve()
-            if not resolved.exists():
+            try:
+                resolved.relative_to(repo_root_resolved)
+                inside_repository = True
+            except ValueError:
+                inside_repository = False
+            if not inside_repository:
+                failures.append(
+                    f"{markdown.relative_to(repo_root)} -> {target} escapes repository"
+                )
+            elif not resolved.exists():
                 failures.append(f"{markdown.relative_to(repo_root)} -> {target}")
     return failures, relative_link_count
 

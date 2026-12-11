@@ -129,6 +129,45 @@ class DocsContractAuditTest(unittest.TestCase):
             self.assertEqual(failures, [])
             self.assertEqual(path_count, 1)
 
+    def test_escaping_workspace_evidence_link_is_reported_in_standalone_checkout(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary) / "xd-standalone"
+            docs = root / "docs"
+            docs.mkdir(parents=True)
+            (root / "README.md").write_text("# Root\n", encoding="utf-8")
+            (docs / "guide.md").write_text(
+                "[evidence](../../../test/detail/duckworker/r1/summary.md)\n",
+                encoding="utf-8",
+            )
+
+            failures, relative_link_count = audit.audit_relative_links(root)
+
+            self.assertEqual(relative_link_count, 1)
+            self.assertEqual(len(failures), 1)
+            self.assertIn("../../../test/detail/duckworker/r1/summary.md", failures[0])
+            self.assertIn("escapes repository", failures[0])
+
+    def test_existing_workspace_link_outside_repository_is_still_rejected(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            workspace = Path(temporary)
+            root = workspace / "code" / "duckdb-worker"
+            docs = root / "docs"
+            evidence = workspace / "test" / "detail" / "r1"
+            docs.mkdir(parents=True)
+            evidence.mkdir(parents=True)
+            (root / "README.md").write_text("# Root\n", encoding="utf-8")
+            (evidence / "summary.md").write_text("# Evidence\n", encoding="utf-8")
+            (docs / "guide.md").write_text(
+                "[evidence](../../../test/detail/r1/summary.md)\n",
+                encoding="utf-8",
+            )
+
+            failures, relative_link_count = audit.audit_relative_links(root)
+
+            self.assertEqual(relative_link_count, 1)
+            self.assertEqual(len(failures), 1)
+            self.assertIn("escapes repository", failures[0])
+
     def test_current_repository_contracts_pass(self) -> None:
         failures, relative_link_count = audit.audit_relative_links()
         self.assertEqual(failures, [])
