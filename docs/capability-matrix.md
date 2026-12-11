@@ -161,9 +161,11 @@
 
 ## 证据使用边界
 
-矩阵中的“支持”表示代码合同和已执行测试覆盖到该形态。当前远端 HEAD [`5fea76e8d37a4fb4e38968c82908790043399671`](https://github.com/enjay-s/XDuckDB/commit/5fea76e8d37a4fb4e38968c82908790043399671) 的 Run87 [`48654970227`](https://github.com/enjay-s/XDuckDB/actions/runs/48654970227) 已由 R363 确认整 Run `Success`，四个 Job 均成功，reference、main 和 native-compose 三个 Artifact 的数字 ID 下载、ZIP SHA256、GitHub digest、`unzip -t` 和包内合同复算均通过。主 Artifact 的 tiny/SF1 identity 均为 `worker_source_commit=5fea76e...`、`worker_source_dirty=false`。
+矩阵中的“支持”表示代码合同和已执行测试覆盖到该形态。最新远端 SHA、精确 CI 和 Artifact 闭合状态以 [企业发布准出清单](release-readiness.md) 与 [供应链与第三方依赖审计入口](supply-chain.md) 为准。
 
-Run87 覆盖 tiny TPC-H `22/22 PASS`、SF1 REST TPC-H `22/22 PASS`、四并发 8 批 `32/32 PASS`、JDBC/S3 Iceberg 差分、窗口、LIMIT、集合运算、Boolean、位置删除、schema/identity partition、TLS 负向、写拒绝和 Worker-loss 恢复。无 `ORDER BY` 的并列 `LIMIT` 按行数、eligible 候选集合和 Native 返回子集合同判定。更早的 Run86 [`48649864269`](https://github.com/enjay-s/XDuckDB/actions/runs/48649864269) / `b69d2d2`、Run85 [`48646210504`](https://github.com/enjay-s/XDuckDB/actions/runs/48646210504) / `0ac5929` 和 Run83 [`48636879043`](https://github.com/enjay-s/XDuckDB/actions/runs/48636879043) / `93faf62` 也已完成同类闭合，可作为历史基线。
+历史闭合基线 [`5fea76e8d37a4fb4e38968c82908790043399671`](https://github.com/enjay-s/XDuckDB/commit/5fea76e8d37a4fb4e38968c82908790043399671) 的 Run87 [`48654970227`](https://github.com/enjay-s/XDuckDB/actions/runs/48654970227) 已由 R363 确认整 Run `Success`，四个 Job 均成功，reference、main 和 native-compose 三个 Artifact 的数字 ID 下载、ZIP SHA256、GitHub digest、`unzip -t` 和包内合同复算均通过。主 Artifact 的 tiny/SF1 identity 均为 `worker_source_commit=5fea76e...`、`worker_source_dirty=false`。
+
+Run87 覆盖 tiny TPC-H `22/22 PASS`、SF1 REST TPC-H `22/22 PASS`、四并发 8 批 `32/32 PASS`、JDBC/S3 Iceberg 差分、窗口、LIMIT、集合运算、Boolean、位置删除、schema/identity partition、TLS 负向、写拒绝和 Worker-loss 恢复。无 `ORDER BY` 的并列 `LIMIT` 按行数、eligible 候选集合和 Native 返回子集合同判定。更早的 Run86 [`48649864269`](https://github.com/enjay-s/XDuckDB/actions/runs/48649864269) / `b69d2d2`、Run85 [`48646210504`](https://github.com/enjay-s/XDuckDB/actions/runs/48646210504) / `0ac5929` 和 Run83 [`48636879043`](https://github.com/enjay-s/XDuckDB/actions/runs/48636879043) / `93faf62` 也已完成同类闭合，可作为历史基线。这些结果只绑定对应 SHA，不能迁移到后续提交。
 
 Run85 内容校验覆盖 tiny TPC-H q01–q22 `22/22 PASS`、SF1 REST TPC-H q01–q22 `22/22 PASS`、四并发 8 批 `32/32 PASS`、`query-memory=PASS`、post-load q06 `PASS`、JDBC/S3 Iceberg 差分、窗口、LIMIT、集合运算、Boolean、位置删除、schema/identity partition、TLS 负向、写拒绝和 Worker-loss 恢复。无 `ORDER BY` 的并列 `LIMIT` 用例满足 Runner 的行数、eligible 候选集合和 Native 返回子集合同；Java 与 Native 选择不同合法并列行时不判失败。Worker 恢复查询的 6 个 Task 全部 `FINISHED`。native-compose Artifact 覆盖 22 个 Compose 合同、只读拒绝和双 Worker 退出码 `0`，Java reference Artifact 覆盖 `actual == expected`。Run83 的同类结果保留为历史闭合基线。
 
