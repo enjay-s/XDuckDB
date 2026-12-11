@@ -1,0 +1,94 @@
+#!/usr/bin/env python3
+"""Native Compose 失败诊断归档的聚焦合同测试。"""
+
+from __future__ import annotations
+
+import importlib.util
+import json
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+
+TESTS_DIR = Path(__file__).resolve().parent
+RUNNER_PATH = TESTS_DIR.parent / "deploy" / "native-iceberg" / "run_demo.py"
+SPEC = importlib.util.spec_from_file_location("native_compose_runner", RUNNER_PATH)
+RUNNER = importlib.util.module_from_spec(SPEC)
+assert SPEC.loader is not None
+sys.modules[SPEC.name] = RUNNER
+SPEC.loader.exec_module(RUNNER)
+
+
+class NativeComposeDiagnosticsTest(unittest.TestCase):
+    def test_redacts_fixture_secret_and_jwt(self) -> None:
+        secret = "fixture-secret-value-123456"
+        jwt = (
+            "eyJhbGciOiJIUzI1NiJ9."
+            "eyJzdWIiOiJ0ZXN0In0."
+            "signature-part"
+        )
+        env = {"XDUCKDB_FIXTURE_WRITE_SECRET": secret, "PATH": "/usr/bin"}
+        text = f"authorization {jwt} secret={secret} path=/usr/bin"
+
+        redacted = RUNNER.redact_diagnostic_text(text, env)
+
+        self.assertNotIn(secret, redacted)
+        self.assertNotIn(jwt, redacted)
+        self.assertIn("[REDACTED_SECRET]", redacted)
+        self.assertIn("[REDACTED_JWT]", redacted)
+        self.assertIn("/usr/bin", redacted)
+
+    def test_collect_failure_diagnostics_writes_stage_and_compose_evidence(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            output_dir = Path(temporary)
+            diagnostics_dir = output_dir / "diagnostics"
+            error = TimeoutError("Trino coordinator did not start reader-secret-value")
+            compose = ["docker", "compose", "-p", "project"]
+            env = {"XDUCKDB_FIXTURE_READ_SECRET": "reader-secret-value"}
+
+            def run(command, **kwargs):
+                if "logs" in command:
+                    stdout = "native-a ready\nreader-secret-value\n"
+                else:
+                    stdout = json.dumps([{"ID": "sha256:" + "a" * 64}])
+                return RUNNER.subprocess.CompletedProcess(
+                    command, 0, stdout=stdout, stderr="",
+                )
+
+            with patch.object(RUNNER.subprocess, "run", side_effect=run):
+                RUNNER.collect_failure_diagnostics(
+                    compose, env, diagnostics_dir, "wait for coordinator", error,
+                )
+
+            failure = json.loads((diagnostics_dir / "failure.json").read_text())
+            self.assertEqual(failure["stage"], "wait for coordinator")
+            self.assertEqual(failure["error_type"], "TimeoutError")
+            self.assertIn("Trino coordinator", failure["error"])
+            self.assertNotIn("reader-secret-value", json.dumps(failure))
+            self.assertIn("TimeoutError", (diagnostics_dir / "traceback.txt").read_text())
+            self.assertNotIn("reader-secret-value", (diagnostics_dir / "traceback.txt").read_text())
+
+            ps = (diagnostics_dir / "compose-ps.txt").read_text()
+            logs = (diagnostics_dir / "compose-logs.log").read_text()
+            self.assertIn("docker compose -p project ps --all", ps)
+            self.assertIn("native-a ready", logs)
+            self.assertNotIn("reader-secret-value", logs)
+            self.assertIn("[REDACTED_SECRET]", logs)
+
+    def test_diagnostic_collection_error_does_not_raise(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            diagnostics_dir = Path(temporary) / "diagnostics"
+
+            def fail_mkdir(*args, **kwargs):
+                raise OSError("disk unavailable")
+
+            with patch.object(Path, "mkdir", side_effect=fail_mkdir):
+                RUNNER.collect_failure_diagnostics(
+                    ["docker", "compose"], {}, diagnostics_dir, "build", RuntimeError("original"),
+                )
+
+
+if __name__ == "__main__":
+    unittest.main()

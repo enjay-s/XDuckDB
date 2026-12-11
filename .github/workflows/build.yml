@@ -245,20 +245,25 @@ jobs:
           XDUCKDB_FINAL_AGGREGATION: 'true'
           XDUCKDB_JOIN_PIPELINE: 'true'
         run: |
+          set -o pipefail
+          mkdir -p test/localrun/ci-native-compose/diagnostics
           python3 deploy/native-iceberg/run_demo.py \
             --trino-source test/localrun/ci-deps/trino-source \
             --source-schema sf1 --build-jobs 2 \
-            --output-dir test/localrun/ci-native-compose
+            --output-dir test/localrun/ci-native-compose 2>&1 | tee test/localrun/ci-native-compose/run.log
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: trino-484-xduckdb-native-compose
           path: |
+            test/localrun/ci-native-compose/run.log
+            test/localrun/ci-native-compose/diagnostics/
             test/localrun/ci-native-compose/worker-runtime.json
             test/localrun/ci-native-compose/fixture.json
             test/localrun/ci-native-compose/snapshot-readback.json
             test/localrun/ci-native-compose/cases.jsonl
             test/localrun/ci-native-compose/result.json
+          if-no-files-found: ignore
 
   final-image-supply-chain:
     runs-on: ubuntu-24.04

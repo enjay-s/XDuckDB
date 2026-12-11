@@ -2,6 +2,7 @@
 
 import argparse
 from collections import Counter
+from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
@@ -11,6 +12,7 @@ import socket
 import subprocess
 import sys
 import time
+import traceback
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "java-reference"))
 from run_local_iceberg import sha256
@@ -27,6 +29,10 @@ from verify_projection_suite import (
 
 
 NATIVE_WORKERS = ("native-a", "native-b")
+DIAGNOSTIC_COMMAND_TIMEOUT_SECONDS = 30
+COMPOSE_LOG_TAIL_LINES = 4000
+SENSITIVE_ENV_PATTERN = re.compile(r"(?:SECRET|TOKEN|PASSWORD|CREDENTIAL|PRIVATE_KEY)", re.IGNORECASE)
+JWT_PATTERN = re.compile(r"eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+")
 
 
 def wait_for_coordinator(endpoint):
@@ -42,6 +48,118 @@ def wait_for_coordinator(endpoint):
             pass
         time.sleep(1)
     raise TimeoutError("Trino coordinator did not start")
+
+
+def diagnostic_timestamp():
+    """返回诊断证据使用的 UTC ISO 时间。"""
+    return datetime.now(timezone.utc).isoformat()
+
+
+def redact_diagnostic_text(text, env):
+    """移除诊断输出中的敏感环境变量值和常见 JWT。"""
+    redacted = JWT_PATTERN.sub("[REDACTED_JWT]", text)
+    for key, value in env.items():
+        if not SENSITIVE_ENV_PATTERN.search(key):
+            continue
+        if isinstance(value, str) and len(value) >= 8:
+            redacted = redacted.replace(value, "[REDACTED_SECRET]")
+    return redacted
+
+
+def write_diagnostic_command(diagnostics_dir, filename, command, env, timeout):
+    """执行一条有界诊断命令并保存完整输出。
+
+    诊断采集不能覆盖原始业务异常，因此命令缺失、超时或非零退出都只写入证据文件。
+    """
+    path = diagnostics_dir / filename
+    lines = [
+        f"captured_at: {diagnostic_timestamp()}",
+        f"command: {' '.join(command)}",
+    ]
+    try:
+        result = subprocess.run(
+            command,
+            env=env,
+            text=True,
+            capture_output=True,
+            timeout=timeout,
+            check=False,
+        )
+        lines.extend([
+            f"exit_code: {result.returncode}",
+            "--- stdout ---",
+            redact_diagnostic_text(result.stdout, env),
+            "--- stderr ---",
+            redact_diagnostic_text(result.stderr, env),
+        ])
+    except (OSError, subprocess.SubprocessError) as error:
+        lines.append(f"diagnostic_command_error: {type(error).__name__}: {error}")
+    path.write_text("\n".join(lines).rstrip() + "\n", encoding="utf-8")
+
+
+def collect_compose_diagnostics(compose, env, diagnostics_dir):
+    """在 Compose 清理前收集状态、镜像和容器日志。"""
+    diagnostics_dir.mkdir(parents=True, exist_ok=True)
+    write_diagnostic_command(
+        diagnostics_dir,
+        "compose-ps.txt",
+        [*compose, "ps", "--all"],
+        env,
+        DIAGNOSTIC_COMMAND_TIMEOUT_SECONDS,
+    )
+    write_diagnostic_command(
+        diagnostics_dir,
+        "compose-images.txt",
+        [*compose, "images", "--format", "json"],
+        env,
+        DIAGNOSTIC_COMMAND_TIMEOUT_SECONDS,
+    )
+    write_diagnostic_command(
+        diagnostics_dir,
+        "compose-logs.log",
+        [*compose, "logs", "--no-color", f"--tail={COMPOSE_LOG_TAIL_LINES}"],
+        env,
+        min(90, DIAGNOSTIC_COMMAND_TIMEOUT_SECONDS * 3),
+    )
+    if compose and Path(compose[0]).name == "docker":
+        write_diagnostic_command(
+            diagnostics_dir,
+            "docker-info.txt",
+            [compose[0], "info"],
+            env,
+            DIAGNOSTIC_COMMAND_TIMEOUT_SECONDS,
+        )
+
+
+def collect_failure_diagnostics(compose, env, diagnostics_dir, stage, error):
+    """保存失败阶段、堆栈和 Compose 现场；诊断错误不掩盖原始异常。"""
+    try:
+        diagnostics_dir.mkdir(parents=True, exist_ok=True)
+        failure = {
+            "captured_at": diagnostic_timestamp(),
+            "stage": stage,
+            "error_type": type(error).__name__,
+            "error": redact_diagnostic_text(str(error), env),
+        }
+        (diagnostics_dir / "failure.json").write_text(
+            json.dumps(failure, ensure_ascii=False, indent=2) + "\n",
+            encoding="utf-8",
+        )
+        traceback_text = "".join(
+            traceback.format_exception(type(error), error, error.__traceback__)
+        )
+        traceback_text = redact_diagnostic_text(traceback_text, env)
+        (diagnostics_dir / "traceback.txt").write_text(
+            traceback_text,
+            encoding="utf-8",
+        )
+        collect_compose_diagnostics(compose, env, diagnostics_dir)
+    except Exception as diagnostic_error:
+        print(
+            "native-compose diagnostics collection failed: "
+            f"{type(diagnostic_error).__name__}: {diagnostic_error}",
+            file=sys.stderr,
+        )
 
 
 def read_worker_artifacts(compose, env, *, nodes=NATIVE_WORKERS, require_matching=True):
@@ -185,34 +303,48 @@ def main():
                XDUCKDB_FIXTURE_S3_CONFIG=str(s3_config), XDUCKDB_NATIVE_PORT=str(native_port),
                XDUCKDB_JAVA_PORT=str(java_port), BUILD_JOBS=str(args.build_jobs))
     compose = [*args.compose, "-p", project, "-f", str(Path(__file__).with_name("compose.yaml").resolve())]
+    diagnostics_dir = root / "diagnostics"
     verified = False
+    stage = "prepare"
     try:
         if not args.skip_build:
+            stage = "docker compose build native-a"
             subprocess.run([*compose, "build", "native-a"], env=env, check=True)
+        stage = "docker compose up"
         subprocess.run([*compose, "up", "-d", "--no-build"], env=env, check=True)
         java_endpoint = f"http://127.0.0.1:{java_port}"
         native_endpoint = f"http://127.0.0.1:{native_port}"
+        stage = "wait for coordinator"
         wait_for_coordinator(java_endpoint)
         wait_for_coordinator(native_endpoint)
+        stage = "wait for native worker nodes"
         wait_for_worker_nodes(native_endpoint, set(NATIVE_WORKERS), settle=6)
+        stage = "read worker artifacts"
         runtime = read_worker_artifacts(compose, env)
         write_json(root / "worker-runtime.json", runtime)
+        stage = "verify join and operator semantics"
         result = verify(java_endpoint, native_endpoint)
+        stage = "read compose images"
         images = subprocess.check_output([*compose, "images", "--format", "json"], env=env, text=True)
         result["images"] = json.loads(images)
         result["worker_runtime"] = runtime
         if queries:
+            stage = "make TPC-H fixture"
             fixture = make_fixture(java_endpoint, source_schema)
             write_json(root / "fixture.json", fixture)
+            stage = "run TPC-H cases"
             outcomes = run_cases(java_endpoint, native_endpoint, queries, root)
+            stage = "verify TPC-H snapshot readback"
             verify_fixture(java_endpoint, fixture, evidence_path=root / "snapshot-readback.json")
             result["tpch"] = {
                 "trino_commit": TRINO_484, "scale": scale, "counts": dict(outcomes),
                 "sha256": {name: sha256(root / name)
                            for name in ("fixture.json", "cases.jsonl", "snapshot-readback.json")},
             }
+        stage = "reread worker artifacts"
         if read_worker_artifacts(compose, env) != runtime:
             raise RuntimeError("Running Worker artifacts changed during the Compose comparison")
+        stage = "verify worker shutdown"
         result["shutdown"] = verify_shutdown(compose, env, native_endpoint)
         write_json(root / "result.json", result)
         if result["shutdown"] != {"coordinator_observed": ["native-a"],
@@ -224,7 +356,11 @@ def main():
         if queries and outcomes["PASS"] != len(queries):
             raise RuntimeError(f"TPC-H comparison failed: {dict(outcomes)}")
         verified = True
+    except Exception as error:
+        collect_failure_diagnostics(compose, env, diagnostics_dir, stage, error)
+        raise
     finally:
+        stage = "docker compose down"
         try:
             subprocess.run([*compose, "down", "--volumes"], env=env, check=True, timeout=90)
         except (OSError, subprocess.SubprocessError) as error:
