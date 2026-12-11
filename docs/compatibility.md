@@ -2,21 +2,25 @@
 
 XDuckDB 在原版 Trino 484 的专用只读集群中替换计算 Worker。客户端仍连接 Trino Coordinator，SQL 解析、访问控制、计划优化、Iceberg 快照选择和 Task 派发由 Coordinator 负责。
 
-## 当前权威状态（R486 校订，2026-12-11）
+## 当前权威状态（R495 校订，2026-12-11）
 
 本文保存兼容性与 CI/Artifact 时间线。最新已推送身份、提交后的新 Run 和实时状态以 [发布准出清单](release-readiness.md) 与 [供应链审计入口](supply-chain.md) 为准。
 
-最新远端身份是 [`792c5485502a4950e862beb80b32b8158f7ba7e4`](https://github.com/enjay-s/XDuckDB/commit/792c5485502a4950e862beb80b32b8158f7ba7e4)，标题为 `Record Run96 artifact closeout`。该提交只更新仓内文档，Run97 [`48733549424`](https://github.com/enjay-s/XDuckDB/actions/runs/48733549424) 已终态成功；reference、native-compose 与 main/test 三件 Artifact 均已下载、校验 ZIP SHA256 与页面 digest、执行 `unzip -t` 并复算包内关键内容。R470 闭合 reference 内容，R479 闭合 native-compose 内容，R483/R486 闭合终态与 main/test 内容。
+最新已读回并完成三件 Artifact 内容闭合的身份是 [`2c8b9f01573c4e53eafcedae937cd9ab22994c69`](https://github.com/enjay-s/XDuckDB/commit/2c8b9f01573c4e53eafcedae937cd9ab22994c69)，标题为 `Record Run97 artifact closeout`。该提交只更新仓内文档，Run98 [`48739420430`](https://github.com/enjay-s/XDuckDB/actions/runs/48739420430) 已终态 `Success`；reference、native-compose 与 main/test 三件 Artifact 均已通过精确 Artifact ID 下载、校验 ZIP SHA256 与页面 digest、执行 `unzip -t` 并复算包内关键内容。R488 闭合 reference 内容，R490 闭合 native-compose 内容，R495 闭合终态与 main/test 内容。
 
-| Run97 Artifact | ID / 来源 | ZIP SHA256 | 内容闭合 |
+| Run98 Artifact | ID / 来源 | ZIP SHA256 | 内容闭合 |
 |---|---:|---|---|
-| `trino-484-iceberg-reference` | `16495901898` | `5036eaa06a683597b5d7166d8f9a4b7e80f4cc8f08d2f9d9831bf18bab86e5bc` | Trino `484`，QueryId `20261211_070719_00005_muj5w`，`actual == expected == [["east", 3, 17], ["west", 2, 10]]` |
-| `trino-484-xduckdb-native-compose` | `16497701259` | `a9465f166804de2e2cb31eb55269b221c31ed536666e7170d1fb68abb4bc9aef` | TPC-H SF1 `22/22 PASS`，8 张表 `8,661,245` 行，13 个 Parquet 文件，8 张表 snapshot readback 全匹配，写拒绝为 `PERMISSION_DENIED` |
-| `trino-484-xduckdb-iceberg` | `16497684769` | `ce61f996c5d7f2ba14f41e9d1f9ba2b0b420916360e04c6107e671c58b77c0eb` | `worker_source_commit=792c548`、`worker_source_dirty=false`，tiny 与 REST/S3 SF1 TPC-H 各 `22/22 PASS`，SF1 并发 `32/32 PASS`，query-memory、post-load、snapshot、probes 和 JDBC/S3 Iceberg 差分通过 |
+| `trino-484-iceberg-reference` | `16498436104` | `9a83bdedd9a214ee4b4c2933bc14f7d6fc1054c57ea799d0c9f19f4190fa6513` | Trino `484`，QueryId `20261211_075003_00005_cwj7d`，`actual == expected == [["east", 3, 17], ["west", 2, 10]]` |
+| `trino-484-xduckdb-native-compose` | `16499581174` | `7c23caf077d681e2797e1317f1d84ed9a94fdaf0569da95c1b2a428cef4725ea` | TPC-H SF1 `22/22 PASS`，8 张表 `8,661,245` 行，13 个 Parquet 文件，8 张表 snapshot readback 全匹配，写拒绝为 `PERMISSION_DENIED` |
+| `trino-484-xduckdb-iceberg` | `16500770924` | `72d77d0ec2d919824419162d6a926932c420292f0057712b405c517c99d2087e` | `worker_source_commit=2c8b9f0`、`worker_source_dirty=false`，tiny 与 REST/S3 SF1 TPC-H 各 `22/22 PASS`，SF1 并发 `32/32 PASS`，query-memory、post-load、snapshot、probes 和 JDBC/S3 Iceberg 差分通过 |
 
-因此 `792c548` / Run97 的公开 CI 与三件 Artifact 内容层为 `PASS_LIMITED_SCOPE_RUN97_PUBLIC_CI_AND_THREE_ARTIFACT_CONTENT`。该结论证明当前 docs-only 身份对应的源码在 GitHub Actions 单宿主机、公开 fixture、双 Worker Compose 和 REST/S3 拓扑中通过正确性与恢复合同。它不覆盖 final image SBOM/Grype、跨物理主机、生产 Catalog/HDFS/真实业务数据、长稳与泄漏、等资源性能、安全 owner 裁决、canary、灰度、滚动升级和自动回滚，企业级整体保持 `PARTIAL`。
+因此 `2c8b9f0` / Run98 的公开 CI 与三件 Artifact 内容层为 `PASS_LIMITED_SCOPE_RUN98_PUBLIC_CI_AND_THREE_ARTIFACT_CONTENT`。该结论证明当前 docs-only 身份对应的源码在 GitHub Actions 单宿主机、公开 fixture、双 Worker Compose 和 REST/S3 拓扑中通过正确性与恢复合同。它不覆盖 final image SBOM/Grype、跨物理主机、生产 Catalog/HDFS/真实业务数据、长稳与泄漏、等资源性能、安全 owner 裁决、canary、灰度、滚动升级和自动回滚，企业级整体保持 `PARTIAL`。
 
-Run97 证据入口为 `test/detail/duckworker/2026-12-11-r483-run97-terminal-main-artifact/summary.md`、`test/detail/duckworker/2026-12-11-r486-run97-main-artifact-content/summary.md`、`test/detail/duckworker/2026-12-11-r479-run97-live-refresh/summary.md` 与 `test/detail/duckworker/2026-12-11-r470-run97-live-refresh/summary.md`。这些路径是 Codex 工作区根下的证据入口，不进入 GitHub 独立 checkout 的仓内链接合同。R478 确认 final image/SBOM/Grype 与平台保护仍未闭合；当前 Dockerfile/source/workflow/tests 输入未观察到 dirty，只有三份仓内文档 dirty；该输入边界不替代 final image build、SBOM/Grype、平台保护或 production canary。
+Run98 证据入口为 `test/detail/duckworker/2026-12-11-r495-run98-main-artifact-closeout/summary.md`、`test/detail/duckworker/2026-12-11-r495-run98-main-artifact-content/summary.md`、`test/detail/duckworker/2026-12-11-r490-run98-native-artifact-closeout/summary.md` 与 `test/detail/duckworker/2026-12-11-r488-run98-live-refresh/summary.md`。这些路径是 Codex 工作区根下的证据入口，不进入 GitHub 独立 checkout 的仓内链接合同。R489 在同一 clean `2c8b9f0` 上复跑本地 Gate，Python unittest `39 tests OK`、CTest `5/5 PASS`，文档、注释、header、token、workflow、supply-chain 与 diff-check 均 PASS；该证据不替代 final image build、SBOM/Grype、平台保护或 production canary。
+
+## 前一内容闭合基线（R486，2026-12-11）
+
+`792c5485502a4950e862beb80b32b8158f7ba7e4` / Run97 [`48733549424`](https://github.com/enjay-s/XDuckDB/actions/runs/48733549424) 已由 R470/R479/R486 闭合三件 Artifact：reference ID `16495901898`、ZIP SHA256 `5036eaa06a683597b5d7166d8f9a4b7e80f4cc8f08d2f9d9831bf18bab86e5bc`；native-compose ID `16497701259`、ZIP SHA256 `a9465f166804de2e2cb31eb55269b221c31ed536666e7170d1fb68abb4bc9aef`；main/test ID `16497684769`、ZIP SHA256 `ce61f996c5d7f2ba14f41e9d1f9ba2b0b420916360e04c6107e671c58b77c0eb`。该基线保持为历史相邻证据，Run98 的精确结论不能迁移给后续新提交。
 
 ## 前一内容闭合基线（R466，2026-12-11）
 
