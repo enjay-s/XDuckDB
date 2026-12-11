@@ -4,9 +4,9 @@
 
 ## 当前判定
 
-当前状态是 `PARTIAL_NO_GO`。Run116 / `0703bd72327bf4c03520b02f7f99fb64fe78046d` 已在 2026-12-12 06:01 CST 读回五个 Job 全部成功，并在 06:06 CST 完成四件 Artifact 的精确 Artifact ID、ZIP SHA256、ZIP 完整性、包内 identity、严格语义复算、final image checksum 与 Critical/High Grype gate，结构化结果为 `ERROR_COUNT=0`、`PASS_RUN116_ARTIFACT_SEMANTIC_SCOPE`。该身份是当前公开 CI 与 Artifact 内容层的最新闭合基线；动态密钥握手日志只保留 `[REDACTED_REDACTION_HANDSHAKE]`，未发现原始握手标记。企业生产替换仍缺少跨物理主机、真实生产 Catalog/HDFS/数据、长稳、等资源性能、安全裁决、平台保护、canary、灰度和回滚演练，因此整体仍为 `PARTIAL_NO_GO`。
+当前状态是 `PARTIAL_NO_GO`。Run117 / `1f08aab445be63a7466bca9a0bf8ae8494d9ed58` 已在 2026-12-12 06:40 CST 读回五个 Job 全部成功，并在 06:43 CST 完成四件 Artifact 的精确 Artifact ID、ZIP SHA256、ZIP 完整性、包内 identity、严格语义复算、final image checksum、Critical/High Grype gate 与日志脱敏复扫，结构化结果为 `ERROR_COUNT=0`、`PASS_RUN117_ARTIFACT_SEMANTIC_SCOPE`。该身份是当前公开 CI 与 Artifact 内容层的最新闭合基线；动态密钥握手日志只保留 `[REDACTED_REDACTION_HANDSHAKE]`，未发现原始握手标记，也未发现私钥、云访问密钥或 Bearer token 模式。企业生产替换仍缺少跨物理主机、真实生产 Catalog/HDFS/数据、长稳、等资源性能、安全裁决、平台保护、canary、灰度和回滚演练，因此整体仍为 `PARTIAL_NO_GO`。
 
-R573/R575 已用公开 Actions 页面和 Artifact ZIP 读回 Run111–Run116：
+R573/R575/R576 已用公开 Actions 页面和 Artifact ZIP 读回 Run111–Run117：
 
 | Run | SHA | 已确认终态或进度 | 证据结论 |
 |---|---|---|---|
@@ -16,12 +16,15 @@ R573/R575 已用公开 Actions 页面和 Artifact ZIP 读回 Run111–Run116：
 | Run114 [`48872444356`](https://github.com/enjay-s/XDuckDB/actions/runs/48872444356) | `ebf644a46ba1f3ad9210dd843b84959e9ec5a076` | 2026-12-12 05:29 CST 读回 `completed / success`，五个 Job `supply-chain`、`test`、`native-compose`、`final-image-supply-chain`、`java-reference` 全部成功 | Reference Artifact `16568610375` ZIP SHA256 `e3a696039c010f4bca8d1abcf2901fb590820e0826b3f466204198befcb5a955`，QueryId `20261211_204832_00005_zhc69` 两行相等。Main/test Artifact `16571725445` ZIP SHA256 `9fb3193356909c2432bad8a9458543178e6065aa4e93d96b60212485c70ac837`，tiny/SF1 TPC-H 各 `22/22 PASS`、并发 `32/32 PASS`，JDBC 39 组与 S3 40 组行多重集 `0` mismatch，各 138 个 Task `FINISHED`。Native Artifact `16570270441` ZIP SHA256 `5857ae3f9c1018d989dcfc7ca1ba67699edcb05f9641b46b4b12e2292eea3434`，TPC-H `22/22 PASS`、8 张 snapshot、15 组行多重集和双 Worker 退出码 0 通过。Final Image Artifact `16568274347` ZIP SHA256 `9d1d04703871ed217a4761ca338275d481da8faab326157c77318b4ccb38799d`，identity 绑定 `ebf644a`、`dirty=false`，Grype Critical/High 为 0。结构化复算 `ERROR_COUNT=0`。 |
 | Run115 [`48880131874`](https://github.com/enjay-s/XDuckDB/actions/runs/48880131874) | `7cf1e02c2d132ec3a4c2d9f8f2439b5070073bde` | 2026-12-12 06:07 CST 补读回 `completed / success`，五个 Job 页面均为成功 | 该 Run 的 Job 终态已补证，但本轮未下载并严格复算其四件 Artifact，因此只能作为相邻成功观测，不能替代 Run116 的精确内容闭合。 |
 | Run116 [`48880278835`](https://github.com/enjay-s/XDuckDB/actions/runs/48880278835) | `0703bd72327bf4c03520b02f7f99fb64fe78046d` | 2026-12-12 06:01 CST 读回 `completed / success`，五个 Job 全部成功 | Reference Artifact `16572341107` ZIP SHA256 `5099480307a92253895bb7d5e843076a8dfbedefcde71ead9170db8f4cc88e48`，QueryId `20261211_213407_00005_pgg9n` 两行相等。Main/test Artifact `16572892627` ZIP SHA256 `2e0884ae113c058762cc35616c19e014caabd09c91486afe1099d19547297222`，tiny/SF1 TPC-H 各 `22/22 PASS`、并发 `32/32 PASS`，JDBC 39 组与 S3 40 组行多重集 `0` mismatch，各 138 个 Task `FINISHED`。Native Artifact `16573586282` ZIP SHA256 `e00f14738ce2c6a1d978628382e3c1e3840fcd025071cf0a087892bec8eb9148`，TPC-H `22/22 PASS`、8 张 snapshot、15 组行多重集和双 Worker 退出码 0 通过，首行脱敏标记为 `[REDACTED_REDACTION_HANDSHAKE]`。Final Image Artifact `16571609878` ZIP SHA256 `2a197253ee36a3508352b8fe32b5ce918fc65cb51abb2747f22ea1d86de30fe8`，identity 绑定 `0703bd7`、`dirty=false`，image ID `sha256:12226ff3b77de14b92d079e50a256ee8ff937f5b37d16376101387a6d1c3ef96`，Grype Critical/High 为 0。结构化复算 `ERROR_COUNT=0`。 |
+| Run117 [`48885980447`](https://github.com/enjay-s/XDuckDB/actions/runs/48885980447) | `1f08aab445be63a7466bca9a0bf8ae8494d9ed58` | 2026-12-12 06:40 CST 读回 `completed / success`，五个 Job 全部成功 | Reference Artifact `16574266944` ZIP SHA256 `4561bf62d13b291e7a0b5d409ac70ac3c0c78c6288ba61d4be71f7d149db6d43`，QueryId `20261211_220912_00005_7phbh` 两行相等。Main/test Artifact `16578180063` ZIP SHA256 `96381c5fb7997e5fbf93a741ffffe79469bae993fa3246991629702360290bed`，tiny/SF1 TPC-H 各 `22/22 PASS`、并发 `32/32 PASS`，JDBC 39 组与 S3 40 组行多重集 `0` mismatch，各 138 个 Task `FINISHED`。Native Artifact `16575214636` ZIP SHA256 `af0e149b27591036822045e6bef3721afc7ca9bf78567dc8dd73256635e722b7`，TPC-H `22/22 PASS`、8 张 snapshot、15 组行多重集和双 Worker 退出码 0 通过，首行脱敏标记为 `[REDACTED_REDACTION_HANDSHAKE]`。Final Image Artifact `16573999788` ZIP SHA256 `fd23299eff6cf1cdc7bdc6d50a2d1b5e850de825842f5c1c1d0f7057b7a9c289`，identity 绑定 `1f08aab`、`dirty=false`，image ID `sha256:0350d65efb95bea477d639ada57c0519eb182c7c4157d3af8af5e214d53e7f02`，Grype Critical/High 为 0。结构化复算 `ERROR_COUNT=0`。 |
 
-动态密钥脱敏候选已由 `d7a14e0` 实现握手、诊断透传、测试与文档，`7cf1e02` 记录 Run114 closeout，`0703bd7` 刷新 Run115/Run116 推送状态。Run116 已绑定 `0703bd7` 并完成五 Job、四 Artifact、握手脱敏和语义复算；Run115 已补读回五 Job 成功但未做 Artifact 严格复算，Run114 结论仍只绑定 `ebf644a`，不能迁移到其他 SHA。
+动态密钥脱敏候选已由 `d7a14e0` 实现握手、诊断透传、测试与文档，`7cf1e02` 记录 Run114 closeout，`0703bd7` 刷新 Run115/Run116 推送状态，`1f08aab` 记录 Run116 closeout baseline。Run117 已绑定 `1f08aab` 并完成五 Job、四 Artifact、握手脱敏、日志模式复扫和语义复算；Run116 保留为上一精确闭合基线，Run115 已补读回五 Job 成功但未做 Artifact 严格复算，Run114 结论仍只绑定 `ebf644a`，不能迁移到其他 SHA。
 
 Run114 严格复算的结构化证据为根工作区 `test/detail/duckworker/2026-12-12-r573-enterprise-closeout/ci/run114-semantic-recompute.json` 与 `run114-semantic-recompute.txt`，终态页面快照为 `ci/live-0529/run.html`。该证据只绑定 `ebf644a` 和 Run114，不覆盖随后的脱敏候选。
 
 Run116 严格复算的结构化证据为根工作区 `test/detail/duckworker/2026-12-12-r573-enterprise-closeout/ci/run116-semantic-recompute.json` 与 `run116-semantic-recompute.txt`，Artifact 下载校验报告为 `ci/run116-artifacts-0602/artifact-verification.json`，终态页面快照为 `ci/run116-terminal-poll/poll-060124.html`。该证据只绑定 `0703bd7` 和 Run116，不覆盖随后产生的文档提交及其新 Run。
+
+Run117 严格复算的结构化证据为根工作区 `test/detail/duckworker/2026-12-12-r573-enterprise-closeout/ci/run117-semantic-recompute.json` 与 `run117-semantic-recompute.txt`，Artifact 下载校验报告为 `ci/run117-artifacts-0641/artifact-verification.json`，终态页面快照为 `ci/run117-artifacts-0641/run117-terminal-page.html`，Grype gate 输出为 `ci/run117-grype-gate.txt`，checksum 输出为 `ci/run117-sha256sum-check.txt`。该证据只绑定 `1f08aab` 和 Run117，不覆盖本轮文档更新后产生的新提交及其新 Run。
 
 DuckWorker 已能在冻结的 Trino 484 专用只读集群中承担多数 TPC-H 和 Iceberg v2/Parquet 查询形态，并具备 TaskUpdate、Direct Exchange、Page 编解码、结果缓冲、HTTPS、停机排空和故障分类合同。公开 CI、Artifact、本地 CTest 和差分证据可以证明特定 SHA 在特定测试拓扑中的行为，不能替代生产环境的跨主机、数据规模、长稳、安全和回滚验收。
 
@@ -35,7 +38,24 @@ Run114 final image identity 为 `sha256:ffed3b319abf4a7c859748452b05d8c1675b434f
 
 因此 `ebf644a` / Run114 的公开 CI、四件 Artifact 内容层和 final image Critical/High gate 为 `PASS_LIMITED_SCOPE_RUN114_PUBLIC_CI_FOUR_ARTIFACT_AND_STRICT_SEMANTIC_RECHECK`。该结论保留为 Run116 之前的相邻历史基线，不能迁移给 `7cf1e02`、`0703bd7` 或后续文档提交。企业级整体仍为 `PARTIAL_NO_GO`，未闭合跨物理主机、生产 Catalog/HDFS/真实数据、长稳泄漏、等资源性能、38 个唯一 CVE 的 VEX/修复或风险接受、SPDX `NOASSERTION` 许可证与 provenance 审查、认证读回的 GitHub 平台保护、canary、灰度、回滚演练和生产观测。
 
-## Run116 精确闭合摘要（R575，2026-12-12）
+## Run117 精确闭合摘要（R576，2026-12-12）
+
+Run117 [`48885980447`](https://github.com/enjay-s/XDuckDB/actions/runs/48885980447) 绑定 `1f08aab445be63a7466bca9a0bf8ae8494d9ed58`，公开 Actions 列表与终态页面均读回 `completed / success`，`supply-chain`、`test`、`native-compose`、`final-image-supply-chain`、`java-reference` 五个 Job 全部成功。四件 Artifact 均按页面 Artifact ID 下载，ZIP SHA256 与 GitHub digest 完全一致，并通过 `unzip -t`。
+
+| Artifact | ID | ZIP SHA256 | 闭合结果 |
+|---|---:|---|---|
+| `trino-484-iceberg-reference` | `16574266944` | `4561bf62d13b291e7a0b5d409ac70ac3c0c78c6288ba61d4be71f7d149db6d43` | QueryId `20261211_220912_00005_7phbh`，2 行 actual/expected 多重集相等 |
+| `trino-484-xduckdb-iceberg` | `16578180063` | `96381c5fb7997e5fbf93a741ffffe79469bae993fa3246991629702360290bed` | tiny/SF1 TPC-H 各 `22/22 PASS`，SF1 并发 `32/32 PASS`，JDBC 39 组、S3 40 组行多重集 `0` mismatch，各 138 个 Task `FINISHED` |
+| `trino-484-xduckdb-native-compose` | `16575214636` | `af0e149b27591036822045e6bef3721afc7ca9bf78567dc8dd73256635e722b7` | TPC-H `22/22 PASS`，8 张 snapshot 匹配，15 组行多重集通过，LIMIT `3/3`，双 Worker 退出码 `0` |
+| `trino-484-xduckdb-final-image-supply-chain` | `16573999788` | `fd23299eff6cf1cdc7bdc6d50a2d1b5e850de825842f5c1c1d0f7057b7a9c289` | identity 绑定 `1f08aab`、`dirty=false`，Grype Critical/High `0`，Medium `61`、Low `7`、Negligible `2`，38 个唯一漏洞 ID |
+
+Run117 final image ID 为 `sha256:0350d65efb95bea477d639ada57c0519eb182c7c4157d3af8af5e214d53e7f02`，image tar SHA256 为 `0c78e7b43af54f2542742fd685638c3dd24a15f8f5d15c4cb8ef13a9695fd1da`。包内 `SHA256SUMS` 对 image inspect、image ID、image tar、runtime fingerprints、identity、SPDX、Grype 七项及校验清单本身对应的文件全部返回 `OK`。容器运行身份为 `uid=65532 gid=65532`，基础系统为 Ubuntu `24.04.5 LTS`，worker、`libduckdb.so` 和 `httpfs.duckdb_extension` 指纹均已读回。
+
+SF1 S3 Worker-loss 原查询 `20261211_223258_00041_qu7j5` 按合同为 `FAILED / TOO_MANY_REQUESTS_FAILED`，移除 `native-a` 后失败耗时 `10.426s`；恢复查询 `20261211_223321_00066_qu7j5` 为 `6/6 FINISHED`，6 行结果多重集匹配。TLS 双端点 `native-a`、`native-b` 的负向合同通过。Native Compose `run.log` 首行为 `[REDACTED_REDACTION_HANDSHAKE]`，原始握手标记、私钥块、AWS access key、secret assignment、通用密码赋值和 Bearer token 模式复扫均为 `0` 命中。
+
+因此 `1f08aab` / Run117 的精确公开 CI 与四件 Artifact 内容层为 `PASS_LIMITED_SCOPE_RUN117_PUBLIC_CI_FOUR_ARTIFACT_AND_STRICT_SEMANTIC_RECHECK`。该结论只覆盖 GitHub Actions 单宿主机、公开 fixture、双 Worker Compose、JDBC/SQLite、REST/S3、TLS 负向和 Worker-loss 恢复拓扑；企业生产替换仍为 `PARTIAL_NO_GO`。
+
+## Run116 上一精确闭合摘要（R575，2026-12-12）
 
 Run116 [`48880278835`](https://github.com/enjay-s/XDuckDB/actions/runs/48880278835) 绑定 `0703bd72327bf4c03520b02f7f99fb64fe78046d`，公开页面在 06:01 CST 读回 `completed / success`，`supply-chain`、`test`、`native-compose`、`final-image-supply-chain`、`java-reference` 五个 Job 全部成功。四件 Artifact 均按页面 Artifact ID 下载，ZIP SHA256 与 GitHub digest 完全一致，并通过 ZIP 完整性检查。
 
