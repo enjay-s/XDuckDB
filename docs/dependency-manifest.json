@@ -1,33 +1,33 @@
 {
   "schema": "xduckdb.dependency-manifest/v1",
-  "generated_at": "2026-12-11T17:13:27+08:00",
+  "generated_at": "2026-12-11T17:59:20+08:00",
   "status": "partial_direct_dependency_manifest",
   "scope": "Direct source, container, Compose, and CI/test dependencies visible in the repository at the review baseline. This is not a complete SBOM and does not enumerate all transitive packages.",
   "review_baseline": {
     "xduckdb_commit": "82cec68ecef6d3be9b6b829a154fc31ed6edb197",
-    "review_baseline_note": "该提交是 R56 供应链人工核对历史基线；当前已读回并通过 Run99 三件 Artifact 内容校验的代码身份是 e0804d4add5b2467d5a18ef6895a7285b00f0be2。SeaweedFS 4.57 pin 已由 debdbb36af26c63701809694ecd47d92bb9a8238 落地并包含在当前 HEAD 中；不能把 R56 的依赖审计或更早 Run 的代码验证互相迁移。",
+    "review_baseline_note": "该提交是 R56 供应链人工核对历史基线；当前已读回并通过 Run100 三件 Artifact 内容校验的代码身份是 0340d0dba3f70f505a05681d71600331673a0f11。SeaweedFS 4.57 pin 已由 debdbb36af26c63701809694ecd47d92bb9a8238 落地并包含在当前 HEAD 中；不能把 R56 的依赖审计或更早 Run 的代码验证互相迁移。",
     "trino_commit": "e2d50bb733e193607c44be84ad80ce2430ba1d01",
     "duckdb_commit": "d54cbbe3df17e8e5ce68312f483b4155836112aa"
   },
   "current_verified_baseline": {
-    "xduckdb_commit": "e0804d4add5b2467d5a18ef6895a7285b00f0be2",
-    "run_id": 48745810546,
-    "run_number": 99,
+    "xduckdb_commit": "0340d0dba3f70f505a05681d71600331673a0f11",
+    "run_id": 48752153932,
+    "run_number": 100,
     "run_conclusion": "success_html_terminal",
     "artifact_digest_content_verified": true,
     "artifact_ids": {
-      "reference": 16500249108,
-      "native_compose": 16503196464,
-      "main_test": 16502318538
+      "reference": 16504206272,
+      "native_compose": 16507906340,
+      "main_test": 16507102794
     },
     "artifact_sha256": {
-      "reference": "b616ca9755946f07a8b6aa79eb3df719abdfc9e9ecde9240444f20a26cc9953c",
-      "native_compose": "eb3dc9c1d0e3d6ed348ce5eba4355d67eb6268ee8f9e14a87b0e25ba3b546dce",
-      "main_test": "182a113fe84d50ff2bc7ab1a98345b319966353b60a3002494f87f81965a39d9"
+      "reference": "1f828ed121f745424a4c0f0228b52a1137cc1d13b8b54a5d19334bdf2710d91f",
+      "native_compose": "e63cd5d4b075f8101809b094c2b12976e95f3b23fbd6cd0f5eca0707735a5210",
+      "main_test": "b7bbeddfe3d9ceae483526a6c59fe2ed38dd3cb3d952c85fe6c39e9ed4cab58a"
     },
-    "artifact_payload_scan": "R500_CONTENT_RECHECK_PASS_LIMITED_SCOPE",
-    "local_gates": "R500_PYTHON_STATIC_GATES_PASS_R499_CTEST_5_5_PASS",
-    "final_image_sbom_grype": "BLOCKED_ENV_NOT_RUN",
+    "artifact_payload_scan": "R524_CONTENT_RECHECK_PASS_LIMITED_SCOPE",
+    "local_gates": "R521_PYTHON_STATIC_GATES_PASS_CTEST_5_5_PASS",
+    "final_image_sbom_grype": "CI_JOB_ADDED_PENDING_NEXT_RUN",
     "enterprise_overall": "PARTIAL"
   },
   "components": [

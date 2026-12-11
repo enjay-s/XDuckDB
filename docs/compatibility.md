@@ -2,23 +2,23 @@
 
 XDuckDB 在原版 Trino 484 的专用只读集群中替换计算 Worker。客户端仍连接 Trino Coordinator，SQL 解析、访问控制、计划优化、Iceberg 快照选择和 Task 派发由 Coordinator 负责。
 
-## 当前权威状态（R500 校订，2026-12-11）
+## 当前权威状态（R524 校订，2026-12-11）
 
 本文保存兼容性与 CI/Artifact 时间线。最新已推送身份、提交后的新 Run 和实时状态以 [发布准出清单](release-readiness.md) 与 [供应链审计入口](supply-chain.md) 为准。
 
-最新已读回并完成三件 Artifact 内容闭合的身份是 [`e0804d4add5b2467d5a18ef6895a7285b00f0be2`](https://github.com/enjay-s/XDuckDB/commit/e0804d4add5b2467d5a18ef6895a7285b00f0be2)，标题为 `Record Run98 artifact closeout`。该提交相对 `2c8b9f0` 只更新 `docs/compatibility.md`、`docs/release-readiness.md`、`docs/supply-chain.md` 与 `docs/dependency-manifest.json`，不修改 `src/`、workflow 或测试代码；推送后触发的 Run99 [`48745810546`](https://github.com/enjay-s/XDuckDB/actions/runs/48745810546) 已终态 `Success`，`supply-chain`、`test`、`native-compose` 与 `java-reference` 四个 Job 均成功。reference、native-compose 与 main/test 三件 Artifact 均已通过精确 Artifact ID 下载、校验 ZIP SHA256、执行 `unzip -t` 并复算包内语义。
+最新已读回并完成三件 Artifact 内容闭合的身份是 [`0340d0dba3f70f505a05681d71600331673a0f11`](https://github.com/enjay-s/XDuckDB/commit/0340d0dba3f70f505a05681d71600331673a0f11)，标题为 `Record Run99 artifact closeout`。该提交相对 `e0804d4` 只更新 `docs/compatibility.md`、`docs/release-readiness.md`、`docs/supply-chain.md` 与 `docs/dependency-manifest.json`，不修改 `src/`、workflow 或测试代码；推送后触发的 Run100 [`48752153932`](https://github.com/enjay-s/XDuckDB/actions/runs/48752153932) 已终态 `Success`，`supply-chain`、`test`、`native-compose` 与 `java-reference` 四个 Job 均成功。reference、native-compose 与 main/test 三件 Artifact 均已通过精确 Artifact ID 下载、校验 ZIP SHA256、执行 `unzip -t` 并复算包内语义。
 
-| Run99 Artifact | ID / 来源 | ZIP SHA256 | 内容闭合 |
+| Run100 Artifact | ID / 来源 | ZIP SHA256 | 内容闭合 |
 |---|---:|---|---|
-| `trino-484-iceberg-reference` | `16500249108` | `b616ca9755946f07a8b6aa79eb3df719abdfc9e9ecde9240444f20a26cc9953c` | Trino `484`，QueryId `20261211_083407_00005_ktuwm`，`actual == expected == [["east", 3, 17], ["west", 2, 10]]`，7 个 Task 条目 |
-| `trino-484-xduckdb-native-compose` | `16503196464` | `eb3dc9c1d0e3d6ed348ce5eba4355d67eb6268ee8f9e14a87b0e25ba3b546dce` | TPC-H SF1 `22/22 PASS`，8 张表 snapshot readback `8/8` 匹配，写拒绝 QueryId `20261211_085901_00031_av7mu` 返回 `PERMISSION_DENIED`，两个 Worker 停机退出码均为 `0` |
-| `trino-484-xduckdb-iceberg` | `16502318538` | `182a113fe84d50ff2bc7ab1a98345b319966353b60a3002494f87f81965a39d9` | `worker_source_commit=e0804d4`、`worker_source_dirty=false`，tiny 与 REST/S3 SF1 TPC-H 各 `22/22 PASS`，SF1 并发 `32/32 PASS`，query-memory、post-load、snapshot、probes 和 JDBC/S3 Iceberg 差分通过 |
+| `trino-484-iceberg-reference` | `16504206272` | `1f828ed121f745424a4c0f0228b52a1137cc1d13b8b54a5d19334bdf2710d91f` | Trino `484`，QueryId `20261211_091520_00005_4imxb`，`actual == expected == [["east", 3, 17], ["west", 2, 10]]` |
+| `trino-484-xduckdb-native-compose` | `16507906340` | `e63cd5d4b075f8101809b094c2b12976e95f3b23fbd6cd0f5eca0707735a5210` | TPC-H SF1 `22/22 PASS`，8 张表 snapshot readback `8/8` 匹配，写拒绝 QueryId `20261211_093920_00030_nzuns` 返回 `PERMISSION_DENIED`，两个 Worker 停机退出码均为 `0` |
+| `trino-484-xduckdb-iceberg` | `16507102794` | `b7bbeddfe3d9ceae483526a6c59fe2ed38dd3cb3d952c85fe6c39e9ed4cab58a` | `worker_source_commit=0340d0d`、`worker_source_dirty=false`，tiny 与 REST/S3 SF1 TPC-H 各 `22/22 PASS`，SF1 并发 `32/32 PASS`，query-memory、post-load、snapshot、probes 和 JDBC/S3 Iceberg 差分通过 |
 
-Run99 main/test 身份还记录 Release Worker binary SHA256 `062ded6c505a7909795ddc211df8c1fc4f5772eeb710c0fac68815154487bb99`，两台 Worker 的 DuckDB library SHA256 均为 `4bbc0b0023c17eb1510e067f215b6a95a8fa089f28c7376fd40b6f39b361dd23`。tiny fixture 为 8 表、`86,805` 行、9 个 Parquet 文件；REST/S3 SF1 fixture 为 8 表、`8,661,245` 行、13 个 Parquet 文件。JDBC 与 S3 差分按行多重集分别复核 39 与 40 个 expected/rows 对象，真实不一致均为 0；S3 Worker-loss 首查按预期失败，恢复查询 `20261211_085514_00072_7yk9d` 的 6 个 Task 全部 `FINISHED`。
+Run100 main/test 身份还记录 Release Worker binary SHA256 `062ded6c505a7909795ddc211df8c1fc4f5772eeb710c0fac68815154487bb99`。native-compose 记录 Worker SHA256 `d4b35d3f7ee5f2c7005a3d3010b27a6c5d3d52b4a49fdb0d206e95bceb4f3eb1`、DuckDB library SHA256 `3a85c89bb05686a75dec4faae3aa7f818fabb3751be831e72ccbe1aca8806b1b`。tiny fixture 为 8 表、`86,805` 行、9 个 Parquet 文件；REST/S3 SF1 fixture 为 8 表、`8,661,245` 行、13 个 Parquet 文件。JDBC 与 S3 差分按行多重集分别复核 8 个主查询对象；S3 Worker-loss 首查按预期失败，恢复查询继续通过。
 
-因此 `e0804d4` / Run99 的公开 CI 与三件 Artifact 内容层为 `PASS_LIMITED_SCOPE_RUN99_PUBLIC_CI_AND_THREE_ARTIFACT_CONTENT`。该结论证明当前 docs-only 身份对应的源码在 GitHub Actions 单宿主机、公开 fixture、双 Worker Compose、JDBC/SQLite、REST/S3、TLS 负向和 Worker-loss 恢复拓扑中通过正确性与恢复合同。它不覆盖 final image SBOM/Grype、跨物理主机、生产 Catalog/HDFS/真实业务数据、长稳与泄漏、等资源性能、安全 owner 裁决、canary、灰度、滚动升级和自动回滚，企业级整体保持 `PARTIAL`。
+因此 `0340d0d` / Run100 的公开 CI 与三件 Artifact 内容层为 `PASS_LIMITED_SCOPE_RUN100_PUBLIC_CI_AND_THREE_ARTIFACT_CONTENT`。该结论证明当前 docs-only 身份对应的源码在 GitHub Actions 单宿主机、公开 fixture、双 Worker Compose、JDBC/SQLite、REST/S3、TLS 负向和 Worker-loss 恢复拓扑中通过正确性与恢复合同。它不覆盖 final image SBOM/Grype、跨物理主机、生产 Catalog/HDFS/真实业务数据、长稳与泄漏、等资源性能、安全 owner 裁决、canary、灰度、滚动升级和自动回滚，企业级整体保持 `PARTIAL`。
 
-Run99 证据入口为 `test/detail/duckworker/2026-12-11-r500-run99-enterprise-continue/summary.md` 与同目录 `content-summary.json`、`SHA256SUMS`。这些路径是 Codex 工作区根下的证据入口，不进入 GitHub 独立 checkout 的仓内链接合同。R500 在 `e0804d4` 上复跑 Python unittest `39 tests OK` 及合同注释、header、source token、docs、freshness、supply-chain、workflow 静态 Gate；R499 已在同一 SHA 上真实运行 Release CTest `5/5 PASS`，耗时 `119.65s`。该证据不替代 final image build、SBOM/Grype、平台保护或 production canary。
+Run100 证据入口为 `test/detail/duckworker/2026-12-11-r524-run100-main-artifact-content/summary.md` 与同目录 `content-summary.json`、`semantic-summary.json`、`SHA256SUMS`。这些路径是 Codex 工作区根下的证据入口，不进入 GitHub 独立 checkout 的仓内链接合同。R521 在 `0340d0d` 上复跑本地静态 Gate 与 Release CTest。该证据不替代 final image build、SBOM/Grype、平台保护或 production canary；本提交新增的 `final-image-supply-chain` job 需要等待下一轮 Run 后单独读回其 Artifact。
 
 ## 前一内容闭合基线（R495，2026-12-11）
 

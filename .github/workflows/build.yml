@@ -260,6 +260,83 @@ jobs:
             test/localrun/ci-native-compose/cases.jsonl
             test/localrun/ci-native-compose/result.json
 
+  final-image-supply-chain:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          persist-credentials: false
+      - name: 构建最终运行镜像并记录身份
+        shell: bash
+        env:
+          IMAGE_TAG: xduckdb-final:${{ github.sha }}
+          OUT_DIR: test/localrun/ci-final-image-supply-chain
+        run: |
+          set -euo pipefail
+          mkdir -p "$OUT_DIR"
+          docker build --build-arg BUILD_JOBS=2 --tag "$IMAGE_TAG" .
+          docker image inspect "$IMAGE_TAG" > "$OUT_DIR/image-inspect.json"
+          docker image inspect --format '{{.Id}}' "$IMAGE_TAG" > "$OUT_DIR/image-id.txt"
+          docker save "$IMAGE_TAG" --output "$OUT_DIR/image.tar"
+          sha256sum "$OUT_DIR/image.tar" > "$OUT_DIR/image-tar.sha256"
+          rm "$OUT_DIR/image.tar"
+          docker run --rm --entrypoint /bin/sh "$IMAGE_TAG" -c \
+            'set -eu
+             id
+             cat /etc/os-release
+             sha256sum /usr/local/bin/xduckdb-local-worker /usr/local/lib/libduckdb.so /usr/local/lib/httpfs.duckdb_extension' \
+            > "$OUT_DIR/runtime-fingerprints.txt"
+          {
+            printf '{\n'
+            printf '  "worker_source_commit": "%s",\n' "$GITHUB_SHA"
+            printf '  "worker_source_dirty": false,\n'
+            printf '  "image_tag": "%s",\n' "$IMAGE_TAG"
+            printf '  "image_id": "%s",\n' "$(cat "$OUT_DIR/image-id.txt")"
+            printf '  "image_tar_sha256": "%s"\n' "$(cut -d' ' -f1 "$OUT_DIR/image-tar.sha256")"
+            printf '}\n'
+          } > "$OUT_DIR/identity.json"
+      - name: 生成最终镜像 SBOM
+        uses: anchore/sbom-action@v0
+        with:
+          image: xduckdb-final:${{ github.sha }}
+          format: spdx-json
+          output-file: test/localrun/ci-final-image-supply-chain/final-image.spdx.json
+          upload-artifact: false
+          dependency-snapshot: false
+      - name: 扫描最终镜像漏洞
+        uses: anchore/scan-action@v6
+        with:
+          image: xduckdb-final:${{ github.sha }}
+          fail-build: false
+          output-format: json
+          output-file: test/localrun/ci-final-image-supply-chain/final-image-grype.json
+      - name: 汇总供应链产物校验和
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd test/localrun/ci-final-image-supply-chain
+          sha256sum image-inspect.json image-id.txt image-tar.sha256 runtime-fingerprints.txt \
+            identity.json final-image.spdx.json final-image-grype.json > SHA256SUMS
+          python3 -m json.tool identity.json >/dev/null
+          python3 -m json.tool image-inspect.json >/dev/null
+          python3 -m json.tool final-image.spdx.json >/dev/null
+          python3 -m json.tool final-image-grype.json >/dev/null
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: trino-484-xduckdb-final-image-supply-chain
+          path: |
+            test/localrun/ci-final-image-supply-chain/identity.json
+            test/localrun/ci-final-image-supply-chain/image-inspect.json
+            test/localrun/ci-final-image-supply-chain/image-id.txt
+            test/localrun/ci-final-image-supply-chain/image-tar.sha256
+            test/localrun/ci-final-image-supply-chain/runtime-fingerprints.txt
+            test/localrun/ci-final-image-supply-chain/final-image.spdx.json
+            test/localrun/ci-final-image-supply-chain/final-image-grype.json
+            test/localrun/ci-final-image-supply-chain/SHA256SUMS
+
   java-reference:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
