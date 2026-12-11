@@ -122,5 +122,34 @@ class RedactStreamTest(unittest.TestCase):
         self.assertEqual("".join(output), "token=[REDACTED_SECRET]\n")
 
 
+class ExistingOutputDirectoryTest(unittest.TestCase):
+    def test_main_accepts_ci_precreated_output_directory(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            output_dir = Path(temporary) / "ci-native-compose"
+            (output_dir / "diagnostics").mkdir(parents=True)
+            original_argv = RUNNER.sys.argv
+            RUNNER.sys.argv = ["run_demo.py", "--output-dir", str(output_dir)]
+            calls = []
+
+            def run(command, **kwargs):
+                calls.append(command)
+                if len(calls) == 1:
+                    raise RUNNER.subprocess.CalledProcessError(1, command)
+                return RUNNER.subprocess.CompletedProcess(command, 0, stdout="", stderr="")
+
+            try:
+                with patch.object(RUNNER.subprocess, "run", side_effect=run):
+                    with self.assertRaises(RUNNER.subprocess.CalledProcessError):
+                        RUNNER.main()
+            finally:
+                RUNNER.sys.argv = original_argv
+
+            self.assertTrue(output_dir.is_dir())
+            self.assertTrue((output_dir / "diagnostics" / "failure.json").is_file())
+            self.assertIn("docker compose build native-a", json.loads(
+                (output_dir / "diagnostics" / "failure.json").read_text()
+            )["stage"])
+
+
 if __name__ == "__main__":
     unittest.main()

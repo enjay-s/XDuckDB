@@ -289,7 +289,8 @@ def main():
     scale = "0.01" if source_schema == "tiny" else "1"
     queries = list(source_queries(TRINO_484, args.trino_source.resolve(), scale)) if args.trino_source else []
     root = args.output_dir.resolve()
-    root.mkdir(parents=True, mode=0o700)
+    # CI 会预先创建 diagnostics 目录，本地排障也可能复用同一输出目录。
+    root.mkdir(parents=True, exist_ok=True)
     project = f"xduckdb-demo-{secrets.token_hex(4)}"
     with socket.socket() as native_listener, socket.socket() as java_listener:
         for listener in (native_listener, java_listener):
