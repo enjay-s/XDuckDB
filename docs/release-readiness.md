@@ -10,7 +10,7 @@
 
 Run87 的公开 CI/Artifact 层在 GitHub Actions 单宿主机和公开 fixture 拓扑中为 `VERIFIED`。它覆盖 tiny/SF1 TPC-H、并发、JDBC/S3 Iceberg 差分、TLS 负向、写拒绝和 Worker-loss 恢复。企业生产替换仍为 `PARTIAL`，因为跨物理主机、生产 Catalog/HDFS/真实数据、长稳泄漏、等资源性能、镜像 SBOM/Grype、灰度回滚和独立 Review 尚未闭合。更早的 Run86 / `b69d2d2`、Run85 / `0ac5929` 和 Run83 / `93faf62` 保留为历史闭合基线。
 
-本轮本地注释合同、workflow 命令、11 个 Python 测试、供应链 manifest、Markdown 相对链接和 `git diff --check` 均通过。注释改动不改变可执行 token；该本地 Gate 不替代当前新提交的精确 SHA CI。
+本轮本地注释合同、workflow 命令、文档链接/HTTP 路由/SVG 合同、21 个 Python 测试、供应链 manifest 和 `git diff --check` 均通过。新增文档合同 Gate 会校验 Markdown 相对链接、反引号内源码路径、`docs/api.md` 与源码路由、出站 client 锚点以及 SVG 自包含/可访问元数据；合同注释已扩展到 46 个高风险入口，并补入 JSON `string_view` 与 `yyjson_val*` 生命周期合同。三个 C++ 头文件相对 `HEAD` 的非注释 token 流逐 token 相同，说明本轮 C++ 变更仅增加合同注释。受控 GCC11 Runtime 的既有 Release CTest 在低争用窗口复跑为 `5/5 PASS`，总耗时 119.36 秒；高负载窗口曾出现第 5 项外层超时但四个内部场景均 PASS，低争用复跑已排除稳定失败。这些本地 Gate 不替代当前新提交的精确 SHA CI。
 
 每次评审必须先记录以下身份，不能用旧 SHA 的成功替代新 SHA：
 
