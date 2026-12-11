@@ -44,28 +44,45 @@ python3 tests/comment_token_audit.py /path/to/before/src /path/to/after/src
 ```sh
 python3 -m unittest tests.contract_comment_audit_test
 python3 tests/contract_comment_audit.py
+python3 -m unittest tests.header_contract_audit_test
+python3 tests/header_contract_audit.py
 python3 -m unittest tests.workflow_command_audit_test
 python3 tests/workflow_command_audit.py
 python3 -m unittest tests.docs_contract_audit_test
 python3 tests/docs_contract_audit.py
+python3 -m unittest tests.doc_freshness_audit_test
+python3 tests/doc_freshness_audit.py
 ```
 
-该检查维护 46 个高风险入口的最小合同词，覆盖协议解码、JSON 视图所有权、Fragment 绑定、HTTP 入站、注册和
+关键词检查当前维护 49 个高风险入口的最小合同词，覆盖协议解码、JSON 视图所有权、Fragment 绑定、HTTP 入站、注册和
 JWT 校验、Exchange peer 白名单、Direct Exchange、Task 状态机、Split 原子准入与完成口径、
 分区绑定、资源/上游错误分类、输出缓冲、DuckDB pipeline、Remote Page、Parquet 扫描和调度器。
 它不要求简单 getter 或纯访问器堆叠长注释，也不能替代代码审查和精确 SHA CI。
 
+[`tests/header_contract_audit.py`](../tests/header_contract_audit.py) 用保守的括号和花括号作用域解析扫描
+`src/**/*.hpp` 中的函数原型，只检查命名空间、类或结构体浅作用域内以分号结束的声明。它把
+`string_view`、DuckDB C API、Page/Chunk/Buffer、HTTP、Task、Pipeline、连接、句柄和高风险动词
+识别为风险入口。当前仓基线为 276 个原型、214 个高风险原型且全部有直接合同或类型级 RAII 合同。
+析构函数、构造函数和删除的复制成员可由紧邻的类型级所有权合同覆盖；内联函数体中的局部变量、
+`if/for/while` 和控制语句不会被误判为原型。新增风险原型时必须在同一变更中补直接合同，或让类型
+注释明确覆盖特殊成员的所有权和删除语义。
+
 文档合同检查使用
-[`tests/docs_contract_audit.py`](../tests/docs_contract_audit.py)，校验仓内 README 和
-`docs/*.md` 的相对链接、Markdown 反引号中的仓库源码路径、`docs/api.md` 与
+[`tests/docs_contract_audit.py`](../tests/docs_contract_audit.py)，校验仓内全部根 Markdown 和
+`docs/**/*.md` 的相对链接、页内与跨文件锚点、根 Markdown H1、`docs/README.md` 页面索引、
+Markdown 反引号中的仓库源码路径、`docs/api.md` 与
 `local_worker.cpp` 的 Trino 路由表、两个出站 HTTP client 入口的文档锚点，以及
 `docs/assets/*.svg` 的 `viewBox`、`title`、`desc`、主题色数量和自包含边界。该检查只证明
 文档、路由和图形合同没有明显漂移，不替代真实 HTTP 回放、Trino 端到端验证或视觉三视口语义验收。
+[`tests/doc_freshness_audit.py`](../tests/doc_freshness_audit.py) 阻止非 canonical 文档把旧 SHA 或
+旧 Run 写成“当前远端 HEAD”；历史证据必须显式标注历史基线，并指向发布准出和供应链两个实时身份 owner。
 
 CI 的 `核对注释 token 审计工具` 步骤还运行
 [`tests/workflow_command_audit.py`](../tests/workflow_command_audit.py) 及其单测。该 guard
 直接解析 `.github/workflows/build.yml` 中由 `python3` 启动的 `tests/*.py` 命令，确认脚本路径
 真实存在，并拒绝 `tests.contract_comment_audit.py` 这类把目录分隔符写成点号的命令。
+CI 同时运行结构性头文件合同审计及其单测，防止关键词目录之外的新增高风险原型漏注释。
+CI 还运行文档新鲜度审计及其单测，防止能力矩阵和第三方声明把历史 CI 身份误写成当前身份。
 
 单文件或目录都可以作为参数。工具退出码 `0` 表示 token 流一致，`1` 表示存在可执行 token
 差异，`2` 表示输入文件集合或词法状态不合法。工具保留普通字符串、字符常量、C++ 编码前缀和原始

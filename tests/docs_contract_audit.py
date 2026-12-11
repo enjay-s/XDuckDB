@@ -107,8 +107,41 @@ PATH_SUFFIXES = (
 
 
 def markdown_files(repo_root: Path) -> list[Path]:
-    """返回文档 Gate 覆盖的根 README 和顶层 docs Markdown。"""
-    return sorted([repo_root / "README.md", *(repo_root / "docs").glob(DOCS_GLOB)])
+    """返回链接合同覆盖的 Markdown 入口。"""
+    return sorted(
+        [
+            *repo_root.glob("*.md"),
+            *(repo_root / "docs").rglob("*.md"),
+        ]
+    )
+
+
+def slugify_heading(heading: str) -> str:
+    """按 GitHub 风格生成页内锚点，保留中文并移除常见标点。"""
+    text = heading.strip().lower()
+    text = re.sub(r"[`*_~\[\](){}>#!？?：:，,。.、；;“”\"'’‘|\\/]", "", text)
+    text = re.sub(r"\s+", "-", text)
+    return re.sub(r"-+", "-", text).strip("-")
+
+
+def heading_anchors(markdown: Path) -> set[str]:
+    """返回 Markdown 标题对应的锚点集合，包含重复标题的 GitHub 序号。"""
+    counts: dict[str, int] = {}
+    for line in markdown.read_text(encoding="utf-8").splitlines():
+        match = re.match(r"^\s{0,3}#{1,6}\s+(.+?)\s*#*\s*$", line)
+        if not match:
+            continue
+        slug = slugify_heading(match.group(1))
+        counts[slug] = counts.get(slug, 0) + 1
+    anchors: set[str] = set()
+    seen: dict[str, int] = {}
+    for slug, count in counts.items():
+        for index in range(count):
+            if index == 0:
+                anchors.add(slug)
+            else:
+                anchors.add(f"{slug}-{index}")
+    return anchors
 
 
 def audit_relative_links(repo_root: Path = DEFAULT_REPO_ROOT) -> tuple[list[str], int]:
@@ -136,6 +169,61 @@ def audit_relative_links(repo_root: Path = DEFAULT_REPO_ROOT) -> tuple[list[str]
             if not resolved.exists():
                 failures.append(f"{markdown.relative_to(repo_root)} -> {target}")
     return failures, relative_link_count
+
+
+def audit_anchor_links(repo_root: Path = DEFAULT_REPO_ROOT) -> tuple[list[str], int]:
+    """检查 Markdown 页内和跨文件锚点是否能解析到真实标题。"""
+    failures: list[str] = []
+    anchor_count = 0
+    anchor_cache: dict[Path, set[str]] = {}
+    for markdown in markdown_files(repo_root):
+        text = markdown.read_text(encoding="utf-8")
+        for raw_target in MARKDOWN_LINK_PATTERN.findall(text):
+            target = raw_target.strip().split()[0].strip("<>")
+            if not target or "#" not in target:
+                continue
+            path_part, anchor = target.split("#", 1)
+            anchor = urllib.parse.unquote(anchor)
+            if not anchor:
+                continue
+            if re.match(r"^[a-z][a-z0-9+.-]*:", target, flags=re.IGNORECASE):
+                continue
+            anchor_count += 1
+            if not path_part:
+                resolved = markdown
+            else:
+                resolved = (markdown.parent / urllib.parse.unquote(path_part)).resolve()
+                if not resolved.is_file():
+                    continue
+            if resolved not in anchor_cache:
+                anchor_cache[resolved] = heading_anchors(resolved)
+            if anchor not in anchor_cache[resolved]:
+                failures.append(f"{markdown.relative_to(repo_root)} -> {target}")
+    return failures, anchor_count
+
+
+def audit_markdown_structure(repo_root: Path = DEFAULT_REPO_ROOT) -> list[str]:
+    """检查顶层 Markdown 都有 H1，且 docs 索引覆盖每个 docs 页面。"""
+    failures: list[str] = []
+    for markdown in sorted(repo_root.glob("*.md")):
+        has_h1 = any(
+            re.match(r"^\s{0,3}#\s+\S", line)
+            for line in markdown.read_text(encoding="utf-8").splitlines()
+        )
+        if not has_h1:
+            failures.append(f"{markdown.relative_to(repo_root)} is missing an H1 heading")
+
+    docs_index = repo_root / "docs" / "README.md"
+    if not docs_index.is_file():
+        failures.append("docs/README.md is missing")
+        return failures
+    index_text = docs_index.read_text(encoding="utf-8")
+    for page in sorted((repo_root / "docs").glob("*.md")):
+        if page.name == "README.md":
+            continue
+        if f"]({page.name})" not in index_text and f"]({page.name}#" not in index_text:
+            failures.append(f"docs/README.md does not index docs/{page.name}")
+    return failures
 
 
 def _inline_path_candidates(raw_code: str) -> list[str]:
@@ -289,10 +377,14 @@ def main(argv: list[str] | None = None) -> int:
 
     repo_root = args.src_root.resolve()
     link_failures, relative_link_count = audit_relative_links(repo_root)
+    anchor_failures, anchor_count = audit_anchor_links(repo_root)
+    structure_failures = audit_markdown_structure(repo_root)
     inline_path_failures, inline_path_count = audit_inline_source_paths(repo_root)
     svg_failures, svg_count = audit_svg_contracts(repo_root)
     failures = (
         link_failures
+        + anchor_failures
+        + structure_failures
         + inline_path_failures
         + audit_api_routes(repo_root)
         + audit_external_client_contracts(repo_root)
@@ -313,6 +405,7 @@ def main(argv: list[str] | None = None) -> int:
         f"markdown={len(markdown_files(repo_root))}",
         f"markdown_links={link_count}",
         f"relative_links={relative_link_count}",
+        f"anchor_links={anchor_count}",
         f"inline_source_paths={inline_path_count}",
         f"routes={len(ROUTE_CONTRACTS)}",
         f"svg={svg_count}",

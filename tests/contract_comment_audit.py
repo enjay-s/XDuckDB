@@ -69,6 +69,11 @@ REQUIREMENTS = (
     ),
     ContractRequirement(
         "server/trino_node.hpp",
+        "TrinoNode",
+        ("构造期", "invalid_argument", "不发起网络"),
+    ),
+    ContractRequirement(
+        "server/trino_node.hpp",
         "announce",
         ("2xx", "Coordinator"),
     ),
@@ -81,6 +86,16 @@ REQUIREMENTS = (
         "server/trino_node.hpp",
         "allows_exchange",
         ("白名单", "回环"),
+    ),
+    ContractRequirement(
+        "task/bigint_join.hpp",
+        "bind",
+        ("nullopt", "调用方", "拒绝"),
+    ),
+    ContractRequirement(
+        "task/scan_task.hpp",
+        "filter_rows",
+        ("VARCHAR 视图", "源数据", "编码或复制"),
     ),
     ContractRequirement(
         "task/scan_task.hpp",
@@ -301,6 +316,7 @@ def find_declaration_line(source: str, symbol: str) -> int | None:
     declaration_patterns = (
         re.compile(r"^\s*(?:template\s*<[^>]*>\s*)?[A-Za-z_][\w:<>,\*\&\s]*?\b" + re.escape(symbol) + r"\s*\("),
         re.compile(r"^\s*(?:explicit\s+)?[A-Za-z_]\w*\s+" + re.escape(symbol) + r"\s*\("),
+        re.compile(r"^\s*(?:explicit\s+)?" + re.escape(symbol) + r"\s*\("),
     )
     for line_number, line in enumerate(source.splitlines(), start=1):
         stripped = line.strip()

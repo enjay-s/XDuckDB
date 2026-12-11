@@ -87,6 +87,16 @@ class WorkflowCommandAuditTest(unittest.TestCase):
         self.assertIn("python3 tests/docs_contract_audit.py", workflow_text)
         self.assertIn("tests.docs_contract_audit_test", workflow_text)
 
+    def test_workflow_runs_header_contract_gate(self) -> None:
+        workflow_text = WORKFLOW_PATH.read_text(encoding="utf-8")
+        self.assertIn("python3 tests/header_contract_audit.py", workflow_text)
+        self.assertIn("tests.header_contract_audit_test", workflow_text)
+
+    def test_workflow_runs_doc_freshness_gate(self) -> None:
+        workflow_text = WORKFLOW_PATH.read_text(encoding="utf-8")
+        self.assertIn("python3 tests/doc_freshness_audit.py", workflow_text)
+        self.assertIn("tests.doc_freshness_audit_test", workflow_text)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -57,6 +57,42 @@ class DocsContractAuditTest(unittest.TestCase):
             self.assertEqual(failures, [])
             self.assertEqual(relative_link_count, 0)
 
+    def test_anchor_link_is_resolved_to_heading(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            docs = root / "docs"
+            docs.mkdir()
+            (root / "README.md").write_text(
+                "# Root\n\n## DuckDB 内存、溢写和 I/O 配置\n",
+                encoding="utf-8",
+            )
+            (docs / "guide.md").write_text(
+                "[io](../README.md#duckdb-内存溢写和-io-配置)\n"
+                "[bad](../README.md#missing-heading)\n",
+                encoding="utf-8",
+            )
+
+            failures, anchor_count = audit.audit_anchor_links(root)
+
+            self.assertEqual(anchor_count, 2)
+            self.assertEqual(len(failures), 1)
+            self.assertIn("missing-heading", failures[0])
+
+    def test_markdown_structure_requires_h1_and_docs_index(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            docs = root / "docs"
+            docs.mkdir()
+            (root / "README.md").write_text("# Root\n", encoding="utf-8")
+            (root / "notes.md").write_text("No H1\n", encoding="utf-8")
+            (docs / "README.md").write_text("# Docs\n", encoding="utf-8")
+            (docs / "guide.md").write_text("# Guide\n", encoding="utf-8")
+
+            failures = audit.audit_markdown_structure(root)
+
+            self.assertTrue(any("notes.md" in item and "H1" in item for item in failures))
+            self.assertTrue(any("guide.md" in item and "docs/README.md" in item for item in failures))
+
     def test_inline_source_paths_are_checked(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -102,6 +138,8 @@ class DocsContractAuditTest(unittest.TestCase):
         self.assertGreater(inline_path_count, 0)
         self.assertEqual(audit.audit_api_routes(), [])
         self.assertEqual(audit.audit_external_client_contracts(), [])
+        self.assertEqual(audit.audit_anchor_links()[0], [])
+        self.assertEqual(audit.audit_markdown_structure(), [])
 
     def test_svg_contract_accepts_accessible_self_contained_diagram(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
