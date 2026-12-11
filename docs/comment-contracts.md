@@ -48,9 +48,9 @@ python3 -m unittest tests.workflow_command_audit_test
 python3 tests/workflow_command_audit.py
 ```
 
-该检查维护 36 个高风险入口的最小合同词，覆盖协议解码、Fragment 绑定、HTTP 入站、注册和
-Direct Exchange、Task 状态机、输出缓冲、DuckDB pipeline、Remote Page、Parquet 扫描和
-调度器。它不要求简单 getter 或纯访问器堆叠长注释，也不能替代代码审查和精确 SHA CI。
+该检查维护 39 个高风险入口的最小合同词，覆盖协议解码、Fragment 绑定、HTTP 入站、注册和
+Direct Exchange、Task 状态机、Split 原子准入、资源/上游错误分类、输出缓冲、DuckDB pipeline、
+Remote Page、Parquet 扫描和调度器。它不要求简单 getter 或纯访问器堆叠长注释，也不能替代代码审查和精确 SHA CI。
 
 CI 的 `核对注释 token 审计工具` 步骤还运行
 [`tests/workflow_command_audit.py`](../tests/workflow_command_audit.py) 及其单测。该 guard
@@ -91,6 +91,9 @@ CTest 仍按风险执行。纯注释提交仍会触发精确 SHA CI，不能把�
 | `exchange::BroadcastBuffer::has_consumer()` / `consumer()` / `push()` / `drained()` | Task 锁内使用；未封口可懒登记消费者，push 失败时页面所有权不转移，drained 必须同时满足最终封口和全部已知消费者关闭。 |
 | `exchange::fetch_remote()` | 同步一次有界 HTTP GET；返回 `RemotePage.body` 归调用方；失败响应先核验 TaskStatus，协议身份不匹配直接抛异常。 |
 | `task::ScanTask` | 对象自身无锁，`TaskEntry::mutex` 是唯一串行点；`timing()` 引用不能跨锁保存；远端 HTTP 等待期间释放状态锁。 |
+| `task::SplitQueue::apply()` | 整批先校验再原子提交；sequence 相同但内容不同、同批重复、未知来源或封口后新增均抛错；函数只改队列元数据，不执行 split。 |
+| `task::ResourceLimitExceeded` | `Kind` 必须区分 Worker Exchange、DuckDB 内存/spill、上游 Exchange/spill；消息只含脱敏原因，HTTP 层据此映射 Trino 错误码。 |
+| `exchange::UpstreamTaskFailure` | 只有核验 task ID、实例和 `FAILED/FAILING` 终态后才能构造；保留原始错误名，网络重试和协议不匹配不能伪装成上游权威失败。 |
 | `engine::QueryPipeline` | 连接由外部持有且晚于 pipeline；`output()` 的字符串视图只在当前 chunk/下一次推进前有效。 |
 | `engine::RemotePageStream` | `State` 持有响应 body 和页视图；DuckDB 执行与取页替换通过状态锁协调；析构前不得仍有 DuckDB 读取。 |
 | `engine::RemotePageStream::waiting()` / `retained_page_bytes()` / `work()` | 分别返回等待点、body 字节和累计处理计时的锁内快照；`work()` 不含 HTTP 传输等待。 |

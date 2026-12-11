@@ -207,6 +207,21 @@ REQUIREMENTS = (
         "stop",
         ("丢弃尚未开始", "join"),
     ),
+    ContractRequirement(
+        "task/split_queue.hpp",
+        "apply",
+        ("整批校验", "原子", "不执行 split"),
+    ),
+    ContractRequirement(
+        "task/resource_limit.hpp",
+        "ResourceLimitExceeded",
+        ("资源 owner", "脱敏", "错误码"),
+    ),
+    ContractRequirement(
+        "exchange/upstream_task_failure.hpp",
+        "UpstreamTaskFailure",
+        ("task ID", "实例", "REMOTE_TASK_ERROR"),
+    ),
 )
 
 
@@ -258,7 +273,8 @@ def find_declaration_line(source: str, symbol: str) -> int | None:
             continue
         if any(pattern.search(line) for pattern in declaration_patterns):
             return line_number
-    if symbol in {"ScanTask", "ResultBuffer", "BroadcastBuffer", "QueryPipeline", "RemotePageStream", "ParquetScan", "Executor"}:
+    if symbol in {"ScanTask", "ResultBuffer", "BroadcastBuffer", "QueryPipeline", "RemotePageStream",
+                  "ParquetScan", "Executor", "ResourceLimitExceeded", "UpstreamTaskFailure"}:
         for line_number, line in enumerate(source.splitlines(), start=1):
             if re.search(r"^\s*(?:class|struct)\s+" + re.escape(symbol) + r"\b", line):
                 return line_number

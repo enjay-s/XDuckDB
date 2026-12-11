@@ -5,7 +5,8 @@
 
 namespace xduckdb::exchange {
 
-// 上游 Task 已返回稳定的 Trino TaskFailure 分类。
+// 上游 Task 已返回稳定的 Trino TaskFailure 分类。构造前必须核验 task ID、实例和终态状态，
+// 并保留原始 error name；message 只保存脱敏诊断，供下游映射错误码而不复制完整上游报文。
 // 下游 RemoteSource 必须保留原始错误码，避免用普通传输异常覆盖首个根因。
 //
 // 该异常只保存经过 task ID、实例和终态状态核验的错误名与脱敏消息。

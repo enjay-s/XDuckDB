@@ -5,7 +5,8 @@
 
 namespace xduckdb::task {
 
-// 资源超限异常。kind 标识资源 owner，message 只保存脱敏原因，供 TaskStatus 和指标映射。
+// 资源超限异常。kind 标识资源 owner（Worker Exchange、DuckDB 内存/spill 或上游 Exchange/spill），
+// message 只保存脱敏原因，供 TaskStatus、Trino 错误码和指标分类映射，不记录凭据或完整查询数据。
 class ResourceLimitExceeded : public std::runtime_error {
 public:
     // kind 用于把异常映射到 Worker 的可观测错误码和运维分类。

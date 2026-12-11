@@ -23,8 +23,9 @@ public:
     // 由已验证的 Fragment 提供允许输入的节点集合。一个队列对应一个 Task 实例。
     explicit SplitQueue(std::unordered_set<std::string> sources);
 
-    // 整批校验后应用。跨更新重复提交相同 sequence 和内容只登记一次。
-    // 首包必须带 Fragment，已封口节点仍接受同一 split 的重放。
+    // 整批校验后原子应用：先验证来源、sequence、内容和封口状态，再提交 seen/work。
+    // 跨更新重复提交相同 sequence 和内容只登记一次；函数不执行 split，也不处理已弹出工作。
+    // 首包必须带 Fragment，已封口节点仍接受同一 split 的幂等重放。
     void apply(const protocol::TaskUpdate& update);
     // 取出一个待执行 split；队列空时返回 nullopt，不代表输入已经封口。
     std::optional<WorkItem> try_pop();

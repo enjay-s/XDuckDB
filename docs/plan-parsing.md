@@ -68,6 +68,31 @@ DuckWorker 参考 Trino 计划解析中常见的 PlanNode、Expression、Functio
 
 这个结构使新增能力可以沿“真实计划样本 -> 签名绑定 -> 执行合同 -> Page 对照”扩展，而不是只增加一个按名称分发的 Parser。
 
+## 函数级入口索引
+
+下表把分类目录映射到当前代码中的真实入口。新增能力时应先改对应层，再让执行层消费长期计划模型。
+
+| 分类 | 真实入口 | 输入和所有权 | 输出或职责 |
+|---|---|---|---|
+| HTTP 接收 | `server::serve_local()` | HTTP body、路径、认证头和 Task 注册表 | 路由、JWT、Task 准入、状态和结果响应。 |
+| TaskUpdate 解码 | `protocol::decode_iceberg_task_update()` | `string_view` JSON，只在调用内有效 | 自有 `TaskUpdate`，复制 Fragment、split 和凭据形态字段。 |
+| Task 读计划 | `task::read_plan()` | 首包 `string_view` 和 Catalog 配置 | 先解 TaskUpdate，再把已复制 Fragment 交给 Fragment 绑定。 |
+| Split 准入 | `task::SplitQueue::apply()`、`try_pop()` | 已解码的 `TaskUpdate` 和 Fragment 来源集合 | 整批校验、sequence 去重、封口检查和待执行队列；已弹出项由 Task 跟踪。 |
+| Fragment 总绑定 | `plan::decode_bigint_scan_plan()` | 已复制的 Fragment 字符串 | `BigintScanPlan`，统一分派节点、布局和分区合同。 |
+| 输出布局和排序 | `detail::output_buckets()`、`hash_channels()`、`sort_keys()`、`remote_projection()` | Fragment JSON 视图和输出符号布局 | 输出桶、HASH 通道、SortKey 和 RemoteSource 投影。 |
+| Limit / TopN | `detail::decode_limit()`、`decode_top_n()` | Limit/TopN JSON、输出布局和符号名 | 行数、排序键、分区要求和最终通道映射。 |
+| Scan | `detail::bind_scan()`、`decode_scan_domain()`、`read_only_iceberg_handle()` | TableScan JSON、字段布局和 Catalog 授权 | Iceberg 字段、split 投影、扫描域和只读 Catalog 身份。 |
+| Aggregation | `detail::decode_grouped_aggregation()`、`decode_decimal_sum()`、`bind_bigint_aggregation()`、`aggregate_outputs()` | Aggregation JSON、输入输出布局 | PARTIAL/FINAL 聚合计划、状态类型和输出通道。 |
+| Join | `detail::bind_join()`、`join_outputs()`、`join_exchange_layout()`、`bind_null_aware_anti_join()` | Join JSON、左右布局和剩余谓词 | Join 键、侧别、广播约束、输出通道和 residual。 |
+| Window | `detail::bind_window()` | Window JSON、分区和排序布局 | 窗口函数、帧、分区完整性和输出投影。 |
+| Expression | `detail::decode_expression()`、`bind_projection()`、`expression_type()` | `yyjson_val*`、声明类型、输入通道和 Project scope | 复制常量后的 `ScalarExpression` 和输出投影；JSON 视图不逃逸。 |
+| Scalar function | `detail::decode_scalar_call()`、`like_filter()` | call JSON、Trino 签名和参数布局 | 标量表达式或可下推 LIKE 约束。 |
+| Aggregate function | `detail::aggregate_call()`、`aggregate_output_type()` | AggregationFunction JSON 和 partial 标志 | `AggregateCall` 中间态、输入/结果类型和状态布局。 |
+| Operator | `detail::bind_binary_operator()`、`scan_column_comparison()` | `$operator$...` ID、左右类型和 DECIMAL 精度 | 二元表达式或可下推的列间比较。 |
+| Type mapping | `detail::scan_type()`、`block_type()`、`numeric_block()` | Trino/Iceberg 类型名和 Block 数据 | 扫描类型、物理 Block 类型和拥有数据的数值列。 |
+| Page 编码 | `protocol::encode_projection()`、`decode_projection()`、`encode_bigint_pages()` | 长期列模型或 Page body | Trino Page/Block 字节和 framing。 |
+| 执行 lowering | `ScanTask::step()`、`ScanTask::step_join_pipeline()`、`QueryPipeline::step()` | `BigintScanPlan`、split 和运行时连接 | DuckDB pipeline、专用算子、结果页和 Task 状态。 |
+
 ## Fragment 顶层分派
 
 `decode_bigint_scan_plan()` 先读取 `outputPartitioningScheme`、`outputLayout`、`partitioning.handle.function` 和 `bucketToPartition`，然后才看根节点。这样节点绑定器一开始就能知道输出是 `SINGLE`、`HASH`、`ROUND_ROBIN` 还是 `BROADCAST`。
