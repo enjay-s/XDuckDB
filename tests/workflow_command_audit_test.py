@@ -97,6 +97,11 @@ class WorkflowCommandAuditTest(unittest.TestCase):
         self.assertIn("python3 tests/doc_freshness_audit.py", workflow_text)
         self.assertIn("tests.doc_freshness_audit_test", workflow_text)
 
+    def test_workflow_runs_final_image_grype_gate(self) -> None:
+        workflow_text = WORKFLOW_PATH.read_text(encoding="utf-8")
+        self.assertIn("python3 tests/final_image_grype_gate.py", workflow_text)
+        self.assertIn("test/localrun/ci-final-image-supply-chain/final-image-grype.json", workflow_text)
+
 
 if __name__ == "__main__":
     unittest.main()

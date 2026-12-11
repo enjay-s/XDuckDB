@@ -323,6 +323,8 @@ jobs:
           python3 -m json.tool image-inspect.json >/dev/null
           python3 -m json.tool final-image.spdx.json >/dev/null
           python3 -m json.tool final-image-grype.json >/dev/null
+      - name: 阻断最终镜像 Critical/High 漏洞
+        run: python3 tests/final_image_grype_gate.py test/localrun/ci-final-image-supply-chain/final-image-grype.json
       - uses: actions/upload-artifact@v4
         if: always()
         with:
