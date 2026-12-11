@@ -2,23 +2,23 @@
 
 XDuckDB 在原版 Trino 484 的专用只读集群中替换计算 Worker。客户端仍连接 Trino Coordinator，SQL 解析、访问控制、计划优化、Iceberg 快照选择和 Task 派发由 Coordinator 负责。
 
-## 当前权威状态（R449 校订，2026-12-11）
+## 当前权威状态（R455 校订，2026-12-11）
 
 本文保存兼容性与 CI/Artifact 时间线。最新已推送身份、提交后的新 Run 和实时状态以 [发布准出清单](release-readiness.md) 与 [供应链审计入口](supply-chain.md) 为准。
 
-已绑定并完成复算的最新身份是 [`abeb8e3316faae184d99a9ce1ff9d55646e03d85`](https://github.com/enjay-s/XDuckDB/commit/abeb8e3316faae184d99a9ce1ff9d55646e03d85)，标题为 `Document Run93 artifact closeout`。该提交只更新仓内文档，Run94 [`48718331068`](https://github.com/enjay-s/XDuckDB/actions/runs/48718331068) 已读回四个 Job 全部成功。三件 Artifact 均已下载、校验 ZIP SHA256 与页面 digest、执行 `unzip -t` 并复算包内关键内容。
+最新远端身份是 [`c945e3510d3ce7d643e6e427e16c158350e711af`](https://github.com/enjay-s/XDuckDB/commit/c945e3510d3ce7d643e6e427e16c158350e711af)，标题为 `Record Run94 closeout and artifact evidence`。该提交只更新仓内文档，Run95 [`48722654917`](https://github.com/enjay-s/XDuckDB/actions/runs/48722654917) 已终态成功；reference、native-compose 与 main/test 三件 Artifact 均已下载、校验 ZIP SHA256 与页面 digest、执行 `unzip -t` 并复算包内关键内容。
 
-| Artifact | ID | ZIP SHA256 | 内容闭合 |
+| Run95 Artifact | ID | ZIP SHA256 | 内容闭合 |
 |---|---:|---|---|
-| `trino-484-iceberg-reference` | `16489765048` | `6b624c7be0b0684389050d079f08f61ba0aef5b14e9f96175fcf76c730f49f52` | Trino `484`，QueryId `20261211_050906_00005_eg6et`，`actual == expected == [["east", 3, 17], ["west", 2, 10]]` |
-| `trino-484-xduckdb-native-compose` | `16489818051` | `3f0adcdc21911fea8114476f5de86ea57e96e4a03567354fe8abddaf8b308e67` | TPC-H SF1 `22/22 PASS`，8 表 snapshot readback 全匹配，写拒绝为 `PERMISSION_DENIED` |
-| `trino-484-xduckdb-iceberg` | `16490522251` | `2d25f4173a40265a25123a4c0a79419cb203c315af45276b3f5d3f07d0826144` | `worker_source_commit=abeb8e3`、`worker_source_dirty=false`，tiny 与 REST/S3 SF1 TPC-H 各 `22/22 PASS`，并发 `32/32 PASS`，query-memory、post-load、8/8 snapshot 和 JDBC/S3 Iceberg 差分通过 |
+| `trino-484-iceberg-reference` | `16489979577` | `b2553bb8ef5c595c044c49673059b65e7aa37f642ed5d4103428192dcf2abcd7` | Trino `484`，QueryId `20261211_054330_00007_tq4cs`，`actual == expected == [["east", 3, 17], ["west", 2, 10]]` |
+| `trino-484-xduckdb-native-compose` | `16492675245` | `f121ba0240daebdfce3de067011429fd728b862aee13f718165bac7374a25639` | TPC-H SF1 `22/22 PASS`，8 张表 `8,661,245` 行，13 个 Parquet 文件，8 张表 snapshot readback 全匹配，写拒绝为 `PERMISSION_DENIED` |
+| `trino-484-xduckdb-iceberg` | `16492493602` | `cc7483a1b34e09bb994efe4aa65d4bff1f2ab25e36f4e27e51cc4b674e3ed979` | `worker_source_commit=c945e35`、`worker_source_dirty=false`，tiny 与 REST/S3 SF1 TPC-H 各 `22/22 PASS`，SF1 并发 `32/32 PASS`，query-memory、post-load、snapshot、probes 和 JDBC/S3 Iceberg 差分通过 |
 
-因此 `abeb8e3` / Run94 的公开 CI 与三件 Artifact 内容层为 `PASS_LIMITED_SCOPE_RUN94_PUBLIC_CI_AND_THREE_ARTIFACT_CONTENT`。该结论证明当前 docs-only 身份对应的源码在 GitHub Actions 单宿主机、公开 fixture、双 Worker Compose 和 REST/S3 拓扑中通过正确性与恢复合同。它不覆盖 final image SBOM/Grype、跨物理主机、生产 Catalog/HDFS/真实业务数据、长稳与泄漏、等资源性能、安全 owner 裁决、canary、灰度、滚动升级和自动回滚，企业级整体保持 `PARTIAL`。
+因此 `c945e35` / Run95 的公开 CI 与三件 Artifact 内容层为 `PASS_LIMITED_SCOPE_RUN95_PUBLIC_CI_AND_THREE_ARTIFACT_CONTENT`。该结论证明当前 docs-only 身份对应的源码在 GitHub Actions 单宿主机、公开 fixture、双 Worker Compose 和 REST/S3 拓扑中通过正确性与恢复合同。它不覆盖 final image SBOM/Grype、跨物理主机、生产 Catalog/HDFS/真实业务数据、长稳与泄漏、等资源性能、安全 owner 裁决、canary、灰度、滚动升级和自动回滚，企业级整体保持 `PARTIAL`。
 
-Run93 / [`f0d0de356e636eaa0a05a2b60ef07035aeacd3d1`](https://github.com/enjay-s/XDuckDB/commit/f0d0de356e636eaa0a05a2b60ef07035aeacd3d1) 仍是最近一个完整闭合的产品代码身份，其 Run93 [`48713677606`](https://github.com/enjay-s/XDuckDB/actions/runs/48713677606) 与三件 Artifact 结论保留为相邻基线。R439 文档提交 `abeb8e3` 不改变产品源码，但其 Run94 已单独完成终态和 Artifact 绑定，不能把 Run93 或 Run94 的结论迁移给后续新文档提交。
+Run95 证据入口为 `test/detail/duckworker/2026-12-11-r450-run95-reference-artifact-content/summary.md`、`test/detail/duckworker/2026-12-11-r452-run95-native-artifact-content/summary.md` 与 `test/detail/duckworker/2026-12-11-r455-run95-main-artifact-content/summary.md`。Run94 三件 Artifact 证据入口为 `test/detail/duckworker/2026-12-11-r441-run94-verified-wait/summary.md`、`test/detail/duckworker/2026-12-11-r445-run94-native-artifact-content/summary.md` 和 `test/detail/duckworker/2026-12-11-r447-run94-main-artifact-content/summary.md`。
 
-证据入口为 `test/detail/duckworker/2026-12-11-r441-run94-verified-wait/summary.md`、`test/detail/duckworker/2026-12-11-r445-run94-native-artifact-content/summary.md` 和 `test/detail/duckworker/2026-12-11-r447-run94-main-artifact-content/summary.md`。
+R456 复查确认 final image/SBOM/Grype 与平台保护仍未闭合，证据入口为 `test/detail/duckworker/2026-12-11-r456-run95-final-image-platform-recheck/summary.md`。
 
 ## 前一失败状态（R423 校订，2026-12-11）
 
