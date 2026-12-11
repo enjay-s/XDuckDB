@@ -45,7 +45,9 @@ public:
     ScanAggregationPipeline(duckdb_connection connection, const iceberg::Split& split,
                             const plan::BigintScanPlan& input, const plan::PartitionValues& partitions,
                             const ScanAggregationPlan& plan);
+    // Pipeline 持有外部连接、plan 引用和内部 DuckDB 查询状态，禁止复制和转移所有权。
     ScanAggregationPipeline(const ScanAggregationPipeline&) = delete;
+    // 复制赋值会破坏连接和 pipeline 的唯一所有权，因此同样禁止。
     ScanAggregationPipeline& operator=(const ScanAggregationPipeline&) = delete;
 
     // 推进一次扫描聚合；SQL 尚未提交时先完成准备和流式执行。

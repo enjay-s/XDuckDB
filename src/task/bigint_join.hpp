@@ -47,6 +47,10 @@ struct JoinPipelinePlan {
     bool materializes(std::size_t channel) const { return materialize_broadcasts && sources.at(channel).broadcast; }
     // 返回同一 Task 连接内唯一的广播临时表名；channel 来自已绑定来源，不接受外部 SQL 标识符。
     static std::string broadcast_table_name(std::size_t channel);
+    // 将已解码的 BigintScanPlan 绑定为自包含 SQL、来源通道和输出布局。
+    // plan 只在调用期间读取，返回值复制所需布局和通道；不支持的 Join/聚合形态或布局越界返回 nullopt。
+    // unique_id_base 只用于生成去重投影中的稳定唯一 ID；partial/final 标记必须与 Fragment 阶段一致。
+    // 该函数不执行 SQL、不创建连接或 RemoteSource，也不抛绑定异常；调用方负责把 nullopt 分流为计划拒绝。
     static std::optional<JoinPipelinePlan> bind(const plan::BigintScanPlan& plan, bool partial_aggregation = false,
                                                std::int64_t unique_id_base = 0, bool final_aggregation = false);
 };

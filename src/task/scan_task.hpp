@@ -302,6 +302,9 @@ private:
     void publish_groups();
     // 消费旧 BIGINT 扫描路径的一页数据，完成过滤、聚合或直接输出。
     void consume_bigint_scan(const protocol::BigintPage& page);
+    // 按 ScanDomain 和可选表达式选择行并投影指定通道。
+    // 返回值拥有定长列和行索引，但 VARCHAR 视图可能借用输入 rows 或当前 DuckDB chunk；
+    // 调用方必须在源数据和当前 step 周期内编码或复制，不能跨推进保存。
     static iceberg::ProjectedRows filter_rows(const iceberg::ProjectedRows& rows,
                                                const std::optional<plan::ScalarExpression>& filter,
                                                const std::vector<plan::ScanDomain>& constraints = {},

@@ -19,6 +19,10 @@ struct TlsConfig {
 // 该对象在进程启动后不可变，可被 HTTP 线程和 Exchange 线程并发读取。
 class TrinoNode {
 public:
+    // 构造期校验端口、节点名、环境名、共享密钥、IPv4 地址、TLS 三件套和 peer 白名单。
+    // shared_secret 与 exchange_peers 只在调用期间使用，构造后复制字符串并派生固定 HMAC 密钥；
+    // TlsConfig 按值取得所有权。任意配置非法都抛 std::invalid_argument，且不发起网络请求。
+    // 成功构造后对象不可变，发布给其他线程后可并发调用 const 方法。
     TrinoNode(int coordinator_port, std::string node_id, std::string environment,
               std::string_view shared_secret, std::string coordinator_host = "127.0.0.1",
               std::string worker_host = "127.0.0.1", std::string_view exchange_peers = {}, TlsConfig tls = {});
