@@ -14,15 +14,20 @@ BLOCKING_SEVERITIES = {"Critical", "High"}
 
 
 def iter_matches(report: object) -> Iterable[dict[str, object]]:
-    """返回 Grype JSON 中的 matches 列表。"""
+    """返回 Grype JSON 中的 matches 列表。
+
+    契约要求每条 match 都是对象。裸 null、字符串或数字会使报告结构不完整，
+    调用方必须按报告损坏处理，不能把它们静默跳过。
+    """
     if not isinstance(report, dict):
         raise ValueError("Grype report must be a JSON object")
     matches = report.get("matches")
     if not isinstance(matches, list):
         raise ValueError("Grype report missing matches array")
     for match in matches:
-        if isinstance(match, dict):
-            yield match
+        if not isinstance(match, dict):
+            raise ValueError("Grype match entry must be a JSON object")
+        yield match
 
 
 def summarize_blockers(report_path: Path) -> tuple[Counter[str], list[str]]:

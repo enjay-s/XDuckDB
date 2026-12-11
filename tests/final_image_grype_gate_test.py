@@ -106,6 +106,23 @@ class FinalImageGrypeGateTest(unittest.TestCase):
         self.assertEqual(result.returncode, 2)
         self.assertIn("missing an artifact object", result.stderr)
 
+    def test_rejects_non_object_match_entry(self) -> None:
+        for malformed_match in (None, "CVE-TEST", 7):
+            with self.subTest(malformed_match=malformed_match):
+                with tempfile.TemporaryDirectory() as temporary:
+                    report = Path(temporary) / "grype.json"
+                    write_report(report, [malformed_match])  # type: ignore[list-item]
+                    result = subprocess.run(
+                        [sys.executable, str(TESTS_DIR / "final_image_grype_gate.py"), str(report)],
+                        text=True,
+                        stdout=subprocess.PIPE,
+                        stderr=subprocess.PIPE,
+                        check=False,
+                    )
+
+                self.assertEqual(result.returncode, 2)
+                self.assertIn("Grype match entry must be a JSON object", result.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()
