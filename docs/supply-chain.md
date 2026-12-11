@@ -8,7 +8,7 @@
 | 项 | 当前身份 |
 |---|---|
 | XDuckDB 供应链人工核对基线 | `main@82cec68ecef6d3be9b6b829a154fc31ed6edb197`（历史审计基线） |
-| XDuckDB 当前远端 HEAD | `main@b69d2d28acc1edd2953c9377873fa28c3ef1ac07`（`Document Run85 progression and local gates`；R348 读回本地 `HEAD`、`origin/main` 与真实远端 `refs/heads/main` 一致。该提交相对 `0ac5929` 只修改仓内 Markdown；相对 `93faf62`，不修改 `Dockerfile`、`.dockerignore`、`CMakeLists.txt`、`cmake/`、`src/`、`third_party/duckdb`、`.github/workflows`、`deploy/` 或 `tests/`。它触发 Run86 [`48649864269`](https://github.com/enjay-s/XDuckDB/actions/runs/48649864269)，R348 公开 Run 页面仍为 `In progress`；Job 页面显示 `supply-chain` 与 `java-reference` 已 completed/success，`test` step 1-9 已 success 且当前 step 10 `只读 JDBC Iceberg 差分` 正在运行，`native-compose` 仍在 step 4 `从 Dockerfile 构建并验证双 Worker Compose`。reference Artifact 保持可下载，ZIP SHA256 `564ae07ad1da83a6a819d55ae3661840bbc35e49fba78fab25282aa74b23381a`，包内 QueryId `20261210_211949_00005_c4r27` 的 `actual == expected`；native-compose 和 main Artifact 仍 HTTP `404` 且不是 ZIP。Docker client `20.10.24` 存在但 daemon 仍不可连接；R322 下载的 `syft v1.57.2`、`grype v0.104.1` 与 Grype DB `v6.1.10` 可用但不能扫描最终镜像。当前 HEAD reference 层为 `PASS_LIMITED_SCOPE`，完整 CI / Artifact 层仍为 `PARTIAL/RUNNING`，final image SBOM/Grype 仍为 `BLOCKED_ENV/NOT_RUN`。上一提交 `0ac5929` 的 Run85 [`48646210504`](https://github.com/enjay-s/XDuckDB/actions/runs/48646210504) 已由 R341 完成四 Job 和三件 Artifact 内容闭合，但不能替代当前文档 SHA 的 Run86；更早 `93faf62` 的 Run83 [`48636879043`](https://github.com/enjay-s/XDuckDB/actions/runs/48636879043) 同样闭合。最终镜像供应链和生产门禁仍为 `PARTIAL`，详见[当前 Run83 闭合](#r320-run83-三件-artifact-与整-run-终态闭合)） |
+| XDuckDB 当前远端 HEAD | `main@5fea76e8d37a4fb4e38968c82908790043399671`（`docs: close Run85 artifact evidence`；R350/R363 读回本地 `HEAD`、`origin/main` 与真实远端 `refs/heads/main` 一致。该提交相对 `b69d2d2` 只修改仓内 Markdown；相对 `93faf62`，不修改 `Dockerfile`、`.dockerignore`、`CMakeLists.txt`、`cmake/`、`src/`、`third_party/duckdb`、`.github/workflows`、`deploy/` 或 `tests`。它触发 Run87 [`48654970227`](https://github.com/enjay-s/XDuckDB/actions/runs/48654970227)，R363 在 2026-12-11 06:24 CST 确认整 Run `Success`，`supply-chain`、`java-reference`、`test`、`native-compose` 四 Job 均成功。三件 Artifact ID `16460450711`、`16461348987`、`16462182032` 的 ZIP SHA256 分别为 `078193e74a0907a4a5107bd8cc4f10bb2ce06e6ebb606e65725e935f32d70241`、`cd0511482adc6510c4b55d2e98c7b0516eb2470f56abec03b8fa4fde62269766`、`d8faddd13bb5a3e8433bbbcbf6903c205d8aaf59c2cb2416f0ad18ee970ec15b`，均匹配 Run 页面 digest、`unzip -t` PASS 且包内合同复算通过。主 Artifact identity 绑定 `5fea76e`、`worker_source_dirty=false`。Docker client `20.10.24` 存在但 daemon 仍不可连接；R322 下载的 `syft v1.57.2`、`grype v0.104.1` 与 Grype DB `v6.1.10` 可用但不能扫描最终镜像。当前 HEAD 的公开 CI 与三件 Artifact 内容层为 `PASS_LIMITED_SCOPE`；最终镜像 SBOM/Grype 仍为 `BLOCKED_ENV/NOT_RUN`，企业生产供应链和跨主机验收仍为 `PARTIAL`。工作区证据路径为 `test/detail/duckworker/2026-12-11-r363-run87-main-artifact-closeout/summary.md`） |
 | Run83 reference Artifact | ID `16452705029`；ZIP SHA256 `424638d1a94c573038f1212db1538803ba3c085f1c21e25165ca65410953c90b` |
 | Run83 main Artifact | ID `16454037636`；ZIP SHA256 `d26e20c7afae06344a4e2d2f985be40a2fc9a345115673637c137102c853f0a0`；包内 `worker_source_dirty=false` |
 | Run83 native-compose Artifact | ID `16453751508`；ZIP SHA256 `8d45ea2261e95b155a921584a39f51b63ba644f111d4035d69a5a75c6104136a` |
@@ -19,6 +19,31 @@
 | Trino 协议和测试基线 | `484@e2d50bb733e193607c44be84ad80ce2430ba1d01` |
 | DuckDB 子模块 | `v2.0.0@d54cbbe3df17e8e5ce68312f483b4155836112aa` |
 | Docker base image | `ubuntu:24.04@sha256:261d8cb462e9e7dba34577fd5e443220b1d9cc650157958bbab4523a5c5124e2` |
+
+R361 续查 Run87：R360 后置 Gate 已补跑通过，包含 R360 JSON、checksum、diff-check、4 文档链接检查和
+`code/duckdb-worker` 供应链清单测试。Run87 公开页面仍未观察到终态；reference ZIP GET 仍为
+HTTP `200` / SHA256 `078193e74a0907a4a5107bd8cc4f10bb2ce06e6ebb606e65725e935f32d70241`，与 R352
+已校验内容一致；`trino-484-xduckdb-native-compose.zip` 与 `trino-484-xduckdb-iceberg.zip` 仍为
+HTTP `404` HTML，分别为 `acd78cb470fc416dc3a0ac81167928f9f131b767125a9a654c11e35f2675ca55` 和
+`25b5ea352b626403a102254f23ed493d20ee7ee4be814e92d51ee6a4a1697c20`。REST API 仍为匿名
+rate limit HTTP `403`，本机 `gh` 不是 GitHub CLI。当前供应链与企业门禁仍为 `PARTIAL`，工作区证据路径为
+`test/detail/duckworker/2026-12-11-r361-run87-post-r360-gates-and-artifact-probe/summary.md`。
+
+R362 续查 Run87：Artifact ID `16462182032` 的 `trino-484-xduckdb-native-compose` 已可下载并完成内容
+闭合，ZIP SHA256 `d8faddd13bb5a3e8433bbbcbf6903c205d8aaf59c2cb2416f0ad18ee970ec15b` 与 Run 页面
+digest 一致，`unzip -t` PASS；包内 TPC-H q01-q22 `22/22 PASS`，`397` 个 case 内 Task 全部
+`FINISHED`，demo 6 个 Native Task 全 `FINISHED`，写拒绝为 `PERMISSION_DENIED`，双 Worker runtime
+指纹一致，8 表 snapshot 回读一致。该结果把当前 HEAD native-compose Artifact 内容层提升为
+`PASS_LIMITED_SCOPE`，但不替代主链路 `trino-484-xduckdb-iceberg` Artifact、整 Run 终态或最终镜像
+SBOM/Grype；当前供应链与企业门禁仍为 `PARTIAL`。工作区证据路径为
+`test/detail/duckworker/2026-12-11-r362-run87-native-compose-artifact-content/summary.md`。
+
+R363 完成 Run87 终态和三件 Artifact 全量闭合：公开 Run 状态为 `Success`，四个 Job 均成功；主链路
+Artifact ID `16461348987` 的 ZIP SHA256 `cd0511482adc6510c4b55d2e98c7b0516eb2470f56abec03b8fa4fde62269766`
+与页面 digest 一致。主包复算 tiny/SF1 TPC-H 各 `22/22 PASS`、SF1 并发 `32/32 PASS`，JDBC/S3
+Iceberg 差分、TLS、写拒绝和 Worker 恢复合同通过；identity 明确绑定 `5fea76e` 且 dirty=false。
+精确 SHA 的公开 CI/Artifact 层改判 `PASS_LIMITED_SCOPE`，最终镜像 SBOM/Grype 与生产供应链验收仍未闭合。工作区证据路径为
+`test/detail/duckworker/2026-12-11-r363-run87-main-artifact-closeout/summary.md`。
 
 `82cec68` 是 R56 供应链审计和 SPDX seed 的历史固定基线，不表示当前代码 HEAD。依赖版本、
 digest 和漏洞证据可以继续由该清单追踪，但 Run72 的 CI/Artifact 结论只直接绑定

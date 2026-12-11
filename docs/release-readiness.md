@@ -6,9 +6,11 @@
 
 当前状态是 `PARTIAL`。DuckWorker 已能在冻结的 Trino 484 专用只读集群中承担多数 TPC-H 和 Iceberg v2/Parquet 查询形态，并具备 TaskUpdate、Direct Exchange、Page 编解码、结果缓冲、HTTPS、停机排空和故障分类合同。公开 CI、Artifact、本地 CTest 和差分证据可以证明特定 SHA 在特定测试拓扑中的行为，不能替代生产环境的跨主机、数据规模、长稳、安全和回滚验收。
 
-已完整闭合的最新公开 CI 身份是 `main@0ac5929d06e58710ee3da790035716cf91c08b7c` 的 Run85 [`48646210504`](https://github.com/enjay-s/XDuckDB/actions/runs/48646210504)。R341 已确认四个 Job 终态成功，并完成三件 Artifact 的 ZIP SHA256、`unzip -t` 和包内内容复算。更早的 Run83 [`48636879043`](https://github.com/enjay-s/XDuckDB/actions/runs/48636879043) / `93faf623348f821b4d1dfdf011c3d2a5707ed86c` 也已闭合。这两个身份在各自的 GitHub Actions 单宿主机和公开 fixture 拓扑中为 `VERIFIED`，企业生产替换仍为 `PARTIAL`。
+当前远端 HEAD 是文档提交 `5fea76e8d37a4fb4e38968c82908790043399671`，其 Run87 [`48654970227`](https://github.com/enjay-s/XDuckDB/actions/runs/48654970227) 已由 R363 确认整 Run `Success`，四个 Job 全部成功。三件 Artifact 均完成数字 ID 下载、ZIP SHA256/GitHub digest 匹配、`unzip -t` 和包内内容复算；主 Artifact identity 绑定 `5fea76e` 且 `worker_source_dirty=false`。
 
-当前远端 HEAD 是文档提交 `b69d2d28acc1edd2953c9377873fa28c3ef1ac07`，其 Run86 [`48649864269`](https://github.com/enjay-s/XDuckDB/actions/runs/48649864269) 在 R347（2026-12-11 05:38 CST）仍为 `In progress`：`supply-chain` 与 `java-reference` 已成功，`test` 已进入组件测试，`native-compose` 仍在构建验证。Run86 的 reference Artifact 已完成下载和内容校验，但 native-compose 与主链路 Artifact 尚未出现。`b69d2d2` 相对 `0ac5929` 只修改 Markdown，产品代码身份与 Run85 一致；文档提交的精确 SHA CI 仍须以 Run86 终态和 Artifact 校验为准，不能由 Run85 自动替代。R340 复跑注释合同、workflow 命令和 11 个 Python 测试全部通过，且 `src/` 无 token 差异；该 Gate 不替代 C++ 编译或精确 SHA CI。
+Run87 的公开 CI/Artifact 层在 GitHub Actions 单宿主机和公开 fixture 拓扑中为 `VERIFIED`。它覆盖 tiny/SF1 TPC-H、并发、JDBC/S3 Iceberg 差分、TLS 负向、写拒绝和 Worker-loss 恢复。企业生产替换仍为 `PARTIAL`，因为跨物理主机、生产 Catalog/HDFS/真实数据、长稳泄漏、等资源性能、镜像 SBOM/Grype、灰度回滚和独立 Review 尚未闭合。更早的 Run86 / `b69d2d2`、Run85 / `0ac5929` 和 Run83 / `93faf62` 保留为历史闭合基线。
+
+本轮本地注释合同、workflow 命令、11 个 Python 测试、供应链 manifest、Markdown 相对链接和 `git diff --check` 均通过。注释改动不改变可执行 token；该本地 Gate 不替代当前新提交的精确 SHA CI。
 
 每次评审必须先记录以下身份，不能用旧 SHA 的成功替代新 SHA：
 
@@ -27,8 +29,8 @@ image digest and loaded libduckdb digest
 
 | Gate | 通过条件 | 当前证据边界 |
 |---|---|---|
-| 精确提交 CI | 当前 `main` SHA 的四个公开 Job 全部终态成功，而不是仅最近一次历史 Run 成功。 | `0ac5929` / Run85 已四 Job 成功并闭合三件 Artifact；当前 `b69d2d2` / Run86 在 R347 仍运行，不能把 Run85 迁移为当前文档 SHA 的精确 CI。 |
-| Artifact 完整性 | 下载 Artifact，校验 ZIP/SHA256 与 GitHub digest，检查 `identity.json` 中源码 SHA、dirty 状态、DuckDB/镜像身份。 | Run85 三件 Artifact 已由 R341 逐项闭合；Run86 reference 已校验，native-compose 和主链路待上传后复算。 |
+| 精确提交 CI | 当前 `main` SHA 的四个公开 Job 全部终态成功，而不是仅最近一次历史 Run 成功。 | `5fea76e` / Run87 已四 Job 成功，R363 已保存终态页面和步骤证据；Run86 等历史 Run 只作为基线。 |
+| Artifact 完整性 | 下载 Artifact，校验 ZIP/SHA256 与 GitHub digest，检查 `identity.json` 中源码 SHA、dirty 状态、DuckDB/镜像身份。 | Run87 三件 Artifact 已由 R363 逐项闭合，ZIP digest 全匹配，主 Artifact identity 为 `5fea76e` 且 dirty=false。 |
 | 正确性差分 | 与原版 Trino Java Worker 使用同一 Iceberg 快照比较结果、类型、NULL、重复行和错误类别。 | 已覆盖 TPC-H tiny/SF1/SF10、布尔、删除、schema/partition evolution、集合运算和窗口等；生产数据形态仍需抽样。 |
 | 路由证据 | 每个数据 Stage 和 Task 记录实际 Worker、实例、终态、split 数和交换量。 | 单机双 Worker 和 Compose 已验证；跨物理主机待验收。 |
 | 协议兼容 | TaskUpdate、output buffers、TaskStatus、Page token、ACK、DELETE、失败头和 JWT/TLS 与 Trino 484 一致。 | 有 Java Page oracle、HTTP 组件测试、token gap 测试和真实 Coordinator 差分。 |
