@@ -1,15 +1,51 @@
 {
   "schema": "xduckdb.dependency-manifest/v1",
-  "generated_at": "2026-12-12T15:16:10+08:00",
+  "generated_at": "2026-12-12T17:32:00+08:00",
   "status": "partial_direct_dependency_manifest",
   "scope": "Direct source, container, Compose, and CI/test dependencies visible in the repository at the review baseline. This is not a complete SBOM and does not enumerate all transitive packages.",
   "review_baseline": {
     "xduckdb_commit": "82cec68ecef6d3be9b6b829a154fc31ed6edb197",
-    "review_baseline_note": "该提交是 R56 供应链人工核对历史基线；当前已读回并通过 Run133 四件 Artifact 严格语义校验的代码身份是 b67824f85f422d732357dce4ea95f76036482a25；Run132/722b3ba 语义闭合但日志弱口令不合格，Run130/b463f6b、Run129/b563d4e、Run128/6930ec8、Run127/a66cce0、Run126/f827236、Run125/278d378、Run114/ebf644a 与 Run110/193f8b18 保留为相邻闭合基线。SeaweedFS 4.57 pin 已由 debdbb36af26c63701809694ecd47d92bb9a8238 落地并包含在当前 HEAD 中；不能把 R56 的依赖审计或更早 Run 的代码验证互相迁移。",
+    "review_baseline_note": "该提交是 R56 供应链人工核对历史基线；当前已读回并通过 Run134 四件 Artifact 严格语义校验的代码身份是 989d20983d6ee4416db8d4292696b14354f8de07；Run133/b67824f 为相邻严格闭合基线，Run132/722b3ba 语义闭合但日志弱口令不合格，Run130/b463f6b、Run129/b563d4e、Run128/6930ec8、Run127/a66cce0、Run126/f827236、Run125/278d378、Run114/ebf644a 与 Run110/193f8b18 保留为相邻闭合基线。SeaweedFS 4.57 pin 已由 debdbb36af26c63701809694ecd47d92bb9a8238 落地并包含在当前 HEAD 中；不能把 R56 的依赖审计或更早 Run 的代码验证互相迁移。",
     "trino_commit": "e2d50bb733e193607c44be84ad80ce2430ba1d01",
     "duckdb_commit": "d54cbbe3df17e8e5ce68312f483b4155836112aa"
   },
   "current_verified_baseline": {
+    "xduckdb_commit": "989d20983d6ee4416db8d4292696b14354f8de07",
+    "run_id": 48954193513,
+    "run_number": 134,
+    "run_conclusion": "success_html_terminal_five_jobs",
+    "run_duration": "36m58s",
+    "terminal_page_sha256": "654ca2237adf957e58eabe6ece65f7902eb169e073a3b0e9ea037f92810f2a4b",
+    "artifact_digest_content_verified": true,
+    "semantic_recheck": "R629_ERROR_COUNT_0_PASS_RUN134_ARTIFACT_SEMANTIC_SCOPE",
+    "artifact_ids": {
+      "reference": 16607689671,
+      "final_image_supply_chain": 16608634806,
+      "main_test": 16609642550,
+      "native_compose": 16608419514
+    },
+    "artifact_sha256": {
+      "reference": "584c4016e8a51c22b30a14fe0c4672f585facd3c6bcf4ce231dea66306da6dd5",
+      "final_image_supply_chain": "37e9a903fa9ad7e91e55736c7d4cd847345ce27bdc3f3b2f433e6d000118ca95",
+      "main_test": "5aa05a02695d7a1e2b239f7250d84b6452b5ba94aeca06d2f5a54a1bcf3f736b",
+      "native_compose": "bb8dd77be29a81768438f680ecf258de4f2ea0b6f2c54f12bb50db57f0cb3e54"
+    },
+    "final_image_identity": {
+      "image_id": "sha256:a9440e0e8dde055a456f39d2c1e3277d04192638f90ff830bf6895d2f4301a88",
+      "image_tar_sha256": "c4770b1e653156565ab95191e56f2d13e07660e500e2540adc16d36ffcf95767",
+      "grype_critical": 0,
+      "grype_high": 0,
+      "grype_medium": 60,
+      "grype_low": 7,
+      "grype_negligible": 2,
+      "unique_cves": 37
+    },
+    "artifact_payload_scan": "R629_RUN134_FOUR_ARTIFACT_STRICT_SEMANTIC_RECHECK_AND_ALL_ARTIFACT_REDACTION_PASS_LIMITED_SCOPE",
+    "local_gates": "R629_DOCS_CONTRACT_FRESHNESS_SUPPLY_CHAIN_WORKFLOW_AND_PYTHON_UNIT_GATES_TO_RUN_AFTER_RUN134_DOCS_UPDATE",
+    "final_image_sbom_grype": "RUN134_PASS_LIMITED_SCOPE_CRITICAL_HIGH_GATE_RECHECKED_MEDIUM_LOW_REMAIN",
+    "enterprise_overall": "PARTIAL_NO_GO"
+  },
+  "previous_verified_baseline": {
     "xduckdb_commit": "b67824f85f422d732357dce4ea95f76036482a25",
     "run_id": 48950626786,
     "run_number": 133,
@@ -43,7 +79,7 @@
     "final_image_sbom_grype": "RUN133_PASS_LIMITED_SCOPE_CRITICAL_HIGH_GATE_RECHECKED_MEDIUM_LOW_REMAIN",
     "enterprise_overall": "PARTIAL_NO_GO"
   },
-  "previous_verified_baseline": {
+  "older_verified_baseline": {
     "xduckdb_commit": "b563d4ef6a6de51b887ccf720e535778f2a89d94",
     "run_id": 48939207411,
     "run_number": 129,
@@ -51,7 +87,7 @@
     "semantic_recheck": "R611_ERROR_COUNT_0_PASS_RUN129_ARTIFACT_SEMANTIC_SCOPE",
     "enterprise_overall": "PARTIAL_NO_GO"
   },
-  "older_verified_baseline": {
+  "even_older_verified_baseline": {
     "xduckdb_commit": "6930ec8cbf0f6a21d3ea28aace9ff251b9cf4a55",
     "run_id": 48936044323,
     "run_number": 128,

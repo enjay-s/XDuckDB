@@ -2,22 +2,26 @@
 
 XDuckDB 在原版 Trino 484 的专用只读集群中替换计算 Worker。客户端仍连接 Trino Coordinator，SQL 解析、访问控制、计划优化、Iceberg 快照选择和 Task 派发由 Coordinator 负责。
 
-## 当前权威状态（R628 校订，2026-12-12）
+## 当前权威状态（R629 校订，2026-12-12）
 
 本文保存兼容性与 CI/Artifact 时间线。最新已推送身份、提交后的新 Run 和实时状态以 [发布准出清单](release-readiness.md) 与 [供应链审计入口](supply-chain.md) 为准。
 
-最新已读回并完成四件 Artifact 严格语义闭合的身份是 [`b67824f85f422d732357dce4ea95f76036482a25`](https://github.com/enjay-s/XDuckDB/commit/b67824f85f422d732357dce4ea95f76036482a25)，标题为 `Harden Java reference log redaction`。Run133 [`48950626786`](https://github.com/enjay-s/XDuckDB/actions/runs/48950626786) 已于 2026-12-12 16:38 CST 读回 `completed / success`，总时长 29m40s，`supply-chain`、`test`、`native-compose`、`final-image-supply-chain`、`java-reference` 五个 Job 全部成功。reference、native-compose、main/test 与 final-image supply-chain 四件 Artifact 均已通过精确 Artifact ID 下载、ZIP SHA256、ZIP 完整性、严格语义复算、final image checksum、Critical/High Grype gate 和目标敏感模式复扫。
+最新已读回并完成四件 Artifact 严格语义闭合的身份是 [`989d20983d6ee4416db8d4292696b14354f8de07`](https://github.com/enjay-s/XDuckDB/commit/989d20983d6ee4416db8d4292696b14354f8de07)，标题为 `Document Run133 artifact closeout`。Run134 [`48954193513`](https://github.com/enjay-s/XDuckDB/actions/runs/48954193513) 已于 2026-12-12 17:26 CST 读回公开 HTML 终态 `Status Success`，总时长 36m58s，`supply-chain`、`test`、`native-compose`、`final-image-supply-chain`、`java-reference` 五个 Job 均为 `completed successfully`。冻结终态页 SHA256 为 `654ca2237adf957e58eabe6ece65f7902eb169e073a3b0e9ea037f92810f2a4b`；结构化顶层读回已单独固化，避免把下载脚本写入的合同字段误当成页面解析结果。reference、native-compose、main/test 与 final-image supply-chain 四件 Artifact 均已通过精确 Artifact ID 下载、ZIP SHA256、ZIP 完整性、严格语义复算、final image checksum、Critical/High Grype gate 和全 Artifact 脱敏复扫。
 
-| Run133 Artifact | ID / 来源 | ZIP SHA256 | 内容闭合 |
+| Run134 Artifact | ID / 来源 | ZIP SHA256 | 内容闭合 |
 |---|---:|---|---|
-| `trino-484-xduckdb-final-image-supply-chain` | `16607242872` | `484c15f4d60ac8894b16f9f2311bb0633d99a86851f8c8394e1cf1deb02cd848` | `worker_source_commit=b67824f`、`worker_source_dirty=false`，image ID `sha256:17c0ff778f94b50e2e0694ca22dc79c9f621889d039a81e684d80433793fa0ba`，image tar SHA256 `9f0aad9e26534267a130f0ad81971eaa0b82d327edd819eeae13769ca4f59f94`，Grype Critical `0`、High `0`、Medium `60`、Low `7`、Negligible `2`，唯一漏洞 ID `37` |
-| `trino-484-iceberg-reference` | `16607041923` | `d5dae830a8b3edd08f616a8ac98545f3f971d6359d349f8c0c19a28d6587479a` | QueryId `20261212_080942_00005_t2nb8`，2 行多重集相等，日志为 `jdbc.password=[REDACTED_SECRET]` |
-| `trino-484-xduckdb-native-compose` | `16606874724` | `f2844e09d0297d2bde8147458be6768852b063f6556a3f68f50f1ee18fd3bb47` | TPC-H `22/22 PASS`，8 张 snapshot 匹配，15 组行多重集通过，LIMIT `3/3`；`native-a`、`native-b` 退出码均为 `0` |
-| `trino-484-xduckdb-iceberg` | `16607906708` | `e28f634c9ddc6f1694e7fe5b87d1bed92b67e703951ee3c4f0f9519a0f2091c4` | `worker_source_commit=b67824f`、`dirty=false`，Trino `e2d50bb7…1d01`，tiny/SF1 TPC-H 各 `22/22 PASS`，并发 `32/32 PASS` |
+| `trino-484-xduckdb-final-image-supply-chain` | `16608634806` | `37e9a903fa9ad7e91e55736c7d4cd847345ce27bdc3f3b2f433e6d000118ca95` | `worker_source_commit=989d209`、`worker_source_dirty=false`，image ID `sha256:a9440e0e8dde055a456f39d2c1e3277d04192638f90ff830bf6895d2f4301a88`，image tar SHA256 `c4770b1e653156565ab95191e56f2d13e07660e500e2540adc16d36ffcf95767`，Grype Critical `0`、High `0`、Medium `60`、Low `7`、Negligible `2`，唯一漏洞 ID `37` |
+| `trino-484-iceberg-reference` | `16607689671` | `584c4016e8a51c22b30a14fe0c4672f585facd3c6bcf4ce231dea66306da6dd5` | QueryId `20261212_084915_00005_qa7dv`，2 行多重集相等，日志为 `jdbc.password=[REDACTED_SECRET]` |
+| `trino-484-xduckdb-native-compose` | `16608419514` | `bb8dd77be29a81768438f680ecf258de4f2ea0b6f2c54f12bb50db57f0cb3e54` | TPC-H `22/22 PASS`，8 张 snapshot 匹配，15 组行多重集通过，LIMIT `3/3`；`native-a`、`native-b` 退出码均为 `0` |
+| `trino-484-xduckdb-iceberg` | `16609642550` | `5aa05a02695d7a1e2b239f7250d84b6452b5ba94aeca06d2f5a54a1bcf3f736b` | `worker_source_commit=989d209`、`dirty=false`，Trino `e2d50bb7…1d01`，tiny/SF1 TPC-H 各 `22/22 PASS`，并发 `32/32 PASS` |
 
-R628 结构化复算为 `ERROR_COUNT=0`、`PASS_RUN133_ARTIFACT_SEMANTIC_SCOPE`。JDBC `39` 组、S3 `40` 组行多重集比较均无 mismatch，各 `138` 个 Task `FINISHED`；写操作均 `PERMISSION_DENIED`。Worker-loss 原查询 `20261212_083145_00041_nagub` 返回 `TOO_MANY_REQUESTS_FAILED`，恢复查询 `20261212_083209_00069_nagub` 为 `6/6 FINISHED` 且 6 行匹配。Native Compose 脱敏扫描 `PASS`。
+R629 结构化复算为 `ERROR_COUNT=0`、`PASS_RUN134_ARTIFACT_SEMANTIC_SCOPE`。JDBC `39` 组、S3 `40` 组行多重集比较均无 mismatch，各 `138` 个 Task `FINISHED`；写操作均 `PERMISSION_DENIED`。Worker-loss 原查询 `20261212_091659_00040_7k9vp` 返回 `TOO_MANY_REQUESTS_FAILED`，恢复查询 `20261212_091726_00072_7k9vp` 为 `6/6 FINISHED` 且 6 行匹配。四件 Artifact 共扫描 44 个文本文件，原始握手、私钥块、云 Access Key、明文口令、未脱敏 secret assignment 和 Bearer token 均为 `0` 命中。
 
-因此 `b67824f` / Run133 为 `PASS_LIMITED_SCOPE_RUN133_PUBLIC_CI_FOUR_ARTIFACT_AND_STRICT_SEMANTIC_RECHECK`。它仍只覆盖公开 GitHub Actions 单宿主机和 fixture 拓扑，企业生产替换保持 `PARTIAL_NO_GO`。本轮 Run133 文档回写提交会产生新 SHA 和 Run134，Run133 结论不能迁移。
+因此 `989d209` / Run134 为 `PASS_LIMITED_SCOPE_RUN134_PUBLIC_CI_FOUR_ARTIFACT_AND_STRICT_SEMANTIC_RECHECK`。它仍只覆盖公开 GitHub Actions 单宿主机和 fixture 拓扑，企业生产替换保持 `PARTIAL_NO_GO`。本轮 Run134 文档回写提交会产生新 SHA 和 Run135，Run134 结论不能迁移。
+
+## 上一内容闭合基线（R628，Run133，2026-12-12）
+
+Run133 / `b67824f85f422d732357dce4ea95f76036482a25` 已完成四件 Artifact 严格语义闭合，结果为 `ERROR_COUNT=0`、`PASS_RUN133_ARTIFACT_SEMANTIC_SCOPE`。Run133 五个 Job 全部成功，总时长 29m40s，reference QueryId 为 `20261212_080942_00005_t2nb8`，四件 Artifact ID 为 `16607041923`、`16607906708`、`16606874724` 和 `16607242872`。该基线修复了 Run132 reference 日志中的公开 fixture 弱口令问题；其结论只绑定 `b67824f` / Run133，不能迁移给 `989d209` / Run134 或后续提交。
 
 ## 上一内容闭合基线（R624，Run132，2026-12-12）
 
