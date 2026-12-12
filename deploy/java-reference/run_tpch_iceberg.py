@@ -39,12 +39,15 @@ DURATION_TO_MS = {"ns": 1e-6, "us": 1e-3, "ms": 1, "s": 1000, "m": 60000, "h": 3
 
 
 class ResultPageTimeout(TimeoutError):
+    """保留超时查询 ID，使批量 Runner 能把客户端超时绑定到具体 Query，并继续记录后续用例。"""
     def __init__(self, query_id, message):
+        """保存 Query ID，使批量 Runner 能把取页超时归因到具体查询。"""
         super().__init__(f"{query_id}: {message}")
         self.query_id = query_id
 
 
 def elapsed_ms(duration):
+    """把 Trino duration 文本换算为毫秒，并拒绝未知时间单位。"""
     match = re.fullmatch(r"(\d+(?:\.\d+)?)([a-z]+)", duration)
     if not match or match[2] not in DURATION_TO_MS:
         raise ValueError(f"Unexpected Trino query duration: {duration}")
@@ -53,6 +56,7 @@ def elapsed_ms(duration):
 
 def fetch_result_page(uri, query_id, deadline):
     # Trino 缓存最后一个 token 的响应。只有对同一结果页的 GET 可以安全重试。
+    """获取 Coordinator 结果页；仅对可安全重试的同 token GET 重试。"""
     for attempt in range(3):
         try:
             return fetch(uri)
@@ -64,6 +68,7 @@ def fetch_result_page(uri, query_id, deadline):
 def run_sql(endpoint, sql, fragments=None, *, pids=(), row_output=None,
             time_limit=QUERY_RUN_LIMIT_SECONDS, session_properties=()):
     # 由 Coordinator 结束超时查询，使 Runner 能保存终态与 Task 并继续其余用例。
+    """提交 SQL、分页读取结果并收集 QueryInfo、Stage、Task 和失败原因。"""
     cpu_start = process_cpu(pids) if pids else None
     started = time.monotonic()
     session = ",".join((f"query_max_run_time={time_limit}s", *session_properties))
@@ -143,9 +148,11 @@ def run_sql(endpoint, sql, fragments=None, *, pids=(), row_output=None,
 
 
 def summarize_fragment(plan):
+    """递归提取 Fragment 节点、分区和输出类型，供路由断言使用。"""
     nodes = []
 
     def visit(node):
+        """递归遍历 Fragment JSON，把计划节点和关键分发字段追加到 nodes。"""
         if isinstance(node, dict):
             if "@type" in node and "id" in node:
                 entry = {"id": node["id"], "type": node["@type"]}
@@ -170,6 +177,7 @@ def summarize_fragment(plan):
 
 
 def source_queries(ref, checkout, scale):
+    """从固定 Trino Git 对象读取 TPC-H SQL，并替换测试参数。"""
     for index in range(1, 23):
         name = f"q{index:02}"
         template = subprocess.check_output(["git", "-C", str(checkout), "show",
@@ -184,6 +192,7 @@ def source_queries(ref, checkout, scale):
 
 
 def make_fixture(endpoint, source_schema, *, write_timeout=QUERY_RUN_LIMIT_SECONDS):
+    """创建 TPC-H Iceberg 测试数据、快照和对账所需布局。"""
     execute(endpoint, "CREATE SCHEMA lake.tpch")
     result = {}
     session = f"query_max_run_time={write_timeout}s"
@@ -223,6 +232,7 @@ def verify_fixture(endpoint, fixture, *, evidence_path=None):
 
 
 def compare_execution(java, native):
+    """比较两套 Worker 拓扑的结果、路由、统计和失败合同。"""
     if java["state"] != "FINISHED":
         return "FAIL_JAVA_BASELINE"
     if native["state"] != "FINISHED":
@@ -240,6 +250,7 @@ def compare_execution(java, native):
 
 
 def compare(java, native):
+    """按多重集、顺序或字段合同比较两侧查询结果。"""
     status = compare_execution(java, native)
     if status != "PASS":
         return status
@@ -249,6 +260,7 @@ def compare(java, native):
 
 
 def compare_probe(java, native, java_path, native_path, *, ordered, expected_rows):
+    """执行单项探针并核对结果、任务落点和证据文件。"""
     status = compare_execution(java, native)
     if status != "PASS":
         return status
@@ -262,6 +274,7 @@ def compare_probe(java, native, java_path, native_path, *, ordered, expected_row
 
 
 def run_probes(java_endpoint, native_endpoint, fixture, root, capture_fragments, time_limit):
+    """依次运行投影、排序或类型探针并汇总失败项。"""
     probes = [
         ("date_decimal", "SELECT shipdate, extendedprice, discount FROM lake.tpch.lineitem", "lineitem", False),
         ("integer_decimal", "SELECT size, retailprice FROM lake.tpch.part", "part", False),
@@ -303,12 +316,14 @@ def run_probes(java_endpoint, native_endpoint, fixture, root, capture_fragments,
 
 
 def write_json(path, data):
+    """写入 JSON 证据，并保留可读缩进和换行。"""
     with path.open("x") as output:
         json.dump(data, output, ensure_ascii=False, indent=2)
         output.write("\n")
 
 
 def worker_task_request(task, ports, token):
+    """构造发给 Native Worker 的 TaskUpdate 请求和固定 split。"""
     port, task_id = ports[task["node"]], task["id"]
     if not re.fullmatch(r"[a-z0-9_.-]+", task_id):
         raise ValueError("Invalid Task ID in QueryInfo")
@@ -316,6 +331,7 @@ def worker_task_request(task, ports, token):
 
 
 def exchange_timing_readback(request, task, query_tasks):
+    """独立读取终态 Task 的 Exchange timing，校验身份、时间单调性、ACK 字节和输入边计数合同。"""
     edge_request = Request(request.full_url + "/exchange-timing", headers=dict(request.header_items()))
     with urlopen(edge_request, timeout=5) as response:
         record = json.load(response)
@@ -329,6 +345,7 @@ def exchange_timing_readback(request, task, query_tasks):
             raise ValueError("Invalid DuckDB work counters")
 
     def valid_time(value):
+        """判断时间字段是否为 None 或非负整数，用于校验 Exchange timing 顺序。"""
         return value is None or (type(value) is int and value >= 0)
 
     first_output, partitions = record["first_output_ns"], record["partition_first_output_ns"]
@@ -377,6 +394,7 @@ def exchange_timing_readback(request, task, query_tasks):
 
 
 def task_timing_readback(native, ports, *, include_exchange=False):
+    """用内部 JWT 读取每个数据 Task 的 XDuckDB timing 头，校验字段非负、时间顺序和终态身份。"""
     token = worker_task_token()
     stages = {stage["id"] for stage in native["stages"] if not stage["coordinator_only"]}
     query_tasks = {task["id"] for task in native["tasks"]}
@@ -407,6 +425,7 @@ def task_timing_readback(native, ports, *, include_exchange=False):
 
 def pipeline_readback(native, ports, modes, join_fragments, join_aggregation_fragments=(), join_input_fragments=()):
     # 独立读取 Worker 终态，原版 Coordinator 无需理解扩展响应头。
+    """解析 QueryInfo 中的 Fragment 计划和 Worker 扩展头，核对 Scan、Final、Join 等专用执行路径标记。"""
     token = worker_task_token()
     stages = {}
     for stage in native["stages"]:
@@ -472,6 +491,7 @@ def run_cases(java_endpoint, native_endpoint, queries, root, *, capture_fragment
               required_scan_aggregation=(), required_final_aggregation=(), required_join_pipeline=(),
               required_join_aggregation=(), required_join_input_aggregation=(), native_ports=None,
               capture_task_timing=False, capture_exchange_timing=False):
+    """依次运行 Java 和 Native TPC-H 用例，比较结果并回读计划或计时证据，将每案状态追加到 cases.jsonl。"""
     outcomes = Counter()
     with (root / "cases.jsonl").open("x", buffering=1) as evidence:
         for name, template_hash, sql in queries:
@@ -532,6 +552,7 @@ def run_cases(java_endpoint, native_endpoint, queries, root, *, capture_fragment
 
 
 def compact_result(result):
+    """移除全量 rows，保留行数和规范化行集 SHA256，使证据可审计且不重复保存大规模结果。"""
     return {
         **{key: value for key, value in result.items() if key != "rows"},
         "row_count": len(result["rows"]),
@@ -540,17 +561,20 @@ def compact_result(result):
 
 
 def check_query_memory(java_endpoint, native_endpoint, native_ports, queries, root):
+    """运行全局和 per-node 限额及并发控制查询，核对双方错误、路由、控制查询正确性和 Worker 内存余额释放。"""
     reference = {case["case"]: case["java"] for case in
                  map(json.loads, (root / "cases.jsonl").read_text().splitlines())}
     control_sql = next(sql for name, _, sql in queries if name == "q06")
 
     def completed_with_reference(name, result):
+        """判断结果是否终态成功，且列和逐行 JSON 与参考结果完全一致。"""
         expected = reference[name]
         return (result["final_query_info"] and result["state"] == "FINISHED" and result["error"] is None
                 and result["columns"] == expected["columns"]
                 and list(map(json.dumps, result["rows"])) == list(map(json.dumps, expected["rows"])))
 
     def run_limits(names, session, expected_error):
+        """执行指定限额用例，收集 Java/Native 证据并校验错误、路由和并发隔离。"""
         results = {}
         # 原版 Coordinator 每秒检查运行中查询。完整返回的短查询可在两次检查间结束。
         sampled = expected_error == "EXCEEDED_GLOBAL_MEMORY_LIMIT"
@@ -569,6 +593,7 @@ def check_query_memory(java_endpoint, native_endpoint, native_ports, queries, ro
                 gate = Barrier(2)
 
                 def native_query(statement, properties):
+                    """在并发栅栏释放后提交 Native SQL，使限额查询与控制查询同时进入 Worker。"""
                     gate.wait()
                     return run_sql(native_endpoint, statement, time_limit=45, session_properties=properties)
 
@@ -636,6 +661,7 @@ def check_query_memory(java_endpoint, native_endpoint, native_ports, queries, ro
 
 
 def concurrent_queries(endpoint, pids, queries, root, levels, rounds):
+    """按并发等级和轮次执行 TPC-H，记录每批状态、延迟、CPU、RSS 和逐查询证据，负载结束后运行恢复查询。"""
     reference = {case["case"]: case["java"] for case in
                  map(json.loads, (root / "cases.jsonl").read_text().splitlines())}
     outcomes = Counter()
@@ -648,6 +674,7 @@ def concurrent_queries(endpoint, pids, queries, root, levels, rounds):
                     gate = Barrier(level)
 
                     def execute_case(case):
+                        """在并发栅栏后执行一个 TPC-H 用例，分类客户端错误并生成紧凑结果证据。"""
                         name, _, sql = case
                         gate.wait()
                         started = time.monotonic_ns()
@@ -685,6 +712,7 @@ def concurrent_queries(endpoint, pids, queries, root, levels, rounds):
 
 
 def paired_queries(topologies, name, sql, warmups, samples, evidence):
+    """交替拓扑顺序执行预热和样本，逐次比较 Java 与 Native 结果，输出有效样本数、失败项和性能分位摘要。"""
     trials = []
     failures = Counter()
     engines = tuple(topologies)
@@ -719,6 +747,7 @@ def paired_queries(topologies, name, sql, warmups, samples, evidence):
 
 
 def main():
+    """解析 TPC-H 规模、路由要求、并发、内存和证据参数，执行查询矩阵并在正确性、路由或时序 Gate 失败时非零退出。"""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--trino-server", type=Path, required=True)
     parser.add_argument("--trino-source", type=Path, required=True, help="含官方 484 提交及公开 TPC-H SQL 的 Git 仓库")
@@ -823,6 +852,7 @@ def main():
     if not set(args.require_final_aggregation) <= {name for name, _, _ in queries}:
         parser.error("--require-final-aggregation 需要指定本轮执行的查询")
     def join_requirements(values, option):
+        """解析 QUERY:FRAGMENT 参数，校验查询和 Fragment 编号后返回结构化要求。"""
         result = []
         for value in values:
             name, separator, fragment = value.partition(":")
@@ -898,6 +928,7 @@ def main():
     coordinator_cpu, client_cpu, worker_a_cpu, worker_b_cpu = affinities
 
     def on_cpu(cpu):
+        """返回绑定指定 CPU 的上下文管理器；CPU 为 None 时不改变进程亲和性。"""
         return launch_on({cpu}) if cpu is not None else nullcontext()
 
     with ExitStack() as stack:
@@ -928,6 +959,7 @@ def main():
                 java_pids.append(int((root / name / "data/var/run/launcher.pid").read_text()))
 
         def start_native(topology, binary, port, expected_sha256, expected_duckdb_sha256):
+            """启动 Native Coordinator 和 DuckDB Worker，采集运行时身份并注册进程回收。"""
             directory = root / f"{topology}-coordinator"
             with on_cpu(coordinator_cpu):
                 start_trino(stack, launcher, directory, port, True,

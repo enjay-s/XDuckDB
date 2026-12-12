@@ -14,11 +14,13 @@ from typing import NamedTuple
 
 
 class ScanResult(NamedTuple):
+    """保存单文件注释剥离后的 token 序列和源码身份，供逐 token 比较。"""
     tokens: tuple[str, ...]
     comment_count: int
 
 
 def _read_source(path: Path) -> str:
+    """读取并词法剥离单个 C/C++ 源文件，返回保留字符串字面量的 token 列表。"""
     try:
         return path.read_text(encoding="utf-8")
     except UnicodeDecodeError:
@@ -98,6 +100,7 @@ def strip_comments_and_tokenize(source: str) -> ScanResult:
     length = len(source)
 
     def flush_token(end: int) -> None:
+        """将一个词法 token 追加到当前结果，并处理跨行或字符串边界。"""
         nonlocal token_start
         token = source[token_start:end]
         if token and not token.isspace():
@@ -177,6 +180,7 @@ def strip_comments_and_tokenize(source: str) -> ScanResult:
 
 
 def _collect_sources(path: Path) -> list[Path]:
+    """递归收集目录中的 C/C++ 文件，并跳过构建产物和第三方源码。"""
     if path.is_file():
         return [path]
     if not path.is_dir():
@@ -189,6 +193,7 @@ def _collect_sources(path: Path) -> list[Path]:
 
 
 def compare_paths(before: Path, after: Path) -> int:
+    """比较修改前后文件或目录的非注释 token 流，返回首个差异和退出状态。"""
     before_files = _collect_sources(before)
     after_files = _collect_sources(after)
     if len(before_files) != len(after_files):
@@ -220,6 +225,7 @@ def compare_paths(before: Path, after: Path) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
+    """解析待比较的 C/C++ 路径，执行注释和空白无关的 token 比较，并在 token 不一致时返回退出码 1。"""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("before", type=Path, help="修改前的 C/C++ 文件或目录")
     parser.add_argument("after", type=Path, help="修改后的 C/C++ 文件或目录")

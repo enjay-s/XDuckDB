@@ -60,11 +60,13 @@ EXPECTED_SHA256 = {
 
 
 def fail(message: str) -> None:
+    """记录审计失败并以指定退出码结束命令行检查。"""
     print(f"supply-chain manifest check failed: {message}", file=sys.stderr)
     raise SystemExit(1)
 
 
 def load_manifest() -> dict:
+    """读取并解析供应链依赖清单，校验 JSON 结构和必要字段。"""
     try:
         return json.loads(MANIFEST_PATH.read_text(encoding="utf-8"))
     except json.JSONDecodeError as exc:
@@ -72,6 +74,7 @@ def load_manifest() -> dict:
 
 
 def load_spdx() -> dict:
+    """读取并解析 SPDX JSON 文档，供组件和包级合同核对。"""
     try:
         return json.loads(SPDX_PATH.read_text(encoding="utf-8"))
     except json.JSONDecodeError as exc:
@@ -79,6 +82,7 @@ def load_spdx() -> dict:
 
 
 def find_component(manifest: dict, name: str) -> dict:
+    """在依赖清单中按组件名定位唯一记录。"""
     for component in manifest.get("components", []):
         if component.get("name") == name:
             return component
@@ -86,6 +90,7 @@ def find_component(manifest: dict, name: str) -> dict:
 
 
 def require_text(path: Path, needles: list[str]) -> str:
+    """确认文件包含指定文本，缺失时加入审计失败。"""
     if not path.exists():
         fail(f"missing required file {path.relative_to(REPO_ROOT)}")
     text = path.read_text(encoding="utf-8")
@@ -96,14 +101,17 @@ def require_text(path: Path, needles: list[str]) -> str:
 
 
 def sha256_text(path: Path) -> str:
+    """计算文本 UTF-8 字节的 SHA256，用于稳定比较合同内容。"""
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
 def serialized_contains(value: object, needle: str) -> bool:
+    """检查序列化后的 JSON 文本是否包含必需合同字段。"""
     return needle in json.dumps(value, sort_keys=True)
 
 
 def main() -> int:
+    """校验依赖清单和 SPDX 种子的 JSON 结构、条目一致性及供应链合同，失败时返回非零退出码。"""
     manifest = load_manifest()
     if manifest.get("schema") != "xduckdb.dependency-manifest/v1":
         fail("unexpected manifest schema")

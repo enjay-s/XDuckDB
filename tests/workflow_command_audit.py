@@ -46,6 +46,7 @@ def audit_workflow_commands(workflow_path: Path = WORKFLOW_PATH) -> list[str]:
 
 
 def main() -> int:
+    """解析当前 workflow 并核对 Python 脚本命令路径与 CI 接线，发现缺失或点号模块命令时返回 1。"""
     failures = audit_workflow_commands()
     if failures:
         print("workflow command audit FAILED:", file=sys.stderr)

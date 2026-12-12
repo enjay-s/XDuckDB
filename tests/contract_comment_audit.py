@@ -21,6 +21,7 @@ SRC_ROOT = REPO_ROOT / "src"
 
 @dataclass(frozen=True)
 class ContractRequirement:
+    """描述一个高风险入口必须在附近注释中出现的最小合同关键词。"""
     path: str
     symbol: str
     keywords: tuple[str, ...]
@@ -313,6 +314,7 @@ def strip_comments(source: str) -> str:
 
 
 def find_declaration_line(source: str, symbol: str) -> int | None:
+    """在剥离注释后的源码中定位函数声明或类型定义行，避免把注释行误判为入口。"""
     declaration_patterns = (
         re.compile(r"^\s*(?:template\s*<[^>]*>\s*)?[A-Za-z_][\w:<>,\*\&\s]*?\b" + re.escape(symbol) + r"\s*\("),
         re.compile(r"^\s*(?:explicit\s+)?[A-Za-z_]\w*\s+" + re.escape(symbol) + r"\s*\("),
@@ -333,6 +335,7 @@ def find_declaration_line(source: str, symbol: str) -> int | None:
 
 
 def comment_window(lines: list[str], declaration_line: int, symbol: str) -> str:
+    """收集声明前后的注释窗口，并在需要时纳入类型或实现体中的合同说明。"""
     declaration_index = declaration_line - 1
     end = declaration_index
     start = end
@@ -365,6 +368,7 @@ def comment_window(lines: list[str], declaration_line: int, symbol: str) -> str:
 
 
 def audit_requirement(requirement: ContractRequirement, src_root: Path = SRC_ROOT) -> list[str]:
+    """核对单个高风险入口的合同关键词，返回可定位的缺失说明。"""
     path = src_root / requirement.path
     if not path.exists():
         return [f"missing {requirement.path}"]
@@ -384,6 +388,7 @@ def audit_requirement(requirement: ContractRequirement, src_root: Path = SRC_ROO
 
 
 def main(argv: list[str] | None = None) -> int:
+    """解析仓库或文件参数，核对高风险入口合同注释覆盖，并输出可定位的缺失项。"""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--src-root", type=Path, default=SRC_ROOT, help="source root for ad-hoc checks")
     args = parser.parse_args(argv)

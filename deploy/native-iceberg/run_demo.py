@@ -46,6 +46,7 @@ REDACTED_SECRET_PLACEHOLDER = "[REDACTED_SECRET]"
 
 
 def wait_for_coordinator(endpoint):
+    """轮询 Coordinator 就绪端点，直到可服务或超过截止时间。"""
     deadline = time.monotonic() + 90
     while time.monotonic() < deadline:
         try:
@@ -88,6 +89,7 @@ def redact_secret_assignments(text):
     """替换键值对日志中的敏感值，保留属性名和非敏感配置。"""
 
     def replace_match(match):
+        """在日志或配置中替换匹配项，供脱敏或测试夹具使用。"""
         value = match.group("value")
         if value == REDACTED_SECRET_PLACEHOLDER or value.startswith("[REDACTED"):
             return match.group(0)
@@ -272,6 +274,7 @@ def read_worker_artifacts(compose, env, *, nodes=NATIVE_WORKERS, require_matchin
 
 
 def verify(java, native):
+    """运行验证流程并核对结果、路由、制品或生命周期状态。"""
     table = "lake.demo.orders"
     deadline = time.monotonic() + 45
     while True:
@@ -323,6 +326,7 @@ def verify(java, native):
 
 
 def verify_shutdown(compose, env, endpoint):
+    """验证 SIGTERM 后的排空、状态转换和退出行为。"""
     workers = NATIVE_WORKERS
     observed = set()
     # 保留第二台 Worker，避免验证查询因活跃节点数为零而在 Coordinator 排队。
@@ -350,6 +354,7 @@ def verify_shutdown(compose, env, endpoint):
 
 
 def main():
+    """解析 Compose 项目、镜像、输出目录和脱敏选项，运行双 Worker 演示、诊断归档与收尾检查。"""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output-dir", type=Path, required=True)
     parser.add_argument("--compose", nargs="+", default=["docker", "compose"], help="Compose CLI 命令")

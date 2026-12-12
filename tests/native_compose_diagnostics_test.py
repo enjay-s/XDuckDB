@@ -27,17 +27,21 @@ class _ListStream:
     """收集文本流写入，用于验证脱敏包装器。"""
 
     def __init__(self, output):
+        """保存输出列表，供 write 把脱敏后的文本块追加为可断言内容。"""
         self.output = output
 
     def write(self, text):
+        """写入测试流或证据文件，并保留调用方要求的文本内容。"""
         self.output.append(text)
         return len(text)
 
     def flush(self):
+        """冲刷测试流或证据缓冲区，使已写入内容可被后续断言读取。"""
         return None
 
 
 class NativeComposeDiagnosticsTest(unittest.TestCase):
+    """覆盖 Compose 诊断脱敏、失败证据落盘和诊断采集自身容错，防止密钥进入日志、traceback 或报告。"""
     def test_redacts_fixture_secret_and_jwt(self) -> None:
         secret = "fixture-secret-value-123456"
         jwt = (
@@ -84,6 +88,7 @@ class NativeComposeDiagnosticsTest(unittest.TestCase):
             env = {"XDUCKDB_FIXTURE_READ_SECRET": "reader-secret-value"}
 
             def run(command, **kwargs):
+                """模拟 Compose 子进程，logs 返回含动态密钥的诊断文本，其他命令返回镜像 JSON。"""
                 if "logs" in command:
                     stdout = (
                         "native-a ready\n"
@@ -130,6 +135,7 @@ class NativeComposeDiagnosticsTest(unittest.TestCase):
             diagnostics_dir = Path(temporary) / "diagnostics"
 
             def fail_mkdir(*args, **kwargs):
+                """强制 mkdir 抛出 OSError，验证诊断归档失败不会掩盖原始查询错误。"""
                 raise OSError("disk unavailable")
 
             with patch.object(Path, "mkdir", side_effect=fail_mkdir):
@@ -139,6 +145,7 @@ class NativeComposeDiagnosticsTest(unittest.TestCase):
 
 
 class RedactStreamTest(unittest.TestCase):
+    """覆盖流式脱敏、握手动态密钥学习、长密钥优先替换以及测试后环境变量恢复。"""
     def test_redact_stream_filters_lines(self) -> None:
         secret = "stream-secret-value-123456"
         original_env = RUNNER.os.environ.copy()
@@ -193,6 +200,7 @@ class RedactStreamTest(unittest.TestCase):
             stderr = io.StringIO()
 
             def run(command, **kwargs):
+                """记录 Compose 命令；首次 build 调用失败，后续调用返回成功空结果。"""
                 calls.append(command)
                 if len(calls) == 1:
                     raise RUNNER.subprocess.CalledProcessError(1, command)
@@ -225,6 +233,7 @@ class RedactStreamTest(unittest.TestCase):
             stderr = io.StringIO()
 
             def run(command, **kwargs):
+                """始终让 Compose 调用失败，用于验证未启用握手时不输出脱敏协议行。"""
                 raise RUNNER.subprocess.CalledProcessError(1, command)
 
             try:
@@ -240,6 +249,7 @@ class RedactStreamTest(unittest.TestCase):
             self.assertNotIn(RUNNER.REDACTION_HANDSHAKE_PREFIX, stderr.getvalue())
 
 class ExistingOutputDirectoryTest(unittest.TestCase):
+    """覆盖 CI 预建输出目录时 Compose Runner 仍能写入失败诊断并保留原始失败阶段。"""
     def test_main_accepts_ci_precreated_output_directory(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             output_dir = Path(temporary) / "ci-native-compose"
@@ -249,6 +259,7 @@ class ExistingOutputDirectoryTest(unittest.TestCase):
             calls = []
 
             def run(command, **kwargs):
+                """记录命令并让首次 build 失败，验证预建输出目录仍能写入 failure.json。"""
                 calls.append(command)
                 if len(calls) == 1:
                     raise RUNNER.subprocess.CalledProcessError(1, command)

@@ -21,6 +21,7 @@ from verify_projection_suite import query_tasks, wait_for_worker_nodes
 
 @contextmanager
 def launch_on(cpus):
+    """临时把当前进程亲和性限定到给定 CPU 集合，上下文退出时恢复原始亲和性，用于受控配对性能测量。"""
     previous = os.sched_getaffinity(0)
     os.sched_setaffinity(0, cpus)
     try:
@@ -30,6 +31,7 @@ def launch_on(cpus):
 
 
 def process_cpu(pids):
+    """汇总给定 PID 组的 /proc CPU ticks 并换算为秒；进程消失或字段不可读时直接抛出错误，不补零。"""
     ticks = 0
     for pid in pids:
         # /proc stat 的 comm 可能含空格，字段号从最后一个右括号之后计算。
@@ -39,11 +41,13 @@ def process_cpu(pids):
 
 
 def process_memory(pids):
+    """读取每个 PID 的 VmHWM 峰值 RSS，单位为 KiB；缺少状态行或进程已退出时失败，不猜测内存值。"""
     return [int(next(line.split()[1] for line in Path(f"/proc/{pid}/status").read_text().splitlines()
                      if line.startswith("VmHWM:"))) for pid in pids]
 
 
 def measure(endpoint, sql, pids, nodes, expected_stage_count):
+    """执行一次 SQL，记录墙钟、Worker CPU、Task 落点、Stage 和 Exchange 读取，并校验查询到达预期终态。"""
     cpu_start = process_cpu(pids)
     start = time.monotonic()
     query_id, rows = execute(endpoint, sql)
@@ -69,6 +73,7 @@ def measure(endpoint, sql, pids, nodes, expected_stage_count):
 
 
 def compare_cases(topologies, cases, warmups, samples, evidence):
+    """交替执行 Java 和 Native 的预热与样本，校验行集多重集一致，再输出中位数、P95 和 Worker CPU 摘要。"""
     results = {}
     for name, sql, stage_count in cases:
         pairs = []
@@ -102,6 +107,7 @@ def compare_cases(topologies, cases, warmups, samples, evidence):
 
 
 def main():
+    """解析拓扑、CPU 亲和性、预热和样本参数，执行配对性能测量并写出中位数、P95 与 CPU 证据。"""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--trino-server", type=Path, required=True)
     parser.add_argument("--worker", type=Path, required=True)

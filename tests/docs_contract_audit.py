@@ -28,6 +28,7 @@ DOCS_GLOB = "*.md"
 
 @dataclass(frozen=True)
 class RouteContract:
+    """保存 HTTP 方法、路径和源码锚点组成的路由合同。"""
     method: str
     path: str
     source_fragment: str

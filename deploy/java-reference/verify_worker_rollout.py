@@ -34,12 +34,14 @@ class ParquetReadGate:
     """每个节点独立暂停一次 Parquet GET。Java 和另一节点继续访问真实 S3。"""
 
     def __init__(self):
+        """初始化代理锁、暂停事件、释放事件和单次触发的武装状态。"""
         self.lock = Lock()
         self.paused = Event()
         self.release = Event()
         self.armed = False
 
     def before_get(self, path):
+        """在指定 Parquet GET 首次命中时暂停该节点一次，直到测试释放或 60 秒超时，用于制造可控换版 drain 场景。"""
         if not urlsplit(path).path.lower().endswith(".parquet"):
             return
         with self.lock:
@@ -57,7 +59,9 @@ def s3_read_endpoint(upstream_port, gate, *, bind_host=HOST, upstream_host=HOST)
     hop_headers = {"connection", "keep-alive", "proxy-connection", "transfer-encoding"}
 
     class ReadHandler(BaseHTTPRequestHandler):
+        """实现 loopback 读请求代理，按测试阶段暂停指定 Parquet GET 并流式转发对象存储响应。"""
         def forward(self):
+            """校验代理路径，转发原始请求头和响应体，复制响应并在连接异常时关闭隧道。"""
             if not self.path.startswith("/") or self.path.startswith("//"):
                 self.send_error(400)
                 return
@@ -85,6 +89,7 @@ def s3_read_endpoint(upstream_port, gate, *, bind_host=HOST, upstream_host=HOST)
         do_HEAD = forward
 
         def log_message(self, *_):
+            """接收 HTTP 服务日志；测试替身通常静默或写入受控证据。"""
             pass
 
     with ThreadingHTTPServer((bind_host, 0), ReadHandler) as server:
@@ -99,11 +104,13 @@ def s3_read_endpoint(upstream_port, gate, *, bind_host=HOST, upstream_host=HOST)
 
 
 def data_task_statuses(query):
+    """从 QueryInfo 提取非 coordinator-only Stage 的 Task 状态。"""
     return [task["taskStatus"] for stage in (query.get("stages") or {}).get("stages", [])
             if not stage["coordinatorOnly"] for task in stage["tasks"]]
 
 
 def read_task(task, endpoints):
+    """读取指定 Worker 的 Task 状态，并携带内部鉴权头。"""
     endpoint = endpoints[task["nodeId"]]
     request = Request(f"{endpoint}/v1/task/{task['taskId']}/status",
                       headers={"X-Trino-Internal-Bearer": worker_task_token()})
@@ -123,6 +130,7 @@ def copy_lineitem(endpoint, table, expected_rows):
 
 
 def lineitem_snapshot(endpoint, table):
+    """读取 lineitem 快照 ID、文件数、行数和 Parquet 字节数。"""
     _, snapshots = tpch.execute(endpoint, f'SELECT snapshot_id FROM lake.tpch."{table}$snapshots" '
                                           "ORDER BY committed_at DESC LIMIT 1")
     _, files = tpch.execute(endpoint, f'SELECT count(*), sum(record_count), sum(file_size_in_bytes) '
@@ -131,6 +139,7 @@ def lineitem_snapshot(endpoint, table):
 
 
 def wait_for_running_task(endpoint, sql, node, endpoints, gate, query):
+    """等待目标 Task 进入运行状态，并处理测试闸门和超时。"""
     deadline = time.monotonic() + 35
     while time.monotonic() < deadline and not query.done():
         if not gate.paused.wait(0.1):
@@ -165,6 +174,7 @@ def wait_for_running_task(endpoint, sql, node, endpoints, gate, query):
 
 
 def wait_for_draining_node(endpoint, stopping, node, survivor):
+    """等待节点进入排空状态且在途 Task 达到预期。"""
     deadline = time.monotonic() + 25
     while time.monotonic() < deadline and stopping.poll() is None:
         query_id, rows = tpch.execute(
@@ -177,6 +187,7 @@ def wait_for_draining_node(endpoint, stopping, node, survivor):
 
 
 def check_query(endpoint, java, result, endpoints, expected_nodes):
+    """执行查询并核对结果、终态、Task 路由和错误分类。"""
     verdict = tpch.compare(java, result)
     query_id = result["query_id"]
     if verdict != "PASS":
@@ -223,6 +234,7 @@ def prepare_rollout(java, source_schema, sql, root, record):
 
 
 def check_snapshots(java, fixture, copies, record):
+    """回读 Iceberg 快照和文件统计，确认停机前后数据一致。"""
     tpch.verify_fixture(java, fixture)
     for table, snapshot in copies.items():
         if lineitem_snapshot(java, table) != snapshot:
@@ -233,6 +245,7 @@ def check_snapshots(java, fixture, copies, record):
 def exercise_rollout(native, endpoints, gates, reference, sql, drain_sql, start, stop, record):
     """stop 返回可轮询的等待句柄和最终退出码读取函数，start 登记替代制品。"""
     def verify(phase, result, nodes):
+        """运行验证流程并核对结果、路由、制品或生命周期状态。"""
         evidence = check_query(native, reference, result, endpoints, set(nodes))
         record(phase, **evidence)
         return evidence
@@ -286,6 +299,7 @@ def exercise_rollout(native, endpoints, gates, reference, sql, drain_sql, start,
 
 
 def main():
+    """解析集群、节点、排空和输出参数，执行逐台替换或回滚演练并校验查询连续性与退出状态。"""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--trino-server", type=Path, required=True, help="已解压的原版 Trino 484")
     parser.add_argument("--trino-source", type=Path, required=True, help="含官方 484 提交与 Q6 SQL 的仓库")
@@ -347,6 +361,7 @@ def main():
 
     with (root / "timeline.jsonl").open("x", buffering=1) as timeline, ExitStack() as stack:
         def record(phase, **fields):
+            """记录一次命令、状态或证据到结构化结果文件。"""
             event = {"phase": phase, "at": datetime.now(timezone.utc).isoformat(),
                      "elapsed_seconds": round(time.monotonic() - started, 3), **fields}
             timeline.write(json.dumps(event, ensure_ascii=False) + "\n")
@@ -371,6 +386,7 @@ def main():
         tpch.write_json(root / "drain-queries.json", drain_sql)
 
         def start(node, generation):
+            """启动受控进程或 HTTP 服务，并返回访问端点。"""
             worker_args = SimpleNamespace(
                 worker=str(binaries[generation]), catalog_id="lake:normal:default", warehouse=warehouse,
                 coordinator_port=native_port, environment=tpch.ENVIRONMENT, spill_root=root / "spill" / str(generation),
@@ -387,6 +403,7 @@ def main():
                    worker_sha256=digest, duckdb_library_sha256=actual_library)
 
         def stop(node):
+            """停止外部进程，优先优雅退出，超时后按合同强制终止。"""
             process = processes[node]
             process.terminate()
             return process, lambda: process.wait(timeout=DRAIN_SECONDS + GRACE_SECONDS + 15)

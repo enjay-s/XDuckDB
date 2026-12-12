@@ -64,6 +64,7 @@ def summarize_blockers(report_path: Path) -> tuple[Counter[str], list[str]]:
 
 
 def main(argv: list[str]) -> int:
+    """解析 Grype JSON 路径，按 Critical/High 阈值判定最终镜像门禁并返回 0 或 1。"""
     if len(argv) != 2:
         print("usage: final_image_grype_gate.py <final-image-grype.json>", file=sys.stderr)
         return 2

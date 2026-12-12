@@ -55,6 +55,7 @@ CLASS_NAME_PATTERN = re.compile(r"\b(?:class|struct|union)\s+([A-Za-z_]\w*)")
 
 @dataclass(frozen=True)
 class HeaderDeclaration:
+    """保存头文件原型、风险级别、行号和是否已有合同覆盖。"""
     path: Path
     line: int
     name: str

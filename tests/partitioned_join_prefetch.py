@@ -14,6 +14,7 @@ from local_worker_http import CATALOG, fetch, fixture_auth, request, require, ro
 
 
 def join_request(document, peer_port, query):
+    """深拷贝基线 Task，把扫描根替换为两路 PARTITIONED RemoteSource Join，并注入对应 Direct Exchange split；该构造不启动真实上游。"""
     update = copy.deepcopy(document)
     fragment = update["fragment"]
     fragment["partitionedSources"] = []
@@ -46,6 +47,7 @@ def join_request(document, peer_port, query):
 
 
 def run_case(executable, directory, name, enabled, quota, cancel=False):
+    """启动带预取开关和内存配额的 Worker，用可控慢 Peer 断言 Join 预取、背压、取消路径和进程资源清理。"""
     headers, env = fixture_auth()
     env.update(XDUCKDB_JOIN_PIPELINE="true", XDUCKDB_SHUTDOWN_GRACE_SECONDS="1",
                XDUCKDB_EXCHANGE_PREFETCH=str(enabled).lower(), XDUCKDB_EXCHANGE_MEMORY_BYTES=str(quota),
@@ -60,6 +62,7 @@ def run_case(executable, directory, name, enabled, quota, cancel=False):
 
     with running_worker(executable, CATALOG, directory, ("1", "native-prefetch", "fixture"), env) as (port, _):
         def call(method, path, body=None):
+            """通过受信 fixture JWT 发起一次 HTTP 请求，并返回状态码、响应头和 JSON 或原始响应体。"""
             return fetch(port, method, path, body, headers)
 
         source = "/v1/task/prefetchfixture.0.0.0"
@@ -76,7 +79,9 @@ def run_case(executable, directory, name, enabled, quota, cancel=False):
         require(call("DELETE", f"{source}/results/0")[0] == 204, "Could not close the fixture output")
 
         class Peer(BaseHTTPRequestHandler):
+            """可控上游 Peer，按 stage 和 token 返回 Join Page、204 等待或 503。"""
             def do_GET(self):
+                """处理 HTTP GET 请求，按当前测试场景返回固定响应、代理上游或模拟等待。"""
                 producer, _, _, sequence = self.path.split("/")[-4:]
                 stage, token = int(producer.split(".")[1]), int(sequence)
                 with lock:
@@ -103,6 +108,7 @@ def run_case(executable, directory, name, enabled, quota, cancel=False):
                     self.wfile.write(payload)
 
             def do_DELETE(self):
+                """处理 HTTP DELETE 请求，模拟结果缓冲或任务删除合同。"""
                 producer = self.path.split("/")[-3]
                 with lock:
                     closed.add(int(producer.split(".")[1]))
@@ -110,6 +116,7 @@ def run_case(executable, directory, name, enabled, quota, cancel=False):
                 self.end_headers()
 
             def log_message(self, *args):
+                """接收 HTTP 服务日志；测试替身通常静默或写入受控证据。"""
                 pass
 
         with ThreadingHTTPServer(("127.0.0.1", 0), Peer) as peer:
@@ -125,6 +132,7 @@ def run_case(executable, directory, name, enabled, quota, cancel=False):
                 require(probe_seen.wait(2 if early else 0.2) == early, f"{name}: unexpected early probe request")
                 if cancel:
                     def inflight_bytes():
+                        """读取 Worker metrics 中的 Exchange 预取在途字节数。"""
                         return json.loads(call("GET", "/v1/xduckdb/metrics")[2])["exchange_prefetch_inflight_bytes"]
 
                     expected_credit = 1024 * 1024 + 16

@@ -16,18 +16,22 @@ import docs_contract_audit as audit
 
 
 class DocsContractAuditTest(unittest.TestCase):
+    """固定 Markdown 链接、路由、源码路径和 SVG 合同审计行为。"""
     def test_route_contracts_are_unique_and_nonempty(self) -> None:
+        """验证路由合同非空且方法和路径组合唯一。"""
         keys = [(item.method, item.path) for item in audit.ROUTE_CONTRACTS]
         self.assertGreaterEqual(len(keys), 10)
         self.assertEqual(len(keys), len(set(keys)))
 
     def test_doc_path_conversion(self) -> None:
+        """验证仓库路径到文档链接路径的转换规则。"""
         self.assertEqual(
             audit.route_template_to_doc_path("/v1/task/:task/results/:buffer/:token"),
             "/v1/task/{task}/results/{buffer}/{token}",
         )
 
     def test_missing_relative_link_is_reported(self) -> None:
+        """验证 Markdown 相对链接目标不存在时报告文件和行号。"""
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             docs = root / "docs"
@@ -42,6 +46,7 @@ class DocsContractAuditTest(unittest.TestCase):
             self.assertIn("missing.md", failures[0])
 
     def test_external_and_anchor_links_are_not_checked_as_files(self) -> None:
+        """验证外部链接和纯锚点不会被当作本地文件检查。"""
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             docs = root / "docs"
@@ -58,6 +63,7 @@ class DocsContractAuditTest(unittest.TestCase):
             self.assertEqual(relative_link_count, 0)
 
     def test_anchor_link_is_resolved_to_heading(self) -> None:
+        """验证页内锚点能解析到对应 Markdown 标题。"""
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             docs = root / "docs"
@@ -79,6 +85,7 @@ class DocsContractAuditTest(unittest.TestCase):
             self.assertIn("missing-heading", failures[0])
 
     def test_markdown_structure_requires_h1_and_docs_index(self) -> None:
+        """验证 Markdown 必须有 H1，且 docs 索引合同存在。"""
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             docs = root / "docs"
@@ -94,6 +101,7 @@ class DocsContractAuditTest(unittest.TestCase):
             self.assertTrue(any("guide.md" in item and "docs/README.md" in item for item in failures))
 
     def test_inline_source_paths_are_checked(self) -> None:
+        """验证反引号中的仓库源码路径必须真实存在。"""
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             docs = root / "docs"
@@ -114,6 +122,7 @@ class DocsContractAuditTest(unittest.TestCase):
             self.assertIn("src/missing.hpp", failures[0])
 
     def test_inline_glob_source_path_matches_recursive_files(self) -> None:
+        """验证行内 glob 路径能递归匹配仓库源码文件。"""
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             docs = root / "docs"
@@ -130,6 +139,7 @@ class DocsContractAuditTest(unittest.TestCase):
             self.assertEqual(path_count, 1)
 
     def test_escaping_workspace_evidence_link_is_reported_in_standalone_checkout(self) -> None:
+        """验证独立仓检出中的工作区证据越界链接会被拒绝。"""
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary) / "xd-standalone"
             docs = root / "docs"
@@ -148,6 +158,7 @@ class DocsContractAuditTest(unittest.TestCase):
             self.assertIn("escapes repository", failures[0])
 
     def test_existing_workspace_link_outside_repository_is_still_rejected(self) -> None:
+        """验证即使目标存在，指向仓库外的工作区链接仍不符合合同。"""
         with tempfile.TemporaryDirectory() as temporary:
             workspace = Path(temporary)
             root = workspace / "code" / "duckdb-worker"
@@ -169,6 +180,7 @@ class DocsContractAuditTest(unittest.TestCase):
             self.assertIn("escapes repository", failures[0])
 
     def test_current_repository_contracts_pass(self) -> None:
+        """验证当前仓库全部文档链接、路由和 SVG 合同通过。"""
         failures, relative_link_count = audit.audit_relative_links()
         self.assertEqual(failures, [])
         self.assertGreater(relative_link_count, 0)
@@ -181,6 +193,7 @@ class DocsContractAuditTest(unittest.TestCase):
         self.assertEqual(audit.audit_markdown_structure(), [])
 
     def test_svg_contract_accepts_accessible_self_contained_diagram(self) -> None:
+        """验证包含元数据和足够主题色的自包含 SVG 被接受。"""
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             assets = root / "docs" / "assets"
@@ -200,6 +213,7 @@ class DocsContractAuditTest(unittest.TestCase):
             self.assertEqual(failures, [])
 
     def test_svg_contract_rejects_missing_metadata_and_active_content(self) -> None:
+        """验证缺少标题描述或包含外链内容的 SVG 被拒绝。"""
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             assets = root / "docs" / "assets"

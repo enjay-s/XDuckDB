@@ -23,6 +23,7 @@ from runtime_artifacts import loaded_duckdb_sha256
 
 
 class TrinoProcessCleanupTest(unittest.TestCase):
+    """验证 Trino launcher 停止超时不会掩盖原始查询异常，并在查询成功时把停止失败提升为 Gate 失败。"""
     def test_launcher_stop_timeout_preserves_query_error(self):
         query_error = TimeoutError("Native Q6 exceeded its query deadline")
         stop_error = subprocess.TimeoutExpired(["launcher", "stop"], 20)
@@ -52,6 +53,7 @@ class TrinoProcessCleanupTest(unittest.TestCase):
 
 
 class ObjectStoreCleanupTest(unittest.TestCase):
+    """验证 SeaweedFS 新旧就绪日志兼容、优雅停止、超时 SIGKILL、非零退出以及查询异常优先保留。"""
     def test_object_store_ready_accepts_old_and_seaweedfs_457_logs(self):
         self.assertTrue(local_iceberg.object_store_ready("Iceberg service is ready\n"))
         self.assertTrue(local_iceberg.object_store_ready("  Iceberg      ready     0.0s\n"))
@@ -102,6 +104,7 @@ class ObjectStoreCleanupTest(unittest.TestCase):
 
 
 class SnapshotReadbackTest(unittest.TestCase):
+    """验证 Iceberg 快照回读证据先落盘，清理失败不覆盖已收集快照，快照漂移时不写成功回执。"""
     def test_snapshot_readback_survives_cleanup_failure(self):
         fixture = {"nation": {"snapshot": 1}, "region": {"snapshot": 2}}
         with TemporaryDirectory() as directory:
@@ -110,6 +113,7 @@ class SnapshotReadbackTest(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, "cleanup failed"):
                     with ExitStack() as stack:
                         def fail_cleanup():
+                            """作为 ExitStack 回调固定抛出清理失败，验证快照证据仍已落盘。"""
                             raise RuntimeError("cleanup failed")
 
                         stack.callback(fail_cleanup)
@@ -129,6 +133,7 @@ class SnapshotReadbackTest(unittest.TestCase):
 
 
 class RuntimeArtifactTest(unittest.TestCase):
+    """验证从 /proc 映射和 inode 读取实际加载的 libduckdb，拒绝多映射、已删除或读取过程中变化的库。"""
     def test_duckdb_digest_uses_the_mapped_file(self):
         contents = b"DuckDB test artifact"
         with TemporaryDirectory(prefix="duckdb library ") as folder:
@@ -147,6 +152,7 @@ class RuntimeArtifactTest(unittest.TestCase):
 
 
 class NativeExpectedFailureTest(unittest.TestCase):
+    """验证预期失败必须精确匹配 Trino errorName，避免把其他内部错误误判为合同通过。"""
     def test_expected_failure_requires_exact_error_name(self):
         with patch.object(verify_native_scan, "fetch", return_value={
             "id": "query", "error": {"errorName": "GENERIC_INTERNAL_ERROR"},
@@ -156,15 +162,19 @@ class NativeExpectedFailureTest(unittest.TestCase):
 
 
 class ComposeRuntimeArtifactTest(unittest.TestCase):
+    """验证双 Worker 的镜像、二进制和 DuckDB 库身份一致，并保持查询失败与清理失败的原始优先级。"""
     @classmethod
     def setUpClass(cls):
+        """加载 Compose Runner 模块并保存到测试类属性，避免每个用例重复导入或依赖真实 Docker 守护进程。"""
         runner = Path(__file__).resolve().parents[1] / "deploy/native-iceberg/run_demo.py"
         spec = importlib.util.spec_from_file_location("compose_runner", runner)
         cls.runner = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(cls.runner)
 
     def read_runtime(self, changed=None):
+        """用 mock 的 Docker 和容器 exec 输出构造双 Worker 运行时身份，供一致性、缺失和非法证据测试使用。"""
         def response(command, **_kwargs):
+            """按 Docker 命令类型返回镜像 ID，或容器内二进制与 DuckDB 库摘要。"""
             if "images" in command:
                 if changed == "missing":
                     return "[]"
@@ -202,6 +212,7 @@ class ComposeRuntimeArtifactTest(unittest.TestCase):
             cleanup_error = subprocess.TimeoutExpired("docker compose down --volumes", 90)
 
             def run(command, **_kwargs):
+                """模拟 Compose down 抛出清理超时，用于验证原始查询超时优先保留。"""
                 if command[-2:] == ["down", "--volumes"]:
                     raise cleanup_error
 
@@ -250,6 +261,7 @@ class ComposeRuntimeArtifactTest(unittest.TestCase):
 
 
 class ProbeComparisonTest(unittest.TestCase):
+    """验证分页流式写入、超时后复用同一 token、重试上限、探针部分结果保留和性能门禁字段解析。"""
     def test_pagination_streams_rows_without_retaining_them(self):
         pages = [
             {"id": "query", "data": [["中文\n"], [None]], "columns": [{"name": "x", "type": "varchar"}],
@@ -295,11 +307,13 @@ class ProbeComparisonTest(unittest.TestCase):
 
     def test_probe_timeout_keeps_completed_cases_and_query_identity(self):
         def timeout(query_id):
+            """构造并返回一次结果页超时异常，同时验证取页重试边界。"""
             with patch.object(tpch, "fetch", side_effect=socket.timeout()), self.assertRaises(TimeoutError) as failure:
                 tpch.fetch_result_page("/result/1", query_id, tpch.time.monotonic() + 5)
             return failure.exception
 
         def completed(query_id):
+            """构造带固定 Query ID、列和行数的成功结果，供批量探针统计。"""
             return {"query_id": query_id, "columns": [], "row_count": 3, "stages": [], "tasks": [],
                     "error": None, "causes": []}
 

@@ -68,7 +68,7 @@ def audit_current_identity_wording(repo_root: Path = REPO_ROOT) -> list[str]:
 
 
 def main() -> int:
-    """运行文档新鲜度审计。"""
+    """运行文档新鲜度审计，打印集中身份检查结果，并以 0 或 1 退出码表达 Gate 是否发现过期当前身份表述。"""
     failures = audit_current_identity_wording()
     if failures:
         print("doc freshness audit FAILED:", file=sys.stderr)

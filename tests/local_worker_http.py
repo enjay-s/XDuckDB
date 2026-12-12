@@ -28,16 +28,19 @@ CATALOG = "lake:normal:fixture"
 
 
 def require(ok, message):
+    """断言测试条件成立；失败时抛出带上下文的 RuntimeError。"""
     if not ok:
         raise RuntimeError(message)
 
 
 def task_timing(headers):
+    """从响应头解析并校验 XDuckDB Task 计时快照。响应头缺失、JSON 非法或字段类型错误时直接失败，不返回半份计时数据。"""
     require("x-xduckdb-task-timing" in headers, "Full TaskInfo must expose XDuckDB timing")
     return json.loads(headers["x-xduckdb-task-timing"])
 
 
 def fetch(port, method, path, payload=None, headers=None):
+    """发起一次 HTTP GET 请求，返回状态码、响应头和响应体。"""
     connection = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
     try:
         body = None if payload is None else json.dumps(payload)
@@ -53,6 +56,7 @@ def fetch(port, method, path, payload=None, headers=None):
 
 
 def request(file):
+    """构造符合 Trino TaskUpdate 合同的测试请求体。"""
     symbol = {"name": "id", "type": "bigint"}
     fragment = {
         "partitionedSources": ["17"],
@@ -111,6 +115,7 @@ def request(file):
 
 
 def rows_in_response(body):
+    """按 Trino 非压缩 LONG_ARRAY Page 帧逐块解码 BIGINT，并生成行值或 None。输入字节越界、magic、行数、null bitmap 或帧尾不一致时抛出断言错误。"""
     magic, _, count = struct.unpack_from("<IQI", body)
     require(magic == 0xFEA4F001 and count > 0, "Unexpected Trino response envelope")
     pos = 16
@@ -142,6 +147,7 @@ def rows_in_response(body):
 
 
 def check(port, file):
+    """执行一组聚焦合同断言，失败时立即抛出异常。"""
     update = request(file)
     unsupported = copy.deepcopy(update)
     unsupported["outputIds"]["buffers"]["1"] = 1
@@ -203,6 +209,7 @@ def check(port, file):
 
 @contextmanager
 def running_worker(executable, catalog, directory, extra=(), env=None):
+    """启动本地 Worker 子进程并读取其绑定端口，上下文退出时先 SIGTERM 等待 5 秒，仍未退出则 SIGKILL，避免测试残留进程。"""
     with subprocess.Popen([executable, "0", catalog, str(directory), *extra], stdout=subprocess.PIPE, env=env,
                           universal_newlines=True) as worker:
         try:
@@ -218,6 +225,7 @@ def running_worker(executable, catalog, directory, extra=(), env=None):
 
 
 def final_count_update(document, producer, location):
+    """把单行扫描 Task 改造成消费指定 Direct Exchange producer 的 FINAL COUNT 聚合 Task，返回深拷贝请求；调用方负责提交并验证结果。"""
     update = copy.deepcopy(document)
     fragment = update["fragment"]
     key = fragment["outputPartitioningScheme"]["outputLayout"][0]
@@ -246,6 +254,7 @@ def final_count_update(document, producer, location):
 
 
 def check_exchange_resource_failure(executable, directory):
+    """用可控回环 Peer 复现上游失败、瞬时状态和重试顺序，验证 Consumer 分类、权威错误保留、内存清零及请求序列。"""
     producer = "upstream.1.0.0"
     status_path = f"/v1/task/{producer}/status"
     output = f"/v1/task/{producer}/results/0"
@@ -254,7 +263,9 @@ def check_exchange_resource_failure(executable, directory):
     page_instances = []
 
     class Peer(BaseHTTPRequestHandler):
+        """可编排的上游 Exchange Peer，返回失败头、状态码序列和 Page 实例，用于验证资源失败分类。"""
         def do_GET(self):
+            """处理 HTTP GET 请求，按当前测试场景返回固定响应、代理上游或模拟等待。"""
             requests.append(self.path)
             if self.path == output + "/0":
                 page_index = min(requests.count(self.path) - 1, len(page_instances) - 1)
@@ -275,6 +286,7 @@ def check_exchange_resource_failure(executable, directory):
             self.send_error(404)
 
         def log_message(self, *args):
+            """接收 HTTP 服务日志；测试替身通常静默或写入受控证据。"""
             pass
 
     headers, env = fixture_auth()
@@ -288,6 +300,7 @@ def check_exchange_resource_failure(executable, directory):
             update = final_count_update(request(directory / "broadcast-http-fixture.parquet"), producer,
                                         f"http://127.0.0.1:{peer.server_port}{output}")
             def call(method, path, body=None):
+                """通过受信 fixture JWT 发起一次 HTTP 请求，并返回状态码、响应头和 JSON 或原始响应体。"""
                 return fetch(port, method, path, body, headers)
 
             memory = {"name": "EXCEEDED_LOCAL_MEMORY_LIMIT", "code": 131079, "type": "INSUFFICIENT_RESOURCES"}
@@ -353,6 +366,7 @@ def check_exchange_resource_failure(executable, directory):
 
 
 def check_grouped_remote_inputs(executable, directory):
+    """构造两路远端 PARTIAL 输入和多路 FINAL/Window 计划，验证迟到分支、producer 绑定、列重排、结果多重集和内存释放。"""
     document = request(directory / "broadcast-http-fixture.parquet")
     key = {"name": "id", "type": "bigint"}
     count = {"name": "count", "type": "bigint"}
@@ -368,6 +382,7 @@ def check_grouped_remote_inputs(executable, directory):
         env["XDUCKDB_SHUTDOWN_GRACE_SECONDS"] = "1"
         with running_worker(executable, CATALOG, directory, ("1", "native-union", "fixture"), env) as (port, _):
             def call(method, path, body=None):
+                """通过受信 fixture JWT 发起一次 HTTP 请求，并返回状态码、响应头和 JSON 或原始响应体。"""
                 return fetch(port, method, path, body, headers)
 
             producers = [f"union_input.{stage}.0.0" for stage in (1, 2)]
@@ -507,6 +522,7 @@ def check_grouped_remote_inputs(executable, directory):
 
 def check_exchange_retry(call, document):
     # 对同一个结果 token 注入暂时不可用，然后返回空输入的 EOS。
+    """注入 408、429、5xx、204 等上游响应和并发等待，验证同一 token 的有界重试、退避、健康 producer 切换及请求大小合同。"""
     statuses = [408, 429, 502, 503, 504, 204]
     requests = []
     requested_sizes = []
@@ -524,7 +540,9 @@ def check_exchange_retry(call, document):
     release_exchange = threading.Event()
 
     class Peer(BaseHTTPRequestHandler):
+        """带事件门控的上游 Peer，可延迟 503、空页和 Page，用于验证重试、释放和 token 语义。"""
         def send_empty(self, complete):
+            """发送带指定完成标志和固定实例、序列头的 204 空 Page。"""
             self.send_response(204)
             self.send_header("X-Trino-Task-Instance-Id", "17")
             self.send_header("X-Trino-Page-Sequence-Id", "0")
@@ -534,6 +552,7 @@ def check_exchange_retry(call, document):
             self.end_headers()
 
         def do_GET(self):
+            """处理 HTTP GET 请求，按当前测试场景返回固定响应、代理上游或模拟等待。"""
             requested_sizes.append(self.headers.get("X-Trino-Max-Size"))
             if self.path == unavailable_output + "/0":
                 self.send_response(503)
@@ -564,11 +583,13 @@ def check_exchange_retry(call, document):
                 self.end_headers()
 
         def do_DELETE(self):
+            """处理 HTTP DELETE 请求，模拟结果缓冲或任务删除合同。"""
             requests.append(("DELETE", self.path))
             self.send_response(204)
             self.end_headers()
 
         def log_message(self, *args):
+            """接收 HTTP 服务日志；测试替身通常静默或写入受控证据。"""
             pass
 
     with ThreadingHTTPServer(("127.0.0.1", 0), Peer) as peer:
@@ -750,10 +771,12 @@ def check_exchange_retry(call, document):
 
 def fixture_auth():
     # 用固定、仅供 fixture 使用的密钥，避免依赖正在运行的 Java 进程。
+    """生成 60 秒有效的固定测试 JWT 和配套环境变量，仅用于回环 fixture；密钥是公开测试常量，不用于真实部署。"""
     secret = "xduckdb-test-fixture"
     key = hmac.digest(hmac.digest(bytes(32), secret.encode(), "sha256"), b"internal-communication\x01", "sha256")
 
     def b64(value):
+        """用 URL-safe Base64 编码字节并去除等号填充。"""
         return base64.urlsafe_b64encode(value).rstrip(b"=")
 
     payload = json.dumps({"sub": "fixture", "exp": int(time.time()) + 60}).encode()
@@ -763,6 +786,7 @@ def fixture_auth():
 
 
 def check_shutdown(executable, directory):
+    """验证 SIGTERM 后 Worker 先进入 SHUTTING_DOWN、拒绝新 Task，并按 drain 开关完成既有 Task 或在宽限期后以退出码 1 结束。"""
     headers, env = fixture_auth()
     env.update(XDUCKDB_SHUTDOWN_GRACE_SECONDS="1", XDUCKDB_SHUTDOWN_TIMEOUT_SECONDS="3")
     node_args = ("1", "native-shutdown", "fixture")
@@ -776,6 +800,7 @@ def check_shutdown(executable, directory):
     for drain in (True, False):
         with running_worker(executable, CATALOG, directory, node_args, env) as (port, worker):
             def call(method, path, body=None):
+                """通过受信 fixture JWT 发起一次 HTTP 请求，并返回状态码、响应头和 JSON 或原始响应体。"""
                 return fetch(port, method, path, body, headers)
 
             require(call("POST", task, pending)[0] == 200, "Could not admit a Task for the shutdown test")
@@ -808,6 +833,7 @@ def check_shutdown(executable, directory):
 
 
 def check_runner_shutdown(executable, directory):
+    """通过生产 Runner 的 start_worker 生命周期验证 Worker 超过 7 秒 drain 预算后退出为 1，且 Runner 保留非 SIGKILL 的错误证据。"""
     sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "deploy/java-reference"))
     from verify_native_scan import start_worker
 
@@ -840,6 +866,7 @@ def check_runner_shutdown(executable, directory):
 
 
 def check_delete_before_update(executable, directory):
+    """验证 TaskUpdate 到达前 DELETE 的 ABORTED/CANCELED 语义、实例 ID、终态响应和后续重复请求保持同一 TaskInfo。"""
     headers, env = fixture_auth()
     env["XDUCKDB_MAX_ACTIVE_TASKS"] = "1"
     with running_worker(executable, CATALOG, directory, ("1", "native-test", "fixture"), env) as (port, _):
@@ -877,6 +904,7 @@ def check_delete_before_update(executable, directory):
 
 
 def check_concurrent_tasks(executable, directory):
+    """在同一 Worker 上交错重试、慢速输出、终态记录和活动 Task 准入，验证槽位、503、输出身份、计时字段和内存回收。"""
     headers, env = fixture_auth()
     env["XDUCKDB_FINAL_AGGREGATION"] = "true"
     env["XDUCKDB_EXCHANGE_REQUEST_BYTES"] = "262144"
@@ -886,6 +914,7 @@ def check_concurrent_tasks(executable, directory):
         document = request(directory / "http-fixture.parquet")
 
         def call(method, path, body=None):
+            """通过受信 fixture JWT 发起一次 HTTP 请求，并返回状态码、响应头和 JSON 或原始响应体。"""
             return fetch(port, method, path, body, headers)
 
         check_exchange_retry(call, document)
@@ -958,6 +987,7 @@ def check_concurrent_tasks(executable, directory):
 
 
 def check_partial_limit(executable, directory):
+    """构造带冲突下推限制和迟到 split 的 PARTIAL LIMIT，验证只输出前缀、拒绝矛盾计划、保留可重放页并在 EOS 后跳过未读 split。"""
     headers, env = fixture_auth()
     document = request(directory / "broadcast-http-fixture.parquet")
     fragment = document["fragment"]
@@ -977,6 +1007,7 @@ def check_partial_limit(executable, directory):
 
     with running_worker(executable, CATALOG, directory, ("1", "native-limit", "fixture"), env) as (port, _):
         def call(method, path, body=None):
+            """通过受信 fixture JWT 发起一次 HTTP 请求，并返回状态码、响应头和 JSON 或原始响应体。"""
             return fetch(port, method, path, body, headers)
 
         task = "/v1/task/plain_limit.1.0.0"
@@ -1019,6 +1050,7 @@ def check_partial_limit(executable, directory):
 
 
 def check_node_plan_rejection(executable, directory):
+    """提交节点模式不支持的 Window 计划，验证 Worker 将其登记为稳定的 REMOTE_TASK_ERROR Task 失败，而不是进程崩溃或返回空结果。"""
     headers, env = fixture_auth()
     document = request(directory / "http-fixture.parquet")
     key = {"name": "id", "type": "bigint"}
@@ -1074,6 +1106,7 @@ def check_node_plan_rejection(executable, directory):
     task = "/v1/task/window_rejection.0.0.0"
     with running_worker(executable, CATALOG, directory, ("1", "native-window-rejection", "fixture"), env) as (port, _):
         def call(method, path, body=None):
+            """通过受信 fixture JWT 发起一次 HTTP 请求，并返回状态码、响应头和 JSON 或原始响应体。"""
             return fetch(port, method, path, body, headers)
 
         code, _, body = call("POST", task, rejection)
@@ -1103,6 +1136,7 @@ def check_node_plan_rejection(executable, directory):
 
 
 def check_admission_and_long_poll(executable, directory):
+    """用 8 个并发状态/结果轮询验证长轮询共享等待预算，并检查 metrics 鉴权、活动 Task 上限 503 和取消后槽位释放。"""
     headers, env = fixture_auth()
     env["XDUCKDB_MAX_ACTIVE_TASKS"] = "1"
     waiting = request(directory / "http-fixture.parquet")
@@ -1111,6 +1145,7 @@ def check_admission_and_long_poll(executable, directory):
     queued = "/v1/task/admission.0.1.0"
     with running_worker(executable, CATALOG, directory, ("1", "native-admission", "fixture"), env) as (port, _):
         def call(method, path, payload=None, extra=None):
+            """通过受信 fixture JWT 发起一次 HTTP 请求，并返回状态码、响应头和 JSON 或原始响应体。"""
             return fetch(port, method, path, payload, {**headers, **(extra or {})})
 
         require(call("POST", active, waiting)[0] == 200, "First Task was not admitted")
@@ -1118,6 +1153,7 @@ def check_admission_and_long_poll(executable, directory):
         start = threading.Barrier(clients)
 
         def poll(index):
+            """并发执行一次状态或空结果轮询并返回耗时，用于验证共享等待预算。"""
             start.wait()
             began = time.monotonic()
             if index % 2:
@@ -1165,7 +1201,9 @@ def check_slow_scan_http_progress(executable, directory, httpfs):
     payload = file.read_bytes()
 
     class Storage(BaseHTTPRequestHandler):
+        """可暂停的 HTTP 对象存储替身，支持 HEAD、Range GET 和可控释放。"""
         def do_HEAD(self):
+            """处理 HTTP HEAD 请求，返回测试所需的元信息而不发送响应体。"""
             storage_started.set()
             if release_storage.wait(10):
                 self.send_response(200)
@@ -1175,6 +1213,7 @@ def check_slow_scan_http_progress(executable, directory, httpfs):
                 self.send_error(503)
 
         def do_GET(self):
+            """处理 HTTP GET 请求，按当前测试场景返回固定响应、代理上游或模拟等待。"""
             first, last = 0, len(payload) - 1
             range_header = self.headers.get("Range")
             if range_header:
@@ -1188,6 +1227,7 @@ def check_slow_scan_http_progress(executable, directory, httpfs):
             self.wfile.write(payload[first:last + 1])
 
         def log_message(self, *args):
+            """接收 HTTP 服务日志；测试替身通常静默或写入受控证据。"""
             pass
 
     with ThreadingHTTPServer(("127.0.0.1", 0), Storage) as storage:
@@ -1214,6 +1254,7 @@ def check_slow_scan_http_progress(executable, directory, httpfs):
             waiting["splitAssignments"][0].update(splits=[], noMoreSplits=False)
             with running_worker(executable, CATALOG, directory, ("1", "native-slow", "fixture"), env) as (port, _):
                 def call(method, path, body=None, extra=None):
+                    """通过受信 fixture JWT 发起一次 HTTP 请求，并返回状态码、响应头和 JSON 或原始响应体。"""
                     return fetch(port, method, path, body, {**headers, **(extra or {})})
 
                 require(call("POST", independent, waiting)[0] == 200, "Independent Task was not admitted")
@@ -1226,6 +1267,7 @@ def check_slow_scan_http_progress(executable, directory, httpfs):
                 ready = threading.Barrier(len(requests) + 1)
 
                 def send(path):
+                    """在并发栅栏后发起一次结果 GET，并返回 HTTP 状态码。"""
                     ready.wait()
                     return call("GET", path)[0]
 
@@ -1284,6 +1326,7 @@ def check_slow_scan_http_progress(executable, directory, httpfs):
 
 
 def check_partitioned_task(port, file):
+    """验证 HASH 多输出分区的声明、缓冲映射不可替换、单分区关闭不终结整 Task，以及另一分区行集合精确匹配哈希合同。"""
     document = request(file)
     fragment = document["fragment"]
     key = {"name": "id", "type": "bigint"}
@@ -1308,6 +1351,7 @@ def check_partitioned_task(port, file):
             "Closing one output finalized the whole Task")
 
     def expected_partition(value):
+        """按 Worker 的 hash 函数复算值所属固定分区，用于校验行落点。"""
         mask = (1 << 64) - 1
         mixed = (value * 0xc2b2ae3d27d4eb4f) & mask
         raw = (((mixed << 31) | (mixed >> 33)) * 0x9e3779b185ebca87) & mask
@@ -1333,6 +1377,7 @@ def check_partitioned_task(port, file):
 
 
 def check_hash_output_capacity(executable, directory):
+    """验证 HASH 输出按配置容量背压、HTTP Max-Size 分页、token 幂等重放、ACK 只计一次和分区 exchange timing 一致性。"""
     headers, env = fixture_auth()
     file = directory / "http-fixture.parquet"
     document = request(file)
@@ -1394,6 +1439,7 @@ def check_hash_output_capacity(executable, directory):
 
 
 def check_arbitrary_task(port, file):
+    """验证 ARBITRARY 多缓冲中一个空闲消费者关闭后，另一消费者仍能读取完整 170000 行且首页 token 重放不变。"""
     document = request(file)
     scheme = document["fragment"]["outputPartitioningScheme"]
     scheme["partitioning"]["handle"]["connectorHandle"].update(partitioning="FIXED", function="ROUND_ROBIN")
@@ -1422,6 +1468,7 @@ def check_arbitrary_task(port, file):
 
 
 def check_broadcast_task(port, file):
+    """验证 BROADCAST 早到/迟到消费者获得相同页、ACK 前缀回收、封口前 EOS 不提前以及最终缓冲映射更新失败和成功边界。"""
     document = request(file)
     scheme = document["fragment"]["outputPartitioningScheme"]
     scheme["partitioning"]["handle"]["connectorHandle"].update(partitioning="FIXED", function="BROADCAST")
@@ -1467,6 +1514,7 @@ def check_broadcast_task(port, file):
 
 
 def check_broadcast_sealing(executable, directory):
+    """验证广播保留字节与查询/节点内存账本一致，并发 Task 隔离，消费者关闭和最终封口后内存按消费者数释放。"""
     headers, env = fixture_auth()
     document = request(directory / "broadcast-http-fixture.parquet")
     handle = document["fragment"]["outputPartitioningScheme"]["partitioning"]["handle"]["connectorHandle"]
@@ -1477,6 +1525,7 @@ def check_broadcast_sealing(executable, directory):
     second = task + "/results/1"
     with running_worker(executable, CATALOG, directory, ("1", "native-broadcast", "fixture"), env) as (port, _):
         def call(method, path, body=None):
+            """通过受信 fixture JWT 发起一次 HTTP 请求，并返回状态码、响应头和 JSON 或原始响应体。"""
             return fetch(port, method, path, body, headers)
 
         require(call("POST", task, document)[0] == 200, "Broadcast producer was not admitted")
@@ -1501,11 +1550,13 @@ def check_broadcast_sealing(executable, directory):
                 f"Task must report its retained output and peak: {status['memoryReservation']} vs {retained}")
 
         def pool():
+            """读取并解析 /v1/memory 的节点内存池快照。"""
             code, _, body = call("GET", "/v1/memory")
             require(code == 200, "Could not read node memory")
             return json.loads(body)["pool"]
 
         def reservations(task_ids):
+            """汇总 Task 保留字节并核对全局、查询和 Task 三级内存账。"""
             snapshot = pool()
             by_query = {}
             for task_id in task_ids:
@@ -1566,6 +1617,7 @@ def check_broadcast_sealing(executable, directory):
 
 
 def check_node_query_memory(executable, directory):
+    """在极小 per-node 限额和 overcommit、0 字节边界下验证 Task 状态、错误码、内存余额、兄弟查询隔离和取消后的零保留。"""
     headers, env = fixture_auth()
     document = request(directory / "broadcast-http-fixture.parquet")
     handle = document["fragment"]["outputPartitioningScheme"]["partitioning"]["handle"]["connectorHandle"]
@@ -1574,10 +1626,12 @@ def check_node_query_memory(executable, directory):
     env["XDUCKDB_QUERY_MAX_MEMORY_PER_NODE_BYTES"] = "128"
     with running_worker(executable, CATALOG, directory, ("1", "native-memory", "fixture"), env) as (port, _):
         def call(method, path, body=None):
+            """通过受信 fixture JWT 发起一次 HTTP 请求，并返回状态码、响应头和 JSON 或原始响应体。"""
             code, _, payload = fetch(port, method, path, body, headers)
             return code, json.loads(payload) if payload else None
 
         def submit(task, state, properties):
+            """提交带会话限额的 Task，轮询终态并断言预期状态和错误码。"""
             update = {**document, "session": {"systemProperties": properties}}
             path = "/v1/task/" + task
             require(call("POST", path, update)[0] == 200, "Task with a valid memory limit was not admitted")
@@ -1620,6 +1674,7 @@ def check_node_query_memory(executable, directory):
 
 
 def check_node_exchange_memory(executable, directory):
+    """验证 Exchange 池硬上限、超限 Task 的错误消息和零保留，以及删除消费者后配额可被后续 Task 复用。"""
     headers, env = fixture_auth()
     env.update(XDUCKDB_EXCHANGE_MEMORY_BYTES="118", XDUCKDB_QUERY_MAX_MEMORY_PER_NODE_BYTES="59")
     document = request(directory / "broadcast-http-fixture.parquet")
@@ -1628,6 +1683,7 @@ def check_node_exchange_memory(executable, directory):
     document["outputIds"].update(type="BROADCAST", noMoreBufferIds=False)
     with running_worker(executable, CATALOG, directory, ("1", "native-exchange-cap", "fixture"), env) as (port, _):
         def submit(task, expected, properties=None):
+            """提交 Exchange 内存限额 Task，等待终态并返回 Task 路径和状态。"""
             path = "/v1/task/" + task
             update = {**document, "session": {"systemProperties": properties or {}}}
             require(fetch(port, "POST", path, update, headers)[0] == 200, f"{task}: Task was not admitted")
@@ -1668,6 +1724,7 @@ def check_node_exchange_memory(executable, directory):
 
 
 def check_duckdb_resource_failures(executable, directory, *, allocation_only=False):
+    """启动受控内存、spill、allocation 预算场景，验证错误分类、脱敏诊断、失败后无页和无内存残留、spill 文件清理及后续控制查询可用。"""
     document = request(directory / "http-fixture.parquet")
     aggregation = copy.deepcopy(document)
     fragment = aggregation["fragment"]
@@ -1710,6 +1767,7 @@ def check_duckdb_resource_failures(executable, directory, *, allocation_only=Fal
         task = f"/v1/task/{name}.0.0.0"
         with running_worker(executable, CATALOG, directory, ("1", "native-resources", "fixture"), env) as (port, _):
             def call(method, path, payload=None):
+                """通过受信 fixture JWT 发起一次 HTTP 请求，并返回状态码、响应头和 JSON 或原始响应体。"""
                 return fetch(port, method, path, payload, headers)
 
             if allocation:
@@ -1760,16 +1818,19 @@ def check_final_aggregation_over_join(executable, directory):
     key = {"name": "key", "type": "integer"}
 
     def remote(node, partition):
+        """构造 remoteSource 计划节点，声明生产 Fragment、输出符号和 REPARTITION 交换。"""
         return {"@type": "remoteSource", "id": node, "sourceFragmentIds": [str(partition)],
                 "outputs": [key], "retryPolicy": "NONE", "exchangeType": "REPARTITION"}
 
     def join(node, left, right):
+        """构造 PARTITIONED INNER Join 节点及等值条件。"""
         return {"@type": "join", "id": node, "type": "INNER", "distributionType": "PARTITIONED",
                 "left": left, "right": right, "criteria": [{"left": key, "right": key}],
                 "leftOutputSymbols": [key], "rightOutputSymbols": [], "dynamicFilters": {},
                 "maySkipOutputDuplicates": False}
 
     def repartition(source):
+        """构造本地 HASH REPARTITION Exchange 和输出布局。"""
         return {"@type": "exchange", "id": "exchange-" + source["id"], "type": "REPARTITION", "scope": "LOCAL", "inputs": [[key]],
                 "sources": [source], "partitioningScheme": {
                     "partitioning": {"handle": {"connectorHandle": {"partitioning": "FIXED", "function": "HASH"},
@@ -1834,6 +1895,7 @@ def check_broadcast_join_progress(executable, directory):
     document["splitAssignments"][0]["splits"][0]["split"]["connectorSplit"]["specId"] = 0
 
     def join(node, left, stage):
+        """构造 REPLICATED INNER Join，右输入来自可模拟的广播 RemoteSource。"""
         right = {"name": "build_" + node, "type": "bigint"}
         return {"@type": "join", "id": node, "type": "INNER", "distributionType": "REPLICATED",
                 "left": left, "criteria": [{"left": key, "right": right}],
@@ -1845,6 +1907,7 @@ def check_broadcast_join_progress(executable, directory):
 
     with running_worker(executable, CATALOG, directory, ("1", "native-broadcast-join", "fixture"), env) as (port, _):
         def call(method, path, body=None):
+            """通过受信 fixture JWT 发起一次 HTTP 请求，并返回状态码、响应头和 JSON 或原始响应体。"""
             return fetch(port, method, path, body, headers)
 
         source = "/v1/task/broadcastfixture.0.0.0"
@@ -1864,7 +1927,9 @@ def check_broadcast_join_progress(executable, directory):
         lock = threading.Lock()
 
         class BroadcastPeer(BaseHTTPRequestHandler):
+            """按 Consumer 确认集合控制广播 Page 释放，并记录首次读取和 ACK。"""
             def do_GET(self):
+                """处理 HTTP GET 请求，按当前测试场景返回固定响应、代理上游或模拟等待。"""
                 task, _, buffer_id, sequence = self.path.split("/")[-4:]
                 stage = int(task.split(".")[1])
                 consumer, token = int(buffer_id), int(sequence)
@@ -1887,6 +1952,7 @@ def check_broadcast_join_progress(executable, directory):
                     self.wfile.write(payload)
 
             def do_DELETE(self):
+                """处理 HTTP DELETE 请求，模拟结果缓冲或任务删除合同。"""
                 task, _, consumer = self.path.split("/")[-3:]
                 with lock:
                     closed.add((int(task.split(".")[1]), int(consumer)))
@@ -1894,6 +1960,7 @@ def check_broadcast_join_progress(executable, directory):
                 self.end_headers()
 
             def log_message(self, *args):
+                """接收 HTTP 服务日志；测试替身通常静默或写入受控证据。"""
                 pass
 
         with ThreadingHTTPServer(("127.0.0.1", 0), BroadcastPeer) as peer:
@@ -1927,6 +1994,7 @@ def check_broadcast_join_progress(executable, directory):
                     require(code == 200, f"Could not register the broadcast Join: {body!r}")
 
                 def collect(task):
+                    """分页读取指定 Task 直到 EOS，关闭结果缓冲并返回排序后的行。"""
                     token = 0
                     rows = []
                     deadline = time.monotonic() + 4
@@ -2001,6 +2069,7 @@ def check_broadcast_join_progress(executable, directory):
 
 
 def main():
+    """解析 Worker 可执行文件、fixture 目录和可选 httpfs 路径，依次运行 HTTP、Exchange、内存和生命周期合同检查。"""
     with tempfile.TemporaryDirectory(prefix="local-http-", dir=os.getcwd()) as name:
         subprocess.run([sys.argv[2], "--make-fixture"], cwd=name, check=True, timeout=30)
         if len(sys.argv) == 4:

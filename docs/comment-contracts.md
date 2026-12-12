@@ -52,7 +52,19 @@ python3 -m unittest tests.docs_contract_audit_test
 python3 tests/docs_contract_audit.py
 python3 -m unittest tests.doc_freshness_audit_test
 python3 tests/doc_freshness_audit.py
+python3 -m unittest tests.python_docstring_audit_test
+python3 tests/python_docstring_audit.py
 ```
+
+Python 测试与部署脚本使用独立的 docstring 合同 Gate。[`tests/python_docstring_audit.py`](../tests/python_docstring_audit.py)
+递归扫描 `tests/` 和 `deploy/` 下的 Python 文件，要求模块、类、顶层函数、方法和嵌套 helper
+提供非复述性说明。`test_*` 方法可以省略 docstring，因为测试方法名和断言本身应表达场景；
+如果编写 `test_*` docstring，也必须说明具体前置状态、注入故障或验收边界，不能使用模板句。
+
+合格的 Python docstring 必须说明至少一项可验证语义，例如输入格式、返回结构、进程或 HTTP 副作用、
+超时与重试、鉴权、资源回收、证据文件、失败分类或测试合同。审计器拒绝长度不足、与对象名相同以及
+“辅助逻辑”“场景的行为合同”“明确输入、输出和资源副作用”等模板占位文本。该 Gate 只证明文档字符串
+不是空壳，不替代 Python 单测、真实 Worker HTTP 回放、Compose 验证或精确 SHA CI。
 
 关键词检查当前维护 49 个高风险入口的最小合同词，覆盖协议解码、JSON 视图所有权、Fragment 绑定、HTTP 入站、注册和
 JWT 校验、Exchange peer 白名单、Direct Exchange、Task 状态机、Split 原子准入与完成口径、
@@ -81,7 +93,9 @@ CI 的 `核对注释 token 审计工具` 步骤还运行
 [`tests/workflow_command_audit.py`](../tests/workflow_command_audit.py) 及其单测。该 guard
 直接解析 `.github/workflows/build.yml` 中由 `python3` 启动的 `tests/*.py` 命令，确认脚本路径
 真实存在，并拒绝 `tests.contract_comment_audit.py` 这类把目录分隔符写成点号的命令。
-CI 同时运行结构性头文件合同审计及其单测，防止关键词目录之外的新增高风险原型漏注释。
+CI 同时运行 Python docstring 审计器及其单测，防止测试和部署 helper 退化为不可恢复的命名代码。
+结构性头文件合同审计继续覆盖关键词目录之外的新增高风险原型，Python docstring Gate 则覆盖
+测试和部署 helper 的生命周期、副作用与失败语义。
 CI 还运行文档新鲜度审计及其单测，防止能力矩阵和第三方声明把历史 CI 身份误写成当前身份。
 
 单文件或目录都可以作为参数。工具退出码 `0` 表示 token 流一致，`1` 表示存在可执行 token

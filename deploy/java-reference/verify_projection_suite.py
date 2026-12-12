@@ -22,6 +22,7 @@ from verify_native_scan import run_expected_failure, run_query, start_worker, wo
 
 
 def verify_tls_listener(endpoint, address, ca):
+    """验证 HTTPS Task 端点拒绝无认证、不可信 CA、错误 IP SAN 和明文请求，并返回可归档的安全检查结果。"""
     try:
         fetch(endpoint + "/v1/task/local/status")
     except HTTPError as error:
@@ -53,11 +54,13 @@ def verify_tls_listener(endpoint, address, ca):
 
 
 def query_tasks(query):
+    """展平 QueryInfo 中所有非 coordinator-only Stage 的 TaskStatus，保留原始顺序供路由和状态断言。"""
     return [task["taskStatus"] for stage in (query.get("stages") or {}).get("stages", [])
             for task in stage["tasks"]]
 
 
 def limit_stages(query):
+    """提取非 coordinator Stage 的 LIMIT 节点和 Task 输出，保留 partial、count 与端点，用于核对下推和终态路由。"""
     stages = []
     for stage in (query.get("stages") or {}).get("stages", []):
         if stage["coordinatorOnly"]:
@@ -82,6 +85,7 @@ def limit_stages(query):
 
 
 def verify_limits(java, native, snapshot, worker_endpoints):
+    """在同一 Iceberg 快照运行有界、过滤和短输入 LIMIT，比较 Java 行集并核对 partial/final Stage、行数和端点。"""
     cases = [
         ("bounded", "", 2, [[1, 10], [2, None], [3, 7], [4, 5], [5, 5]]),
         ("filtered", " WHERE amount >= 5", 3, [[1, 10], [3, 7], [4, 5], [5, 5]]),
@@ -128,6 +132,7 @@ def verify_limits(java, native, snapshot, worker_endpoints):
 
 
 def verify_union_aggregations(java, native, snapshot, worker_endpoints):
+    """验证 UNION ALL、分组 UNION 和全局聚合组合的结果多重集及对应聚合执行路径。"""
     union = (f"SELECT id, amount FROM {snapshot} WHERE id <= 3 "
              f"UNION ALL SELECT id, amount FROM {snapshot} WHERE id >= 3")
     cases = (
@@ -144,6 +149,7 @@ def verify_union_aggregations(java, native, snapshot, worker_endpoints):
 
 
 def verify_set_operations(java, native, snapshot, worker_endpoints):
+    """覆盖 UNION、INTERSECT、EXCEPT 的 DISTINCT 和 ALL 语义，以及它们对应的聚合或 Window 计划分类。"""
     lhs = f"SELECT amount FROM {snapshot} WHERE id >= 2"
     rhs = f"SELECT amount FROM {snapshot} WHERE id <> 3"
     cases = (
@@ -159,6 +165,7 @@ def verify_set_operations(java, native, snapshot, worker_endpoints):
 
 
 def verify_iceberg_boolean(java, native, catalog_schema, table_name, worker_endpoints):
+    """创建 BOOLEAN Iceberg 表并验证投影、三值逻辑、分组类型、JSON 布尔区分和 BOOLEAN HASH Exchange 路由。"""
     name = f"{table_name}_boolean"
     table = f"{catalog_schema}.{name}"
     execute(java, f"CREATE TABLE {table} (id BIGINT, active BOOLEAN) WITH (format_version=2, format='PARQUET')")
@@ -224,6 +231,7 @@ def verify_iceberg_boolean(java, native, catalog_schema, table_name, worker_endp
 
 
 def verify_set_operation_cases(java, native, worker_endpoints, cases):
+    """逐案比较 Java 与 Native 结果、列类型、三个数据 Stage、Task 端点和多输入计划形态。"""
     results = []
     for name, sql, expected, operator in cases:
         java_id, java_rows = execute(java, sql)
@@ -334,6 +342,7 @@ def wait_for_worker_nodes(endpoint, expected, timeout=120, settle=0, diagnostic_
 
 def fail_query_on_worker_loss(endpoint, worker, victim, survivor, join_sql, session, coordinator_log, expected_exits):
     # 暂停本次 runner 启动的进程，使样本查询等到故障注入。
+    """暂停并 SIGKILL 指定 Worker，关联 Coordinator 拒绝连接日志和 QueryInfo，验证传输错误分类及 Task URI 证据。"""
     worker.send_signal(signal.SIGSTOP)
     try:
         page = fetch(endpoint + "/v1/statement", join_sql, session)
@@ -395,6 +404,7 @@ def fail_query_on_worker_loss(endpoint, worker, victim, survivor, join_sql, sess
 
 
 def main():
+    """解析快照、端点和输出参数，运行投影、聚合与 Join 探针并写出逐用例对账证据。"""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--worker", required=True)
     parser.add_argument("--warehouse", type=Path, required=True)
@@ -534,6 +544,7 @@ def main():
                 raise TimeoutError("Native discovery did not settle on the two fixture processes")
 
         def run(case, single_partition=False):
+            """执行单个投影用例，比较 Java 参考行、Task 位置、终态、Exchange 数量和自报端点。"""
             name, sql, stages, consumers = case
             java_query, expected = baseline[name]
             result = run_query(native, sql, sessions.get(name))

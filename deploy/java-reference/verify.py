@@ -10,6 +10,7 @@ from urllib import request
 
 
 def fetch(url, sql=None, session=None, *, timeout_seconds=15):
+    """发起一次 HTTP GET 请求，返回状态码、响应头和响应体。"""
     request_headers = {"X-Trino-User": "xduckdb-fixture", "X-Trino-Source": "xduckdb-java-reference"}
     if session is not None:
         request_headers["X-Trino-Session"] = session
@@ -22,6 +23,7 @@ def fetch(url, sql=None, session=None, *, timeout_seconds=15):
 
 
 def execute(endpoint, sql, session=None, *, timeout_seconds=180):
+    """提交 SQL 并跟随 Trino nextUri 分页汇总数据行；查询错误或超过截止时间时抛出包含 QueryId 的异常。"""
     page = fetch(endpoint + "/v1/statement", sql, session)
     query_id = page["id"]
     rows = []
@@ -38,6 +40,7 @@ def execute(endpoint, sql, session=None, *, timeout_seconds=180):
 
 
 def ready(endpoint):
+    """轮询 Coordinator info 和 active Worker 数量，要求恰好两个非 coordinator active 节点；60 次尝试后仍不满足则失败。"""
     for attempt in range(60):
         try:
             if not fetch(endpoint + "/v1/info")["starting"]:
@@ -51,6 +54,7 @@ def ready(endpoint):
 
 
 def main():
+    """解析 Coordinator 地址、SQL 和会话参数，执行查询并输出或保存脱敏的结果与 QueryInfo。"""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--endpoint", default="http://127.0.0.1:18080")
     parser.add_argument("--output", type=Path, required=True)

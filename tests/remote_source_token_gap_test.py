@@ -29,12 +29,14 @@ STATUS = f"/v1/task/{PRODUCER}/status"
 
 
 def require(condition, message):
+    """断言测试条件成立；失败时抛出带上下文的 RuntimeError。"""
     if not condition:
         raise RuntimeError(message)
 
 
 @contextmanager
 def worker(executable, directory, env):
+    """启动 token-gap Consumer Worker 并读取绑定端口，退出时先 SIGTERM，超过 5 秒再 SIGKILL，避免测试进程残留。"""
     process = subprocess.Popen(
         [executable, "0", CATALOG, str(directory), "1", "native-token-gap", "fixture"],
         stdout=subprocess.PIPE,
@@ -114,6 +116,7 @@ def partial_count_page_document(directory):
 
 
 def wait_failed_task(port, headers, task):
+    """轮询 Consumer Task status 直到 FAILED 或 10 秒超时，返回完整状态供错误码和内存释放断言。"""
     deadline = time.monotonic() + 10
     while time.monotonic() < deadline:
         code, _, body = contract.fetch(port, "GET", task + "/status", headers=headers)
@@ -126,6 +129,7 @@ def wait_failed_task(port, headers, task):
 
 
 def main():
+    """解析 Worker 和 fixture 参数，启动回环 Peer 复现 token gap，并核对权威错误、重试和资源释放。"""
     require(len(sys.argv) >= 3, "usage: remote_source_token_gap_test.py WORKER ICEBERG_TEST")
     executable = sys.argv[1]
     iceberg_test = sys.argv[2]
@@ -159,7 +163,9 @@ def main():
         state = {"serve_gap": False}
 
         class Peer(BaseHTTPRequestHandler):
+            """可控 RemoteSource Peer，按 gap 状态返回 Page、空响应或等待，用于复现 token 缺口。"""
             def do_GET(self):
+                """处理 HTTP GET 请求，按当前测试场景返回固定响应、代理上游或模拟等待。"""
                 requests.append(self.path)
 
                 if self.path == OUTPUT + "/0":
@@ -222,6 +228,7 @@ def main():
                 self.send_error(404)
 
             def log_message(self, *args):
+                """接收 HTTP 服务日志；测试替身通常静默或写入受控证据。"""
                 pass
 
         with ThreadingHTTPServer(("127.0.0.1", 0), Peer) as peer, worker(

@@ -22,6 +22,7 @@ def worker_task_token():
     key = hmac.digest(hmac.digest(bytes(32), secret, "sha256"), b"internal-communication\x01", "sha256")
 
     def encode(value):
+        """执行 URL-safe Base64 编码并去除填充，供 JWT header 和 payload 使用。"""
         return base64.urlsafe_b64encode(value).rstrip(b"=")
 
     payload = json.dumps({"sub": "xduckdb-fixture", "exp": int(time.time()) + 60}).encode()
@@ -71,6 +72,7 @@ def start_worker(stack, args, node_id, host="127.0.0.1", listen_port=0, peers=""
     )
 
     def stop(exc_type, _exc, _traceback):
+        """停止外部进程，优先优雅退出，超时后按合同强制终止。"""
         try:
             if worker.poll() is None:
                 worker.terminate()
@@ -123,6 +125,7 @@ def start_worker(stack, args, node_id, host="127.0.0.1", listen_port=0, peers=""
 
 
 def run_query(endpoint, sql, session=None):
+    """执行 SQL 后回读 QueryInfo，提取结果行、Stage/Task 路由、Task 端点和 Exchange 边，供结果与计划合同断言。"""
     query_id, actual = execute(endpoint, sql, session)
     query = fetch(endpoint + "/v1/query/" + query_id)
     if query["state"] != "FINISHED":
@@ -148,6 +151,7 @@ def run_query(endpoint, sql, session=None):
 
 
 def run_expected_failure(endpoint, sql, expected_error):
+    """分页等待预期失败并返回精确 errorName 和 QueryId；查询成功、错误名不匹配或超时均判失败。"""
     page = fetch(endpoint + "/v1/statement", sql)
     deadline = time.monotonic() + 60
     while page.get("nextUri") and "error" not in page:
@@ -161,6 +165,7 @@ def run_expected_failure(endpoint, sql, expected_error):
 
 
 def main():
+    """解析 Worker、Coordinator 和预期错误参数，执行 Native 扫描或失败分类验证并核对精确 Trino errorName。"""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--worker", required=True)
     parser.add_argument("--warehouse", type=Path, required=True)

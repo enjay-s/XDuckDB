@@ -16,13 +16,16 @@ import header_contract_audit as audit
 
 
 class HeaderContractAuditTest(unittest.TestCase):
+    """固定 C++ 原型扫描、风险识别和 RAII 合同覆盖规则。"""
     def write_header(self, root: Path, relative: str, text: str) -> Path:
+        """在临时仓库写入头文件和可选合同注释，供审计器扫描。"""
         path = root / "src" / relative
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text, encoding="utf-8")
         return path
 
     def test_direct_contract_passes(self) -> None:
+        """验证高风险原型紧邻合同注释时审计通过。"""
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             self.write_header(
@@ -45,6 +48,7 @@ public:
             self.assertEqual(documented, 1)
 
     def test_inline_local_variable_and_control_statement_are_not_prototypes(self) -> None:
+        """验证函数体内局部变量和控制语句不会被误报为原型。"""
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             self.write_header(
@@ -68,6 +72,7 @@ inline void read(duckdb_data_chunk chunk) {
             self.assertEqual(failures, [])
 
     def test_missing_risk_contract_is_reported_with_line(self) -> None:
+        """验证缺少风险合同的原型会带行号报告。"""
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             self.write_header(
@@ -90,6 +95,7 @@ public:
             self.assertIn("fetch_remote", failures[0])
 
     def test_semicolon_and_brace_in_string_do_not_change_scope(self) -> None:
+        """验证字符串中的分号和花括号不会干扰作用域解析。"""
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             self.write_header(
@@ -112,6 +118,7 @@ public:
             self.assertEqual(documented, 1)
 
     def test_type_level_raii_contract_covers_destructor(self) -> None:
+        """验证类型级所有权合同可以覆盖析构函数等特殊成员。"""
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             self.write_header(
@@ -131,6 +138,7 @@ struct Chunk {
             self.assertEqual(documented, 1)
 
     def test_current_repository_headers_pass(self) -> None:
+        """验证当前仓库全部高风险头文件原型均有合同覆盖。"""
         failures, declarations, risk, documented = audit.audit_headers()
         self.assertEqual(failures, [])
         self.assertGreaterEqual(declarations, 250)
@@ -138,6 +146,7 @@ struct Chunk {
         self.assertEqual(risk, documented)
 
     def test_cli_accepts_repository_root(self) -> None:
+        """验证 CLI 接受仓库根目录并正确定位 src 头文件。"""
         result = audit.main(["--repo-root", str(audit.REPO_ROOT)])
         self.assertEqual(result, 0)
 

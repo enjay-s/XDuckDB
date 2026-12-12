@@ -16,7 +16,9 @@ from comment_token_audit import compare_paths, strip_comments_and_tokenize
 
 
 class CommentTokenAuditTest(unittest.TestCase):
+    """固定注释剥离器对字符串、原始字符串和块注释边界的行为。"""
     def test_comments_are_removed_but_string_contents_are_preserved(self) -> None:
+        """验证普通注释被移除时，字符串中的注释样式文本仍完整保留。"""
         source = 'int x = 1; // comment\nconst char* s = "// not comment";'
         result = strip_comments_and_tokenize(source)
 
@@ -24,6 +26,7 @@ class CommentTokenAuditTest(unittest.TestCase):
         self.assertNotIn("comment", result.tokens)
 
     def test_raw_and_prefixed_strings_keep_comment_like_text(self) -> None:
+        """验证原始字符串和编码前缀字符串不会被误删其中的注释符号。"""
         cases = {
             'R"(// x /* y */)"': ('R"(// x /* y */)"',),
             'LR"(// x)"': ('LR"(// x)"',),
@@ -38,10 +41,12 @@ class CommentTokenAuditTest(unittest.TestCase):
                 self.assertEqual(strip_comments_and_tokenize(source).tokens, expected)
 
     def test_block_comment_removal_keeps_adjacent_tokens(self) -> None:
+        """验证块注释移除后相邻 token 的顺序和边界保持不变。"""
         result = strip_comments_and_tokenize("a/* removed */+b")
         self.assertEqual(result.tokens, ("a", "+", "b"))
 
     def test_directory_compare_reports_token_difference(self) -> None:
+        """验证目录比较能定位首个非注释 token 差异并以失败状态结束。"""
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             before = root / "before"

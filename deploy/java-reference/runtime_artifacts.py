@@ -8,6 +8,7 @@ from run_local_iceberg import sha256
 
 
 def loaded_duckdb_sha256(pid):
+    """通过 /proc/pid/maps 找到唯一映射的 libduckdb，并用同一 inode 打开路径计算 SHA256，防止目录项替换或已删除库造成身份误判。"""
     proc = Path("/proc") / str(pid)
     mapped = set()
     with (proc / "maps").open(encoding="utf-8", errors="surrogateescape") as mappings:

@@ -18,10 +18,12 @@ from final_image_grype_gate import summarize_blockers
 
 
 def write_report(path: Path, matches: list[dict[str, object]]) -> None:
+    """生成可控的 Grype JSON 报告，用于测试漏洞分级门禁。"""
     path.write_text(json.dumps({"matches": matches}), encoding="utf-8")
 
 
 def match(severity: str, vuln_id: str = "CVE-TEST", package: str = "pkg") -> dict[str, object]:
+    """构造指定严重级别和包信息的 Grype match 对象。"""
     return {
         "vulnerability": {
             "id": vuln_id,
@@ -36,7 +38,9 @@ def match(severity: str, vuln_id: str = "CVE-TEST", package: str = "pkg") -> dic
 
 
 class FinalImageGrypeGateTest(unittest.TestCase):
+    """固定 Grype Critical/High 阻断、Medium/Low 放行和畸形报告处理。"""
     def test_allows_medium_low_findings(self) -> None:
+        """验证只有 Medium 和 Low 发现时门禁通过。"""
         with tempfile.TemporaryDirectory() as temporary:
             report = Path(temporary) / "grype.json"
             write_report(report, [match("Medium", "CVE-MEDIUM"), match("Low", "CVE-LOW")])
@@ -48,6 +52,7 @@ class FinalImageGrypeGateTest(unittest.TestCase):
         self.assertEqual(blockers, [])
 
     def test_reports_critical_and_high_blockers(self) -> None:
+        """验证 Critical 和 High 发现会被汇总为阻断错误。"""
         with tempfile.TemporaryDirectory() as temporary:
             report = Path(temporary) / "grype.json"
             write_report(report, [match("Critical", "CVE-CRIT"), match("High", "CVE-HIGH")])
@@ -61,6 +66,7 @@ class FinalImageGrypeGateTest(unittest.TestCase):
         self.assertIn("CVE-HIGH", blockers[1])
 
     def test_cli_fails_on_high(self) -> None:
+        """验证 CLI 遇到 High 漏洞时返回非零退出码。"""
         with tempfile.TemporaryDirectory() as temporary:
             report = Path(temporary) / "grype.json"
             write_report(report, [match("High", "CVE-HIGH", "libc6")])
@@ -77,6 +83,7 @@ class FinalImageGrypeGateTest(unittest.TestCase):
         self.assertIn("CVE-HIGH", result.stderr)
 
     def test_cli_passes_without_high_or_critical(self) -> None:
+        """验证没有 High/Critical 时 CLI 成功退出。"""
         with tempfile.TemporaryDirectory() as temporary:
             report = Path(temporary) / "grype.json"
             write_report(report, [match("Medium", "CVE-MEDIUM"), match("Low", "CVE-LOW")])
@@ -92,6 +99,7 @@ class FinalImageGrypeGateTest(unittest.TestCase):
         self.assertIn("Critical/High vulnerability gate PASS", result.stdout)
 
     def test_rejects_malformed_match_without_silent_skip(self) -> None:
+        """验证缺少匹配字段的报告触发错误，而不是被静默忽略。"""
         with tempfile.TemporaryDirectory() as temporary:
             report = Path(temporary) / "grype.json"
             write_report(report, [{"vulnerability": {"id": "CVE-BAD"}}])
@@ -107,6 +115,7 @@ class FinalImageGrypeGateTest(unittest.TestCase):
         self.assertIn("missing an artifact object", result.stderr)
 
     def test_rejects_non_object_match_entry(self) -> None:
+        """验证非对象 match 条目会导致门禁失败。"""
         for malformed_match in (None, "CVE-TEST", 7):
             with self.subTest(malformed_match=malformed_match):
                 with tempfile.TemporaryDirectory() as temporary:

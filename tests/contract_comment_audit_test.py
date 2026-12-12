@@ -16,7 +16,9 @@ import contract_comment_audit as audit
 
 
 class ContractCommentAuditTest(unittest.TestCase):
+    """固定合同关键词审计的通过、失败和目录唯一性规则。"""
     def test_requirement_passes_when_comment_has_keywords(self) -> None:
+        """验证注释包含全部合同关键词时审计通过。"""
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             source = root / "protocol.hpp"
@@ -34,6 +36,7 @@ class ContractCommentAuditTest(unittest.TestCase):
                 raise
 
     def test_requirement_fails_when_keyword_missing(self) -> None:
+        """验证缺少关键词时失败信息包含合同要求和源码位置。"""
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             source = root / "protocol.hpp"
@@ -47,6 +50,7 @@ class ContractCommentAuditTest(unittest.TestCase):
                 raise
 
     def test_current_requirement_catalog_is_nonempty_and_unique(self) -> None:
+        """验证当前合同目录非空且同一文件和符号不会重复登记。"""
         keys = [(item.path, item.symbol) for item in audit.REQUIREMENTS]
         self.assertGreaterEqual(len(keys), 30)
         self.assertEqual(len(keys), len(set(keys)))

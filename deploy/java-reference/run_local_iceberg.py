@@ -21,6 +21,7 @@ ENVIRONMENT = "xduckdb_fixture"
 
 
 def choose_ports(hosts):
+    """选择一组当前可用端口，减少并行测试的端口冲突。"""
     with ExitStack() as stack:
         listeners = [stack.enter_context(socket.socket()) for _ in hosts]
         for listener, host in zip(listeners, hosts):
@@ -30,12 +31,14 @@ def choose_ports(hosts):
 
 def make_tls_fixture(root, hosts):
     # 测试证书仅保存在本次运行的私有临时目录。
+    """生成临时 CA、服务证书和私钥，用于受控 HTTPS 验证。"""
     ca = root / "ca.pem"
     ca_key = root / "ca.key"
     config = root / "openssl.cnf"
     config.write_text("[req]\ndistinguished_name = dn\n[dn]\n")
 
     def openssl(*args):
+        """运行一条 OpenSSL 命令并在失败时抛出包含参数和退出状态的错误。"""
         subprocess.run(["openssl", *map(str, args)], check=True, capture_output=True)
 
     openssl("req", "-config", config, "-new", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", 1,
@@ -58,6 +61,7 @@ def make_tls_fixture(root, hosts):
 
 def start_trino(stack, launcher, root, port, coordinator, discovery, catalog, env, host="127.0.0.1", tls=None,
                 read_only=False, worker_loss=False, extra_catalogs=None, *, heap_mib=1024, spill_directory=None):
+    """启动 Trino 进程并把停止回调注册到调用方的资源栈。"""
     etc = root / "etc"
     (etc / "catalog").mkdir(parents=True)
     (etc / "catalog" / "lake.properties").write_text(catalog)
@@ -93,6 +97,7 @@ def start_trino(stack, launcher, root, port, coordinator, discovery, catalog, en
     subprocess.run(command + ["start"], env=env, check=True)
 
     def stop(exc_type, _exc, _traceback):
+        """停止外部进程，优先优雅退出，超时后按合同强制终止。"""
         try:
             subprocess.run(command + ["stop"], env=env, check=True, timeout=20)
         except (OSError, subprocess.SubprocessError) as error:
@@ -105,6 +110,7 @@ def start_trino(stack, launcher, root, port, coordinator, discovery, catalog, en
 
 
 def wait_for_coordinator(endpoint, root):
+    """轮询 Coordinator 就绪端点，直到可服务或超过截止时间。"""
     deadline = time.monotonic() + 60
     while time.monotonic() < deadline:
         try:
@@ -120,6 +126,7 @@ def wait_for_coordinator(endpoint, root):
 
 
 def sha256(path):
+    """分块计算文件 SHA256，避免把大文件一次性读入内存。"""
     digest = hashlib.sha256()
     with path.open("rb") as artifact:
         for block in iter(lambda: artifact.read(1024 * 1024), b""):
@@ -129,6 +136,7 @@ def sha256(path):
 
 def initialize_catalog(path):
     # Trino 的 JDBC Catalog 不创建底层表。初始化 Iceberg JdbcCatalog V0 使用的两张表。
+    """通过 Trino SQL 初始化 Iceberg catalog、schema 和测试表。"""
     with ExitStack() as stack:
         database = sqlite3.connect(path)
         stack.callback(database.close)
@@ -155,6 +163,7 @@ def register_object_store_shutdown(stack, service, *, timeout=120):
     """等待本轮测试存储正常退出。超时后回收进程，并保留先发生的查询异常。"""
     # SeaweedFS mini 依次关闭客户端与存储服务。仅 volume 的 HTTP 阶段就有 30 秒正常等待和 60 秒强停等待。
     def stop(exc_type, _exc, _traceback):
+        """停止外部进程，优先优雅退出，超时后按合同强制终止。"""
         try:
             code = service.poll()
             if code is not None:
@@ -199,6 +208,7 @@ def object_store_ready(log_text):
 
 
 def start_object_store(stack, root, weed, host, env, httpfs):
+    """启动对象存储进程并注册超时、终止和日志证据处理。"""
     bucket = "xduckdb-tables"
     region = "us-east-1"
     writer, reader = ({"accessKey": f"xduckdb-{role}", "secretKey": secrets.token_urlsafe(32)}
@@ -248,6 +258,7 @@ def start_object_store(stack, root, weed, host, env, httpfs):
 
 
 def main():
+    """解析 Trino、Worker、输出目录和故障注入参数，编排本地 Iceberg 差分并在结果或清理 Gate 失败时非零退出。"""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--trino-server", type=Path, required=True, help="已解压的 trino-server-484")
     parser.add_argument("--worker", type=Path, required=True)

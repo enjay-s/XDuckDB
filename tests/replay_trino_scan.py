@@ -8,6 +8,7 @@ from local_worker_http import RESULT, TASK, fetch, require, rows_in_response, ru
 
 
 def replay(executable, warehouse, requests):
+    """在独立 Worker 进程中按序提交捕获的 TaskUpdate，分页读取并 ACK 结果，最后核对 Task 终态并返回解码行。"""
     first = requests[0]
     root = first["fragment"]["root"]
     scan = root["source"] if root["@type"] == "output" else root
@@ -37,6 +38,7 @@ def replay(executable, warehouse, requests):
 
 
 def main():
+    """解析 Worker、warehouse 和捕获请求路径，按序重放 TaskUpdate 并核对分页结果与终态。"""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--worker", required=True)
     parser.add_argument("--warehouse", type=Path, required=True)

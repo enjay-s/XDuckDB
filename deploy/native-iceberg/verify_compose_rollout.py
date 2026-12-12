@@ -32,12 +32,14 @@ SEAWEEDFS_IMAGE = (
 
 
 def image_id(image, env):
+    """从 Compose 或 Docker 身份文件读取镜像 ID。"""
     return subprocess.check_output(
         ["docker", "image", "inspect", "--format", "{{.Id}}", image], env=env, text=True, timeout=15,
     ).strip()
 
 
 def stop_exit_codes(compose, env, nodes):
+    """核对容器停止退出码是否符合优雅停机合同。"""
     states = subprocess.check_output(
         [*compose, "ps", "--all", "--format", "{{.Service}} {{.State}} {{.ExitCode}}", *nodes],
         env=env, text=True, timeout=15,
@@ -54,10 +56,12 @@ def stop_exit_codes(compose, env, nodes):
 
 
 def run_rollout(compose, env, root, java, native, images, identities, args, sql):
+    """执行 Compose 换版、健康检查和回退验证。"""
     started = time.monotonic()
     actual = {}
     with (root / "timeline.jsonl").open("x", buffering=1) as timeline, ExitStack() as stack:
         def record(phase, **fields):
+            """记录一次命令、状态或证据到结构化结果文件。"""
             event = {"phase": phase, "at": datetime.now(timezone.utc).isoformat(),
                      "elapsed_seconds": round(time.monotonic() - started, 3), **fields}
             timeline.write(json.dumps(event, ensure_ascii=False) + "\n")
@@ -76,6 +80,7 @@ def run_rollout(compose, env, root, java, native, images, identities, args, sql)
         tpch.write_json(root / "drain-queries.json", drain_sql)
 
         def start(node, generation):
+            """启动受控进程或 HTTP 服务，并返回访问端点。"""
             env[f"ROLLOUT_IMAGE_{node[-1].upper()}"] = images[generation]
             subprocess.run([*compose, "up", "-d", "--no-deps", "--no-build", "--pull", "never",
                             "--force-recreate", node], env=env, check=True, timeout=60)
@@ -89,9 +94,11 @@ def run_rollout(compose, env, root, java, native, images, identities, args, sql)
 
         def stop(node):
             # stop 子进程等待容器退出，可在 Coordinator 摘除期间轮询。
+            """停止外部进程，优先优雅退出，超时后按合同强制终止。"""
             stopping = subprocess.Popen([*compose, "stop", node], env=env)
 
             def close_cli():
+                """关闭 CLI 客户端持有的连接或资源。"""
                 if stopping.poll() is None:
                     stopping.kill()
                     stopping.wait(timeout=5)
@@ -99,6 +106,7 @@ def run_rollout(compose, env, root, java, native, images, identities, args, sql)
             stack.callback(close_cli)
 
             def exited():
+                """判断被监控进程是否已经退出。"""
                 if stopping.wait(timeout=STOP_SECONDS + 10) != 0:
                     raise RuntimeError(f"{node}: Compose stop 失败")
                 return stop_exit_codes(compose, env, (node,))[node]
@@ -120,6 +128,7 @@ def run_rollout(compose, env, root, java, native, images, identities, args, sql)
 
 
 def main():
+    """解析 Compose 项目和滚动阶段，验证 Worker 替换、排空、回退及查询连续性并写出结构化结果。"""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--trino-source", type=Path, required=True, help="包含官方 484 的公开 Trino 源码仓")
     parser.add_argument("--old-image", required=True, help="初始本地 Worker 镜像")
