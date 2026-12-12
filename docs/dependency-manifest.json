@@ -1,36 +1,36 @@
 {
   "schema": "xduckdb.dependency-manifest/v1",
-  "generated_at": "2026-12-12T05:35:00+08:00",
+  "generated_at": "2026-12-12T12:43:00+08:00",
   "status": "partial_direct_dependency_manifest",
   "scope": "Direct source, container, Compose, and CI/test dependencies visible in the repository at the review baseline. This is not a complete SBOM and does not enumerate all transitive packages.",
   "review_baseline": {
     "xduckdb_commit": "82cec68ecef6d3be9b6b829a154fc31ed6edb197",
-    "review_baseline_note": "该提交是 R56 供应链人工核对历史基线；当前已读回并通过 Run114 四件 Artifact 严格语义校验的代码身份是 ebf644a46ba1f3ad9210dd843b84959e9ec5a076；Run110/193f8b18 保留为相邻闭合基线。SeaweedFS 4.57 pin 已由 debdbb36af26c63701809694ecd47d92bb9a8238 落地并包含在当前 HEAD 中；不能把 R56 的依赖审计或更早 Run 的代码验证互相迁移。",
+    "review_baseline_note": "该提交是 R56 供应链人工核对历史基线；当前已读回并通过 Run126 四件 Artifact 严格语义校验的代码身份是 f8272368cf61ff9bf26e877970f6f7e97fa4c226；Run125/278d378、Run114/ebf644a 与 Run110/193f8b18 保留为相邻闭合基线。SeaweedFS 4.57 pin 已由 debdbb36af26c63701809694ecd47d92bb9a8238 落地并包含在当前 HEAD 中；不能把 R56 的依赖审计或更早 Run 的代码验证互相迁移。",
     "trino_commit": "e2d50bb733e193607c44be84ad80ce2430ba1d01",
     "duckdb_commit": "d54cbbe3df17e8e5ce68312f483b4155836112aa"
   },
   "current_verified_baseline": {
-    "xduckdb_commit": "ebf644a46ba1f3ad9210dd843b84959e9ec5a076",
-    "run_id": 48872444356,
-    "run_number": 114,
+    "xduckdb_commit": "f8272368cf61ff9bf26e877970f6f7e97fa4c226",
+    "run_id": 48928950985,
+    "run_number": 126,
     "run_conclusion": "success_terminal_five_jobs",
     "artifact_digest_content_verified": true,
-    "semantic_recheck": "R574_ERROR_COUNT_0_PASS_RUN114_ARTIFACT_SEMANTIC_SCOPE",
+    "semantic_recheck": "R586_ERROR_COUNT_0_PASS_RUN126_ARTIFACT_SEMANTIC_SCOPE",
     "artifact_ids": {
-      "reference": 16568610375,
-      "final_image_supply_chain": 16568274347,
-      "main_test": 16571725445,
-      "native_compose": 16570270441
+      "reference": 16597276023,
+      "final_image_supply_chain": 16596933852,
+      "main_test": 16598367654,
+      "native_compose": 16598126515
     },
     "artifact_sha256": {
-      "reference": "e3a696039c010f4bca8d1abcf2901fb590820e0826b3f466204198befcb5a955",
-      "final_image_supply_chain": "9d1d04703871ed217a4761ca338275d481da8faab326157c77318b4ccb38799d",
-      "main_test": "9fb3193356909c2432bad8a9458543178e6065aa4e93d96b60212485c70ac837",
-      "native_compose": "5857ae3f9c1018d989dcfc7ca1ba67699edcb05f9641b46b4b12e2292eea3434"
+      "reference": "879b40279ff058eee1c9a164ca5b047e0359c960929316cf1f11f92360470c35",
+      "final_image_supply_chain": "b0bf733cbd261c47d7059101a62949de4e58825c4930495ef1c10c3800a9ee7b",
+      "main_test": "615cc7e7f7d37849f575debf978d83cf1e6decc7a24885eafb86aeabe722f100",
+      "native_compose": "a84339e109ec3c1578ceab62ceff558ce7d977b7117297107a6b80729fa4de26"
     },
     "final_image_identity": {
-      "image_id": "sha256:ffed3b319abf4a7c859748452b05d8c1675b434fce7891e1f692527da57cb487",
-      "image_tar_sha256": "ed71454f06878873c73e99559908597a9c9306c8dc0713449941102ed82eafc6",
+      "image_id": "sha256:8845821cf4290ddcfd4a776b27689f983dd4ba82299764dea3097ca2560104f3",
+      "image_tar_sha256": "a0d65d715d34df03534a16c9771335a29681a68ed00f990978222f67093a5369",
       "grype_critical": 0,
       "grype_high": 0,
       "grype_medium": 61,
@@ -38,9 +38,9 @@
       "grype_negligible": 2,
       "unique_cves": 38
     },
-    "artifact_payload_scan": "R574_RUN114_FOUR_ARTIFACT_STRICT_SEMANTIC_RECHECK_PASS_LIMITED_SCOPE",
-    "local_gates": "R574_PARENT_WORKTREE_PYTHON_DOCS_SUPPLY_CHAIN_GATES_PASS_FOR_DYNAMIC_REDACTION_CANDIDATE_NOT_RUN_ON_EBF644A",
-    "final_image_sbom_grype": "RUN114_PASS_LIMITED_SCOPE_CRITICAL_HIGH_GATE_RECHECKED_MEDIUM_LOW_REMAIN",
+    "artifact_payload_scan": "R586_RUN126_FOUR_ARTIFACT_STRICT_SEMANTIC_RECHECK_PASS_LIMITED_SCOPE",
+    "local_gates": "R586_R587_PYTHON_DOCS_SUPPLY_CHAIN_GATES_PASS_FOR_DOCS_CLOSEOUT",
+    "final_image_sbom_grype": "RUN126_PASS_LIMITED_SCOPE_CRITICAL_HIGH_GATE_RECHECKED_MEDIUM_LOW_REMAIN",
     "enterprise_overall": "PARTIAL_NO_GO"
   },
   "components": [
