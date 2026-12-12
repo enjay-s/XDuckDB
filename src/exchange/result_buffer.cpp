@@ -13,6 +13,7 @@ ResultBuffer::ResultBuffer(std::size_t max_buffered_bytes) : limit_(max_buffered
     }
 }
 
+// 尝试追加一页并保留页所有权。缓冲已满时返回 false 让生产者背压；关闭、销毁或非法页直接抛协议/生命周期异常。
 bool ResultBuffer::try_push(std::string page)
 {
     // 单页不得超过缓冲上限；总字节不足时返回 false 形成背压，而不是截断页面。

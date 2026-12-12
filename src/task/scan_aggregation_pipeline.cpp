@@ -290,6 +290,7 @@ private:
     bool parquet_;
 };
 
+// 为可下推聚合选择 DuckDB 分组键表达式。VARCHAR 在 Parquet 路径使用 encode 保持字节比较，不支持的类型返回 nullopt。
 std::optional<std::string> group_key(const iceberg::ColumnProjection& column, std::size_t channel, bool parquet)
 {
     const auto name = engine::column_name(channel);
@@ -306,6 +307,7 @@ std::optional<std::string> group_key(const iceberg::ColumnProjection& column, st
 
 }
 
+// 把无缩放 DECIMAL 表达式绑定为 DuckDB HUGEINT SQL；精度或移位无法安全表达时返回 nullopt，让上层回退专用路径。
 std::optional<UnscaledSql> bind_unscaled_sql(const ScalarExpression& expr, const UnscaledInput& input)
 {
     switch (expr.operation) {

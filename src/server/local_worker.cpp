@@ -191,12 +191,14 @@ std::size_t response_limit(const Request& request)
     return static_cast<std::size_t>(std::min(quantity * multiplier, double(protocol::result_buffer_bytes)));
 }
 
+// 输出本地回放模式使用的精简状态 JSON。正式注册模式的完整 TaskInfo 由 TaskEntry 读回路径生成。
 void respond_state(const task::ScanTask& scan, Response& response)
 {
     // 回放状态接口。完整 TaskInfo/TaskStatus 需要通过原版 Java codec 对照。
     response.set_content(std::string("{\"state\":\"") + state_name(scan.state()) + "\"}", "application/json");
 }
 
+// 把稳态时间点转换为带毫秒和 UTC 时区的 Trino 风格时间字符串，供诊断 JSON 和 TaskInfo 时间字段使用。
 std::string instant(WallClock::time_point time)
 {
     const auto second = std::chrono::floor<std::chrono::seconds>(time);
@@ -789,6 +791,7 @@ std::string exchange_timing(const task::ScanTiming& timing, const TaskWire& wire
     return json.str();
 }
 
+// 在 Task 状态锁保护下复制 TaskStatus、TaskInfo、执行统计和交换计时，形成可无锁发布的不可变读回快照。
 TaskReadback TaskEntry::make_readback() const
 {
     auto status = task_status(scan, wire, node_id, worker_uri, instance_id);
@@ -798,6 +801,7 @@ TaskReadback TaskEntry::make_readback() const
             scan.join_aggregation_finished(), scan.join_input_aggregation_finished(), task_timing(scan.timing(), wire)};
 }
 
+// 用新快照原子替换 shared_ptr，并更新最近发布时间；HTTP 读取线程无需长时间持有 Task 状态锁。
 void TaskEntry::publish_readback()
 {
     std::atomic_store(&readback, std::make_shared<const TaskReadback>(make_readback()));

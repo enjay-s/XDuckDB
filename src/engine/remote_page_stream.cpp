@@ -211,6 +211,8 @@ RemotePageWork RemotePageStream::work() const
     return state_->work;
 }
 
+// 接收一个完整 HTTP 响应体并切分 Page。调用方拥有 body 所有权；函数只在等待点存在且流未结束时接受数据。
+// 锁内替换 body 和 Page 视图，锁外执行 DuckDB 唤醒回调，避免在状态锁内运行执行器代码。
 void RemotePageStream::push(std::string body, std::uint64_t page_count, const protocol::PageProjection* projection)
 {
     // 仅在 DuckDB 已注册等待点时接受响应。锁内替换 body 和 page views，锁外回调，避免在状态锁上唤醒 DuckDB。
@@ -233,6 +235,7 @@ void RemotePageStream::push(std::string body, std::uint64_t page_count, const pr
     waiter->Callback();
 }
 
+// 发布 EOS 并唤醒等待中的 DuckDB 读取。重复结束只改变完成状态，不会重复向执行线程投递旧响应。
 void RemotePageStream::finish()
 {
     // 标记 EOS 并唤醒可能阻塞的 DuckDB 读取；重复 finish 只影响是否还有 waiter。
@@ -245,6 +248,7 @@ void RemotePageStream::finish()
     if (waiter) waiter->Callback();
 }
 
+// 接收本地 Parquet 扫描批次。该重载不经过 HTTP Page 帧，只校验投影布局并把已解码列交给同一等待协议。
 void RemotePageStream::push(iceberg::ProjectedRows rows)
 {
     // 本地扫描批次走同一等待/唤醒协议，但直接持有已解码列，避免再经过 HTTP Page 生命周期。

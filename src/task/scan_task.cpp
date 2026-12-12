@@ -58,6 +58,7 @@ std::uint64_t unique_id_prefix(std::string_view task)
            (number(stage_end + 1, partition_end, 16384) << 40);
 }
 
+// 从首个 TaskUpdate 解码并绑定计划。输入视图只在调用内有效，返回的 BigintScanPlan 拥有长期需要的字符串和类型数据。
 plan::BigintScanPlan read_plan(std::string_view first_update, std::string_view catalog_id, bool static_s3)
 {
     // 这是 TaskUpdate 到 PlanFragment 的实际绑定入口。协议层先把 JSON 复制成自有
@@ -69,6 +70,7 @@ plan::BigintScanPlan read_plan(std::string_view first_update, std::string_view c
     return plan::decode_bigint_scan_plan(*update.fragment, catalog_id);
 }
 
+// 按计划中的 Join 链、分组远端输入或单扫描源推导 split 归属节点；返回视图只指向长期 plan_。
 std::vector<std::string_view> input_nodes(const plan::BigintScanPlan& plan)
 {
     // 返回的 string_view 只指向长期 BigintScanPlan 中的节点名；调用方不能跨计划修改保存。
@@ -90,6 +92,7 @@ std::vector<std::string_view> input_nodes(const plan::BigintScanPlan& plan)
     return nodes;
 }
 
+// 查找分组远端输入节点在计划中的槽位；节点不存在说明 TaskUpdate 的 source 与 Fragment 不匹配。
 std::size_t grouped_remote_input(const plan::BigintScanPlan& plan, std::string_view node)
 {
     const auto input = std::find_if(plan.grouped_remote_inputs.begin(), plan.grouped_remote_inputs.end(),
@@ -100,6 +103,7 @@ std::size_t grouped_remote_input(const plan::BigintScanPlan& plan, std::string_v
     return input - plan.grouped_remote_inputs.begin();
 }
 
+// 收集 Task 需要接受 split 的全部源节点，并拒绝重复源，防止同一 Join 输入被错误登记两次。
 std::unordered_set<std::string> split_sources(const plan::BigintScanPlan& plan)
 {
     std::unordered_set<std::string> result;
@@ -117,6 +121,7 @@ struct JoinSplitInput {
     bool left;
 };
 
+// 将 assignment 的 planNode 映射到 Join 链中的精确输入和索引；返回引用只在 plan 存活期内有效。
 JoinSplitInput join_split_input(const plan::BigintScanPlan& plan, std::string_view name)
 {
     // 按连续 Join 链的左右输入映射定位 binding。返回引用只在 plan 存活期内有效，
@@ -307,11 +312,13 @@ ScanTask::ScanTask(ScanState state)
 
 ScanTask::~ScanTask() = default;
 
+// 返回当前 Task 的 split 源节点，供 HTTP 诊断和 timing 聚合使用；调用方需遵守头文件中的锁和生命周期约定。
 std::vector<std::string_view> ScanTask::sources() const
 {
     return input_nodes(plan_);
 }
 
+// 惰性创建指定 Join 执行对象。调用方持有 Task 状态锁，索引必须来自已绑定计划且不能在 Task 外保存引用。
 BigintJoin& ScanTask::join_at(std::size_t index)
 {
     auto& execution = joins_.at(index);
@@ -385,6 +392,7 @@ void ScanTask::update(std::string_view request)
     }
 }
 
+// 在广播消费者全部排空后结束 Task；若生产尚未完成则进入 canceled，避免在仍有输入时提前宣告成功。
 void ScanTask::settle_broadcast()
 {
     if (broadcast_->drained()) {

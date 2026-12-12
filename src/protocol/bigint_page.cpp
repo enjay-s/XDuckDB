@@ -67,6 +67,7 @@ std::uint64_t pages_checksum(std::string_view serialized_pages, bool enabled)
 // 生成 Trino 空值位图。位图以 64 行一个 word 打包，并返回实际非空行数。
 // 空 optional 表示 NULL；位图位为 1 表示非空。调用方必须保证所有列行数相同。
 // values 中不存在的 optional 视为 NULL；valid_count 输出非 NULL 行数，供 Block 长度字段使用。
+// 编码 Trino 空值位图。函数返回是否存在 NULL，并通过 valid_count 输出非空值数量；调用方必须保证各列行数一致。
 template <typename Column>
 bool append_validity(std::string& body, const Column& values, std::size_t& valid_count)
 {
@@ -91,6 +92,7 @@ bool append_validity(std::string& body, const Column& values, std::size_t& valid
 // 编码固定宽度列的名称、空值位图和非空值；NULL 行不写入数据载荷，只由位图表达。
 // 模板列必须使用与 Block 编码匹配的 C++ 类型；输出追加到调用方拥有的 string。
 // Int128 按 Trino 要求先写高 64 位再写低 64 位；其他宽度由类型 sizeof 决定。
+// 编码固定宽度 Block 的名称、位图和非空值。NULL 行只占用位图，Int128 按 Trino 的高 64 位在前布局写入。
 template <typename Column>
 void append_fixed_column(std::string& body, std::string_view name, const Column& values)
 {
@@ -113,29 +115,34 @@ void append_fixed_column(std::string& body, std::string_view name, const Column&
 }
 
 // 追加 LONG_ARRAY Block；该编码同时承载 BIGINT 和可安全放入 int64 的 DECIMAL/日期值。
+// 追加 BIGINT/LONG_ARRAY Block；调用方提供的列在函数返回后仍可由调用方继续管理。
 void append_column(std::string& body, const BigintColumn& values)
 {
     append_fixed_column(body, encoding_name, values);
 }
 
 // 追加 INT_ARRAY Block；用于 32 位整数和共享该物理编码的逻辑类型。
+// 追加 INT_ARRAY Block，供 INTEGER 及共享该物理编码的逻辑类型使用。
 void append_column(std::string& body, const Int32Column& values)
 {
     append_fixed_column(body, "INT_ARRAY", values);
 }
 
 // 追加 INT128_ARRAY Block；high 保存有符号高 64 位，low 保存无符号低 64 位。
+// 追加 INT128_ARRAY Block，保留 DECIMAL 等类型所需的 128 位有符号语义。
 void append_column(std::string& body, const Int128Column& values)
 {
     append_fixed_column(body, "INT128_ARRAY", values);
 }
 
 // 追加 BYTE_ARRAY Block；当前用于单字节或固定宽度 8 位物理值。
+// 追加 BYTE_ARRAY Block，用于单字节物理值。
 void append_column(std::string& body, const ByteColumn& values)
 {
     append_fixed_column(body, "BYTE_ARRAY", values);
 }
 
+// 追加 BIT_ARRAY Block，按 64 行一个 word 打包布尔值，NULL 位置由独立位图表达。
 void append_column(std::string& body, const BooleanColumn& values)
 {
     constexpr std::string_view name = "BIT_ARRAY";
@@ -155,6 +162,7 @@ void append_column(std::string& body, const BooleanColumn& values)
 // VARCHAR 载荷按 offsets 中的连续区间写入，NULL 不占载荷但计入位图。
 // 单行和整列载荷都受响应字节上限约束，超限在编码阶段失败而不是产生截断 Page。
 // offsets 只记录非 NULL 值的累计长度；数据区按原始字符串顺序紧凑拼接。
+// 追加 VARIABLE_WIDTH Block。offsets 记录非空字符串的累计边界，数据区紧凑拼接且不写入 NULL 载荷。
 void append_column(std::string& body, const VarcharColumn& values)
 {
     constexpr std::string_view name = "VARIABLE_WIDTH";
@@ -223,6 +231,7 @@ Validity read_validity(std::string_view& bytes, std::size_t positions)
 }
 
 // 把小端解码得到的位模式按目标有符号整数宽度还原，避免算术右移依赖实现定义行为。
+// 把小端读出的无符号位模式还原为目标有符号整数，避免依赖算术右移的实现定义行为。
 template <typename Signed>
 Signed signed_bits(std::uint64_t bits)
 {
@@ -236,6 +245,7 @@ Signed signed_bits(std::uint64_t bits)
 // 解码固定宽度 Block。expected 是非空值数量；它必须与位图中的非空位一致，且数据字节不能越界。
 // 对 INT128 按高 64 位有符号、低 64 位无符号的 Trino 布局还原。
 // 结果列长度固定为 positions；NULL 位置保留为空 optional，非空值按行号写入。
+// 解码固定宽度 Block。返回列的长度始终等于 positions，NULL 位置为空 optional；任何长度或位图不一致都抛协议错误。
 template <typename Column>
 Column read_fixed(std::string_view& bytes, std::size_t positions)
 {
