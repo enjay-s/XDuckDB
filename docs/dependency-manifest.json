@@ -5,42 +5,42 @@
   "scope": "Direct source, container, Compose, and CI/test dependencies visible in the repository at the review baseline. This is not a complete SBOM and does not enumerate all transitive packages.",
   "review_baseline": {
     "xduckdb_commit": "82cec68ecef6d3be9b6b829a154fc31ed6edb197",
-    "review_baseline_note": "该提交是 R56 供应链人工核对历史基线；当前已读回并通过 Run130 四件 Artifact 严格语义校验的代码身份是 b463f6bc6d24fdd5a3633c81f84ba86cf999319e；Run129/b563d4e、Run128/6930ec8、Run127/a66cce0、Run126/f827236、Run125/278d378、Run114/ebf644a 与 Run110/193f8b18 保留为相邻闭合基线。SeaweedFS 4.57 pin 已由 debdbb36af26c63701809694ecd47d92bb9a8238 落地并包含在当前 HEAD 中；不能把 R56 的依赖审计或更早 Run 的代码验证互相迁移。",
+    "review_baseline_note": "该提交是 R56 供应链人工核对历史基线；当前已读回并通过 Run133 四件 Artifact 严格语义校验的代码身份是 b67824f85f422d732357dce4ea95f76036482a25；Run132/722b3ba 语义闭合但日志弱口令不合格，Run130/b463f6b、Run129/b563d4e、Run128/6930ec8、Run127/a66cce0、Run126/f827236、Run125/278d378、Run114/ebf644a 与 Run110/193f8b18 保留为相邻闭合基线。SeaweedFS 4.57 pin 已由 debdbb36af26c63701809694ecd47d92bb9a8238 落地并包含在当前 HEAD 中；不能把 R56 的依赖审计或更早 Run 的代码验证互相迁移。",
     "trino_commit": "e2d50bb733e193607c44be84ad80ce2430ba1d01",
     "duckdb_commit": "d54cbbe3df17e8e5ce68312f483b4155836112aa"
   },
   "current_verified_baseline": {
-    "xduckdb_commit": "b463f6bc6d24fdd5a3633c81f84ba86cf999319e",
-    "run_id": 48942642135,
-    "run_number": 130,
+    "xduckdb_commit": "b67824f85f422d732357dce4ea95f76036482a25",
+    "run_id": 48950626786,
+    "run_number": 133,
     "run_conclusion": "success_terminal_five_jobs",
     "artifact_digest_content_verified": true,
-    "semantic_recheck": "R621_ERROR_COUNT_0_PASS_RUN130_ARTIFACT_SEMANTIC_SCOPE",
+    "semantic_recheck": "R628_ERROR_COUNT_0_PASS_RUN133_ARTIFACT_SEMANTIC_SCOPE",
     "artifact_ids": {
-      "reference": 16603173285,
-      "final_image_supply_chain": 16604162306,
-      "main_test": 16603723525,
-      "native_compose": 16604217871
+      "reference": 16607041923,
+      "final_image_supply_chain": 16607242872,
+      "main_test": 16607906708,
+      "native_compose": 16606874724
     },
     "artifact_sha256": {
-      "reference": "1cfdd4222819b0aea2d61d8280e7b1232cd1ce9e4608cff3680293774f9feb7f",
-      "final_image_supply_chain": "4296be7bbf7cf7b9ec5f71efb21d21d1db7ac34447f7040944a4503dfa043cdb",
-      "main_test": "c10180614a4114a629293f280d57cca8d6673bdf3feeddf7a278fcb7532b0837",
-      "native_compose": "0f371f1c868edb3741ee46994f000534b316ca8300cf631ee397af89934cd6f9"
+      "reference": "d5dae830a8b3edd08f616a8ac98545f3f971d6359d349f8c0c19a28d6587479a",
+      "final_image_supply_chain": "484c15f4d60ac8894b16f9f2311bb0633d99a86851f8c8394e1cf1deb02cd848",
+      "main_test": "e28f634c9ddc6f1694e7fe5b87d1bed92b67e703951ee3c4f0f9519a0f2091c4",
+      "native_compose": "f2844e09d0297d2bde8147458be6768852b063f6556a3f68f50f1ee18fd3bb47"
     },
     "final_image_identity": {
-      "image_id": "sha256:84dca9e64115f00fb12517403b6629883b3dad93fab0c50be34db3a3f7800fb4",
-      "image_tar_sha256": "8beea44ba5fcbe17564dfb04b9c2a60f25fa7bd4f710a5c8d25f39d13a1d3220",
+      "image_id": "sha256:17c0ff778f94b50e2e0694ca22dc79c9f621889d039a81e684d80433793fa0ba",
+      "image_tar_sha256": "9f0aad9e26534267a130f0ad81971eaa0b82d327edd819eeae13769ca4f59f94",
       "grype_critical": 0,
       "grype_high": 0,
-      "grype_medium": 61,
+      "grype_medium": 60,
       "grype_low": 7,
       "grype_negligible": 2,
-      "unique_cves": 38
+      "unique_cves": 37
     },
-    "artifact_payload_scan": "R621_RUN130_FOUR_ARTIFACT_STRICT_SEMANTIC_RECHECK_PASS_LIMITED_SCOPE",
-    "local_gates": "R621_DOCS_CONTRACT_FRESHNESS_SUPPLY_CHAIN_WORKFLOW_AND_PYTHON_UNIT_GATES_PASS_FOR_RUN130_DOCS_UPDATE",
-    "final_image_sbom_grype": "RUN130_PASS_LIMITED_SCOPE_CRITICAL_HIGH_GATE_RECHECKED_MEDIUM_LOW_REMAIN",
+    "artifact_payload_scan": "R628_RUN133_FOUR_ARTIFACT_STRICT_SEMANTIC_RECHECK_PASS_LIMITED_SCOPE",
+    "local_gates": "R628_DOCS_CONTRACT_FRESHNESS_SUPPLY_CHAIN_WORKFLOW_AND_PYTHON_UNIT_GATES_PASS_FOR_RUN133_DOCS_UPDATE",
+    "final_image_sbom_grype": "RUN133_PASS_LIMITED_SCOPE_CRITICAL_HIGH_GATE_RECHECKED_MEDIUM_LOW_REMAIN",
     "enterprise_overall": "PARTIAL_NO_GO"
   },
   "previous_verified_baseline": {
