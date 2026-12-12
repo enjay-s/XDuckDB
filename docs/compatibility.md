@@ -12,7 +12,7 @@ XDuckDB 在原版 Trino 484 的专用只读集群中替换计算 Worker。客户
 |---|---:|---|---|
 | `trino-484-xduckdb-final-image-supply-chain` | `16604162306` | `4296be7bbf7cf7b9ec5f71efb21d21d1db7ac34447f7040944a4503dfa043cdb` | `worker_source_commit=b463f6b`、`worker_source_dirty=false`，image ID `sha256:84dca9e64115f00fb12517403b6629883b3dad93fab0c50be34db3a3f7800fb4`，image tar SHA256 `8beea44ba5fcbe17564dfb04b9c2a60f25fa7bd4f710a5c8d25f39d13a1d3220`，Grype Critical `0`、High `0`、Medium `61`、Low `7`、Negligible `2`，唯一漏洞 ID `38` |
 | `trino-484-iceberg-reference` | `16603173285` | `1cfdd4222819b0aea2d61d8280e7b1232cd1ce9e4608cff3680293774f9feb7f` | QueryId `20261212_063950_00005_r9aur`，2 行多重集相等 |
-| `trino-484-xduckdb-native-compose` | `16604217871` | `0f371f1c868edb3741ee46994f000534b316ca8300cf631ee397af89934cd6f9` | TPC-H `22/22 PASS`，8 张 snapshot 匹配，15 组行多重集通过，LIMIT `3/3`；Artifact 未记录独立 exit-code 字段，复算以容器 `Stopped/Removed`、查询语义和清理证据判定 PASS |
+| `trino-484-xduckdb-native-compose` | `16604217871` | `0f371f1c868edb3741ee46994f000534b316ca8300cf631ee397af89934cd6f9` | TPC-H `22/22 PASS`，8 张 snapshot 匹配，15 组行多重集通过，LIMIT `3/3`；`result.json.shutdown.exit_codes` 记录 `native-a=0`、`native-b=0`，并由容器 `Stopped/Removed`、查询语义和清理证据共同判定 PASS |
 | `trino-484-xduckdb-iceberg` | `16603723525` | `c10180614a4114a629293f280d57cca8d6673bdf3feeddf7a278fcb7532b0837` | `worker_source_commit=b463f6b`、`dirty=false`，Trino `e2d50bb7…1d01`，tiny/SF1 TPC-H 各 `22/22 PASS`，并发 `32/32 PASS` |
 
 R621 结构化复算为 `ERROR_COUNT=0`、`PASS_RUN130_ARTIFACT_SEMANTIC_SCOPE`。JDBC `39` 组、S3 `40` 组行多重集比较均无 mismatch，各 `138` 个 Task `FINISHED`；写操作均 `PERMISSION_DENIED`。Worker-loss 原查询 `20261212_070044_00041_czy2w` 失败耗时 `10.414s`，恢复查询 `20261212_070109_00071_czy2w` 为 `6/6 FINISHED` 且 6 行匹配。Native Compose 日志 `227171` bytes，脱敏扫描 `PASS`。
