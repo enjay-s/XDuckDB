@@ -1,15 +1,77 @@
 {
   "schema": "xduckdb.dependency-manifest/v1",
-  "generated_at": "2026-12-13T03:25:00+08:00",
+  "generated_at": "2026-12-13T04:12:00+08:00",
   "status": "partial_direct_dependency_manifest",
   "scope": "Direct source, container, Compose, and CI/test dependencies visible in the repository at the review baseline. This is not a complete SBOM and does not enumerate all transitive packages.",
   "review_baseline": {
     "xduckdb_commit": "82cec68ecef6d3be9b6b829a154fc31ed6edb197",
-    "review_baseline_note": "当前已读回并通过 Run150 四件 Artifact 严格语义校验的代码身份是 5e1dfe5e980f0238c6f80d2937270339dca3c91d；Run149/3ed7a46 为相邻严格闭合基线，Run148/1679e04、Run147/788f83a、Run146/8558c6c 保留为相邻严格闭合基线。82cec68 是 R56 供应链人工核对历史基线，不是当前代码身份；Run145/1b4bd68、Run144/196292e、Run143/438378f、Run142/4987d44、Run141/959bf8a、Run140/8c16c34、Run139/98cd097、Run138/0d6d5b3、Run137/77605aa、Run136/b5937be、Run135/8d36220、Run134/989d209 为更早严格闭合基线，Run133/b67824f 修复日志弱口令，Run132/722b3ba 语义闭合但日志弱口令不合格，Run130/b463f6b、Run129/b563d4e、Run128/6930ec8、Run127/a66cce0、Run126/f827236、Run125/278d378、Run114/ebf644a 与 Run110/193f8b18 保留为相邻闭合基线。SeaweedFS 4.57 pin 已由 debdbb36af26c63701809694ecd47d92bb9a8238 落地并包含在当前 HEAD 中；不能把 R56 的依赖审计或更早 Run 的代码验证互相迁移。",
+    "review_baseline_note": "当前已读回并通过 Run151 四件 Artifact 严格语义校验的代码身份是 a9b6820314119f8f998b5d4aa447b9d2341b021f；Run150/5e1dfe5 为相邻严格闭合基线，Run149/3ed7a46、Run148/1679e04、Run147/788f83a、Run146/8558c6c 保留为相邻严格闭合基线。82cec68 是 R56 供应链人工核对历史基线，不是当前代码身份；Run145/1b4bd68、Run144/196292e、Run143/438378f、Run142/4987d44、Run141/959bf8a、Run140/8c16c34、Run139/98cd097、Run138/0d6d5b3、Run137/77605aa、Run136/b5937be、Run135/8d36220、Run134/989d209 为更早严格闭合基线，Run133/b67824f 修复日志弱口令，Run132/722b3ba 语义闭合但日志弱口令不合格，Run130/b463f6b、Run129/b563d4e、Run128/6930ec8、Run127/a66cce0、Run126/f827236、Run125/278d378、Run114/ebf644a 与 Run110/193f8b18 保留为相邻闭合基线。SeaweedFS 4.57 pin 已由 debdbb36af26c63701809694ecd47d92bb9a8238 落地并包含在当前 HEAD 中；不能把 R56 的依赖审计或更早 Run 的代码验证互相迁移。",
     "trino_commit": "e2d50bb733e193607c44be84ad80ce2430ba1d01",
     "duckdb_commit": "d54cbbe3df17e8e5ce68312f483b4155836112aa"
   },
   "current_verified_baseline": {
+    "xduckdb_commit": "a9b6820314119f8f998b5d4aa447b9d2341b021f",
+    "run_id": 49016458860,
+    "run_number": 151,
+    "run_conclusion": "success_html_terminal_five_jobs",
+    "total_duration": "31m11s",
+    "job_durations": {
+      "supply-chain": "21s",
+      "test": "31m8s",
+      "native-compose": "22m2s",
+      "final-image-supply-chain": "18m31s",
+      "java-reference": "1m21s"
+    },
+    "terminal_page_sha256": "7f1ce00a2c2d13398066a9e5b0d6a0a8e02dcb8036bc3d2fcbd04a781e747ef0",
+    "artifact_digest_content_verified": true,
+    "semantic_recheck": "R657_ERROR_COUNT_0_PASS_RUN151_ARTIFACT_SEMANTIC_SCOPE",
+    "artifact_ids": {
+      "reference": 16634587173,
+      "final_image_supply_chain": 16635656724,
+      "main_test": 16635638702,
+      "native_compose": 16635682949
+    },
+    "artifact_sha256": {
+      "reference": "a6ecc7ac392023f38b467baba4c2e4359a905cfe45792a8cce59f9c9afc77756",
+      "final_image_supply_chain": "163ae49b819a4010d2435bd6945798bed5cda92f240f8278b8b8724584a74e0b",
+      "main_test": "45cdfb65e76850c5bf96985eaa3c11271be80ac8208a8f1f04b4dc4246694179",
+      "native_compose": "6e2dcf17d1870ec4477779c81a0681335861059e72fee952ecfbffcdc97e1519"
+    },
+    "final_image_identity": {
+      "image_id": "sha256:bb49944fbb64f697f33cdb2d8ab0373f2c50ff384b7feb0e2ee38519b3c25aca",
+      "image_tar_sha256": "bd7b4f5c8503e5d468b4954973f72321567e008cf2b505de0e5df3b72b37475b",
+      "grype_critical": 0,
+      "grype_high": 0,
+      "grype_medium": 60,
+      "grype_low": 7,
+      "grype_negligible": 2,
+      "unique_cves": 37,
+      "fix_state_counts": {
+        "not-fixed": 52,
+        "wont-fix": 17
+      }
+    },
+    "runtime_fingerprints": {
+      "/usr/local/bin/xduckdb-local-worker": "b0d25d961d53de089353de5cfe2a986ac9d190f4998e8c91d0028d33cb2c76b5",
+      "/usr/local/lib/libduckdb.so": "04ca90d6aeb04f1705a3e96c13f687a82d601b10e5cfa3272b301d7aeea65aae",
+      "/usr/local/lib/httpfs.duckdb_extension": "77e6c429aa04f25da7962572f12b19113e0ce46080fa1365ad66017aadcdb68d"
+    },
+    "spdx_summary": {
+      "spdx_version": "SPDX-2.3",
+      "packages": 95,
+      "files": 2402,
+      "relationships": 2915,
+      "noassertion_license_packages": 84,
+      "tool": [
+        "Tool: syft-1.54.0"
+      ]
+    },
+    "artifact_payload_scan": "R657_RUN151_FOUR_ARTIFACT_STRICT_SEMANTIC_RECHECK_AND_ALL_ARTIFACT_REDACTION_PASS_LIMITED_SCOPE",
+    "local_gates": "R657_PYTHON_UNIT_68_OK_STATIC_GATES_PASS_AT_RUN151_DOC_CANDIDATES_POST_RUN151",
+    "final_image_sbom_grype": "RUN151_PASS_LIMITED_SCOPE_CRITICAL_HIGH_GATE_RECHECKED_MEDIUM_LOW_REMAIN_SPDX_84_NOASSERTION_LICENSE_PACKAGES",
+    "enterprise_overall": "PARTIAL_NO_GO"
+  },
+  "previous_verified_baseline": {
     "xduckdb_commit": "5e1dfe5e980f0238c6f80d2937270339dca3c91d",
     "run_id": 49011717678,
     "run_number": 150,
@@ -69,68 +131,6 @@
     "artifact_payload_scan": "R656_RUN150_FOUR_ARTIFACT_STRICT_SEMANTIC_RECHECK_AND_ALL_ARTIFACT_REDACTION_PASS_LIMITED_SCOPE",
     "local_gates": "R656_PYTHON_UNIT_68_OK_STATIC_GATES_PASS_AT_5E1DFE5_WITH_RUN150_DOC_CANDIDATES",
     "final_image_sbom_grype": "RUN150_PASS_LIMITED_SCOPE_CRITICAL_HIGH_GATE_RECHECKED_MEDIUM_LOW_REMAIN_SPDX_84_NOASSERTION_LICENSE_PACKAGES",
-    "enterprise_overall": "PARTIAL_NO_GO"
-  },
-  "previous_verified_baseline": {
-    "xduckdb_commit": "3ed7a46b0033fe1f3ac3c43f647bf6f190834214",
-    "run_id": 49007647920,
-    "run_number": 149,
-    "run_conclusion": "success_html_terminal_five_jobs",
-    "job_durations": {
-      "supply-chain": "19s",
-      "java-reference": "1m20s",
-      "final-image-supply-chain": "23m33s",
-      "native-compose": "23m24s",
-      "test": "29m10s"
-    },
-    "terminal_page_sha256": "4663d6e2dbc0afb625b6f2ece76ec87088a971b0945b5d6021120946436f3cf6",
-    "artifact_digest_content_verified": true,
-    "semantic_recheck": "R652_ERROR_COUNT_0_PASS_RUN149_ARTIFACT_SEMANTIC_SCOPE",
-    "artifact_ids": {
-      "reference": 16631385360,
-      "final_image_supply_chain": 16631682938,
-      "main_test": 16631548722,
-      "native_compose": 16632007030
-    },
-    "artifact_sha256": {
-      "reference": "91e9d9a7dd93c9847f81408896fe2bcea7a8c6f328b24a38c909733e51c6772b",
-      "final_image_supply_chain": "2d2c810b752979dd5aac2e135ac2be31b6c93ed3ebb7c955895d6575115f267b",
-      "main_test": "b8cb62357a42dc61d123ac25beed0176caece966a6f424dd1f743fe303c1385d",
-      "native_compose": "85788b00a28f19326f4b1f3b5907b36b5c7c6127385da1ed475df0d64ce3b9b7"
-    },
-    "final_image_identity": {
-      "image_id": "sha256:d780423e1ae9f7cf71fe7825e860531735a4e0042363a678ad1f1cce85584ed4",
-      "image_tar_sha256": "1e9b35d6f5aa90a5c120023ba16ddca1a5c3761ca7dfb6c24889f0c4d25f8b64",
-      "grype_critical": 0,
-      "grype_high": 0,
-      "grype_medium": 60,
-      "grype_low": 7,
-      "grype_negligible": 2,
-      "unique_cves": 37,
-      "fix_state_counts": {
-        "not-fixed": 52,
-        "wont-fix": 17
-      }
-    },
-    "runtime_fingerprints": {
-      "/usr/local/bin/xduckdb-local-worker": "b0d25d961d53de089353de5cfe2a986ac9d190f4998e8c91d0028d33cb2c76b5",
-      "/usr/local/lib/libduckdb.so": "04ca90d6aeb04f1705a3e96c13f687a82d601b10e5cfa3272b301d7aeea65aae",
-      "/usr/local/lib/httpfs.duckdb_extension": "77e6c429aa04f25da7962572f12b19113e0ce46080fa1365ad66017aadcdb68d"
-    },
-    "spdx_summary": {
-      "spdx_version": "SPDX-2.3",
-      "packages": 95,
-      "files": 2402,
-      "relationships": 2915,
-      "noassertion_license_packages": 84,
-      "tool": [
-        "Tool: syft-1.54.0"
-      ]
-    },
-    "artifact_payload_scan": "R652_RUN149_FOUR_ARTIFACT_STRICT_SEMANTIC_RECHECK_AND_ALL_ARTIFACT_REDACTION_PASS_LIMITED_SCOPE",
-    "metadata_correction": "R655_RUN149_METADATA_LABEL_CORRECTED_FROM_148_TO_149_WITH_SEMANTIC_FIELDS_UNCHANGED",
-    "local_gates": "R653_PYTHON_UNIT_68_OK_STATIC_GATES_PASS_AT_3ED7A46_WITH_DOC_CANDIDATES",
-    "final_image_sbom_grype": "RUN149_PASS_LIMITED_SCOPE_CRITICAL_HIGH_GATE_RECHECKED_MEDIUM_LOW_REMAIN_SPDX_84_NOASSERTION_LICENSE_PACKAGES",
     "enterprise_overall": "PARTIAL_NO_GO"
   },
   "run145_verified_baseline": {
@@ -888,6 +888,68 @@
     "metadata_correction": "R655_RUN149_METADATA_LABEL_CORRECTED_FROM_148_TO_149_WITH_SEMANTIC_FIELDS_UNCHANGED",
     "local_gates": "R653_PYTHON_UNIT_68_OK_STATIC_GATES_PASS_AT_3ED7A46_WITH_DOC_CANDIDATES",
     "final_image_sbom_grype": "RUN149_PASS_LIMITED_SCOPE_CRITICAL_HIGH_GATE_RECHECKED_MEDIUM_LOW_REMAIN_SPDX_84_NOASSERTION_LICENSE_PACKAGES",
+    "enterprise_overall": "PARTIAL_NO_GO"
+  },
+  "run151_verified_baseline": {
+    "xduckdb_commit": "a9b6820314119f8f998b5d4aa447b9d2341b021f",
+    "run_id": 49016458860,
+    "run_number": 151,
+    "run_conclusion": "success_html_terminal_five_jobs",
+    "total_duration": "31m11s",
+    "job_durations": {
+      "supply-chain": "21s",
+      "test": "31m8s",
+      "native-compose": "22m2s",
+      "final-image-supply-chain": "18m31s",
+      "java-reference": "1m21s"
+    },
+    "terminal_page_sha256": "7f1ce00a2c2d13398066a9e5b0d6a0a8e02dcb8036bc3d2fcbd04a781e747ef0",
+    "artifact_digest_content_verified": true,
+    "semantic_recheck": "R657_ERROR_COUNT_0_PASS_RUN151_ARTIFACT_SEMANTIC_SCOPE",
+    "artifact_ids": {
+      "reference": 16634587173,
+      "final_image_supply_chain": 16635656724,
+      "main_test": 16635638702,
+      "native_compose": 16635682949
+    },
+    "artifact_sha256": {
+      "reference": "a6ecc7ac392023f38b467baba4c2e4359a905cfe45792a8cce59f9c9afc77756",
+      "final_image_supply_chain": "163ae49b819a4010d2435bd6945798bed5cda92f240f8278b8b8724584a74e0b",
+      "main_test": "45cdfb65e76850c5bf96985eaa3c11271be80ac8208a8f1f04b4dc4246694179",
+      "native_compose": "6e2dcf17d1870ec4477779c81a0681335861059e72fee952ecfbffcdc97e1519"
+    },
+    "final_image_identity": {
+      "image_id": "sha256:bb49944fbb64f697f33cdb2d8ab0373f2c50ff384b7feb0e2ee38519b3c25aca",
+      "image_tar_sha256": "bd7b4f5c8503e5d468b4954973f72321567e008cf2b505de0e5df3b72b37475b",
+      "grype_critical": 0,
+      "grype_high": 0,
+      "grype_medium": 60,
+      "grype_low": 7,
+      "grype_negligible": 2,
+      "unique_cves": 37,
+      "fix_state_counts": {
+        "not-fixed": 52,
+        "wont-fix": 17
+      }
+    },
+    "runtime_fingerprints": {
+      "/usr/local/bin/xduckdb-local-worker": "b0d25d961d53de089353de5cfe2a986ac9d190f4998e8c91d0028d33cb2c76b5",
+      "/usr/local/lib/libduckdb.so": "04ca90d6aeb04f1705a3e96c13f687a82d601b10e5cfa3272b301d7aeea65aae",
+      "/usr/local/lib/httpfs.duckdb_extension": "77e6c429aa04f25da7962572f12b19113e0ce46080fa1365ad66017aadcdb68d"
+    },
+    "spdx_summary": {
+      "spdx_version": "SPDX-2.3",
+      "packages": 95,
+      "files": 2402,
+      "relationships": 2915,
+      "noassertion_license_packages": 84,
+      "tool": [
+        "Tool: syft-1.54.0"
+      ]
+    },
+    "artifact_payload_scan": "R657_RUN151_FOUR_ARTIFACT_STRICT_SEMANTIC_RECHECK_AND_ALL_ARTIFACT_REDACTION_PASS_LIMITED_SCOPE",
+    "local_gates": "R657_PYTHON_UNIT_68_OK_STATIC_GATES_PASS_AT_RUN151_DOC_CANDIDATES_POST_RUN151",
+    "final_image_sbom_grype": "RUN151_PASS_LIMITED_SCOPE_CRITICAL_HIGH_GATE_RECHECKED_MEDIUM_LOW_REMAIN_SPDX_84_NOASSERTION_LICENSE_PACKAGES",
     "enterprise_overall": "PARTIAL_NO_GO"
   },
   "run150_verified_baseline": {

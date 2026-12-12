@@ -2,13 +2,28 @@
 
 XDuckDB 在原版 Trino 484 的专用只读集群中替换计算 Worker。客户端仍连接 Trino Coordinator，SQL 解析、访问控制、计划优化、Iceberg 快照选择和 Task 派发由 Coordinator 负责。
 
-## 当前权威状态（R656 校订，2026-12-13）
+## 当前权威状态（R657 校订，2026-12-13）
 
 本文保存兼容性与 CI/Artifact 时间线。最新已推送身份、提交后的新 Run 和实时状态以 [发布准出清单](release-readiness.md) 与 [供应链审计入口](supply-chain.md) 为准。
 
+## 当前内容闭合基线（R657，Run151，2026-12-13）
+
+最新已读回并完成四件 Artifact 严格语义闭合的身份是 [`a9b6820314119f8f998b5d4aa447b9d2341b021f`](https://github.com/enjay-s/XDuckDB/commit/a9b6820314119f8f998b5d4aa447b9d2341b021f)，标题为 `docs: Record Run150 artifact closeout`。该提交只把 Run150 严格证据回写到产品文档和机器清单，没有 `src/`、workflow 或构建行为变化。Run151 [`49016458860`](https://github.com/enjay-s/XDuckDB/actions/runs/49016458860) 创建于 2026-12-13 03:29:57 CST，总时长 `31m11s`，约 04:01 CST 终态成功，五个 Job 均成功：`supply-chain` `21s`、`test` `31m8s`、`native-compose` `22m2s`、`final-image-supply-chain` `18m31s`、`java-reference` `1m21s`。冻结终态页 SHA256 为 `7f1ce00a2c2d13398066a9e5b0d6a0a8e02dcb8036bc3d2fcbd04a781e747ef0`。
+
+| Run151 Artifact | ID / 来源 | ZIP SHA256 | 内容闭合 |
+|---|---:|---|---|
+| `trino-484-xduckdb-final-image-supply-chain` | `16635656724` | `163ae49b819a4010d2435bd6945798bed5cda92f240f8278b8b8724584a74e0b` | `worker_source_commit=a9b6820`、`worker_source_dirty=false`，image ID `sha256:bb49944fbb64f697f33cdb2d8ab0373f2c50ff384b7feb0e2ee38519b3c25aca`。Artifact 内 `image-tar.sha256` 与 `identity.json` 记录均为 `bd7b4f5c8503e5d468b4954973f72321567e008cf2b505de0e5df3b72b37475b`，且包内文件复算一致；Grype Critical `0`、High `0`、Medium `60`、Low `7`、Negligible `2`，唯一漏洞 ID `37`，`not-fixed=52`、`wont-fix=17` |
+| `trino-484-iceberg-reference` | `16634587173` | `a6ecc7ac392023f38b467baba4c2e4359a905cfe45792a8cce59f9c9afc77756` | QueryId `20261212_193112_00005_nftgh`，2 行多重集相等，脱敏扫描未发现明文密钥或口令 |
+| `trino-484-xduckdb-iceberg` | `16635638702` | `45cdfb65e76850c5bf96985eaa3c11271be80ac8208a8f1f04b4dc4246694179` | `worker_source_commit=a9b6820`、`dirty=false`，Trino `e2d50bb7…1d01`，tiny/SF1 TPC-H 各 `22/22 PASS`，并发 `32/32 PASS` |
+| `trino-484-xduckdb-native-compose` | `16635682949` | `6e2dcf17d1870ec4477779c81a0681335861059e72fee952ecfbffcdc97e1519` | TPC-H `22/22 PASS`，8 张 snapshot 匹配，15 组行多重集通过，LIMIT `3/3`；`native-a`、`native-b` 退出码均为 `0` |
+
+R657 结构化复算为 `ERROR_COUNT=0`、`PASS_RUN151_ARTIFACT_SEMANTIC_SCOPE`。JDBC `39` 组、S3 `40` 组行多重集比较均无 mismatch，各 `138` 个 Task `FINISHED`；写操作均 `PERMISSION_DENIED`。Worker-loss 原查询 `20261212_195428_00041_uibc7` 返回 `TOO_MANY_REQUESTS_FAILED`，失败耗时 `10.417s`，恢复查询 `20261212_195452_00068_uibc7` 为 `6/6 FINISHED` 且 6 行匹配。四件 Artifact 共扫描 44 个文本文件，脱敏复扫均为 `PASS`。Final image 的 Syft SPDX-2.3 记录 95 packages、2402 files、2915 relationships，其中 84 个 package 为 `NOASSERTION` license，Syft 版本为 `1.54.0`。Runtime fingerprints 读回 `xduckdb-local-worker`、`libduckdb.so` 和 `httpfs.duckdb_extension` 均与 Artifact 内记录一致。
+
+因此 `a9b6820` / Run151 为 `PASS_LIMITED_SCOPE_RUN151_PUBLIC_CI_FOUR_ARTIFACT_AND_STRICT_SEMANTIC_RECHECK`。它仍只覆盖公开 GitHub Actions 单宿主机和 fixture 拓扑；镜像 tar SHA 是 Artifact 内身份与包内文件的一致性证据，不等同于本轮在本机重新构建镜像。企业生产替换保持 `PARTIAL_NO_GO`。本轮 Run151 文档回写提交会产生新 SHA 和新 Run，Run151 结论不能迁移给文档提交后的 Run。
+
 ## 当前内容闭合基线（R656，Run150，2026-12-13）
 
-最新已读回并完成四件 Artifact 严格语义闭合的身份是 [`5e1dfe5e980f0238c6f80d2937270339dca3c91d`](https://github.com/enjay-s/XDuckDB/commit/5e1dfe5e980f0238c6f80d2937270339dca3c91d)，标题为 `docs: Record Run149 artifact closeout`。该提交只把 Run149 严格证据回写到产品文档和机器清单，没有 `src/` 产品代码变化。Run150 [`49011717678`](https://github.com/enjay-s/XDuckDB/actions/runs/49011717678) 于 2026-12-13 03:20 CST 终态成功，总时长 `36m9s`，五个 Job 均成功：`supply-chain` `17s`、`test` `36m6s`、`native-compose` `26m51s`、`final-image-supply-chain` `18m26s`、`java-reference` `1m21s`。冻结终态页 SHA256 为 `339b956addf2f1ccf2cf1e4d0e71d748779d8860ebf5445c40aa4b8916c8ac8a`。
+Run150 已读回并完成四件 Artifact 严格语义闭合，身份是 [`5e1dfe5e980f0238c6f80d2937270339dca3c91d`](https://github.com/enjay-s/XDuckDB/commit/5e1dfe5e980f0238c6f80d2937270339dca3c91d)，标题为 `docs: Record Run149 artifact closeout`。该提交只把 Run149 严格证据回写到产品文档和机器清单，没有 `src/` 产品代码变化。Run150 [`49011717678`](https://github.com/enjay-s/XDuckDB/actions/runs/49011717678) 于 2026-12-13 03:20 CST 终态成功，总时长 `36m9s`，五个 Job 均成功：`supply-chain` `17s`、`test` `36m6s`、`native-compose` `26m51s`、`final-image-supply-chain` `18m26s`、`java-reference` `1m21s`。冻结终态页 SHA256 为 `339b956addf2f1ccf2cf1e4d0e71d748779d8860ebf5445c40aa4b8916c8ac8a`。
 
 | Run150 Artifact | ID / 来源 | ZIP SHA256 | 内容闭合 |
 |---|---:|---|---|
@@ -19,7 +34,7 @@ XDuckDB 在原版 Trino 484 的专用只读集群中替换计算 Worker。客户
 
 R656 结构化复算为 `ERROR_COUNT=0`、`PASS_RUN150_ARTIFACT_SEMANTIC_SCOPE`。JDBC `39` 组、S3 `40` 组行多重集比较均无 mismatch，各 `138` 个 Task `FINISHED`；写操作均 `PERMISSION_DENIED`。Worker-loss 原查询 `20261212_191150_00040_qtt3k` 返回 `TOO_MANY_REQUESTS_FAILED`，失败耗时 `10.432s`，恢复查询 `20261212_191213_00064_qtt3k` 为 `6/6 FINISHED` 且 6 行匹配。四件 Artifact 共扫描 44 个文本文件，脱敏复扫均为 `PASS`。Final image 的 Syft SPDX-2.3 记录 95 packages、2402 files、2915 relationships，其中 84 个 package 为 `NOASSERTION` license，Syft 版本为 `1.54.0`。Runtime fingerprints 读回 `xduckdb-local-worker`、`libduckdb.so` 和 `httpfs.duckdb_extension` 均与 Artifact 内记录一致。
 
-因此 `5e1dfe5` / Run150 为 `PASS_LIMITED_SCOPE_RUN150_PUBLIC_CI_FOUR_ARTIFACT_AND_STRICT_SEMANTIC_RECHECK`。它仍只覆盖公开 GitHub Actions 单宿主机和 fixture 拓扑；镜像 tar SHA 是 Artifact 内身份与包内文件的一致性证据，不等同于本轮在本机重新构建镜像。企业生产替换保持 `PARTIAL_NO_GO`。本轮文档回写提交会产生新 SHA 和新 Run，Run150 结论不能迁移给文档提交后的 Run。
+因此 `5e1dfe5` / Run150 为 `PASS_LIMITED_SCOPE_RUN150_PUBLIC_CI_FOUR_ARTIFACT_AND_STRICT_SEMANTIC_RECHECK`。它仍只覆盖公开 GitHub Actions 单宿主机和 fixture 拓扑；镜像 tar SHA 是 Artifact 内身份与包内文件的一致性证据，不等同于本轮在本机重新构建镜像。企业生产替换保持 `PARTIAL_NO_GO`。Run150 结论不能迁移给 `a9b6820` / Run151 或后续文档提交。
 
 ## 相邻内容闭合基线（R652/R655，Run149，2026-12-13）
 
