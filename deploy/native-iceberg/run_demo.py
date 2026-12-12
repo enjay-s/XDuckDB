@@ -35,6 +35,14 @@ COMPOSE_LOG_TAIL_LINES = 4000
 SENSITIVE_ENV_PATTERN = re.compile(r"(?:SECRET|TOKEN|PASSWORD|CREDENTIAL|PRIVATE_KEY)", re.IGNORECASE)
 JWT_PATTERN = re.compile(r"eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+")
 REDACTION_HANDSHAKE_PREFIX = "@@XDUCKDB_REDACTION_HANDSHAKE_V1@@"
+# 第三方 Catalog 可能直接把 JDBC 口令等属性写进启动日志。按“敏感键 + 分隔符 + 值”
+# 兜底脱敏，不能只依赖 Runner 自己生成的环境变量。
+SECRET_ASSIGNMENT_PATTERN = re.compile(
+    r"(?P<key>[A-Z0-9_.:-]*(?:PASSWORD|PASSWD|SECRET|TOKEN|CREDENTIAL|PRIVATE_KEY)"
+    r"[A-Z0-9_.:-]*(?:\s*[=:]\s*))(?P<value>[^\s,;}&\]\"']+)",
+    re.IGNORECASE,
+)
+REDACTED_SECRET_PLACEHOLDER = "[REDACTED_SECRET]"
 
 
 def wait_for_coordinator(endpoint):
@@ -73,7 +81,19 @@ def redact_diagnostic_text(text, env, extra_values=()):
     secret_values.extend(value for value in extra_values if isinstance(value, str) and value)
     for value in sorted(set(secret_values), key=len, reverse=True):
         redacted = redacted.replace(value, "[REDACTED_SECRET]")
-    return redacted
+    return redact_secret_assignments(redacted)
+
+
+def redact_secret_assignments(text):
+    """替换键值对日志中的敏感值，保留属性名和非敏感配置。"""
+
+    def replace_match(match):
+        value = match.group("value")
+        if value == REDACTED_SECRET_PLACEHOLDER or value.startswith("[REDACTED"):
+            return match.group(0)
+        return match.group("key") + REDACTED_SECRET_PLACEHOLDER
+
+    return SECRET_ASSIGNMENT_PATTERN.sub(replace_match, text)
 
 
 def redaction_handshake_line(secrets):

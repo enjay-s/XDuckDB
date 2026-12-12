@@ -108,6 +108,22 @@ class WorkflowCommandAuditTest(unittest.TestCase):
         self.assertIn("deploy/native-iceberg/run_demo.py --redact-stream", workflow_text)
         self.assertIn("tee test/localrun/ci-native-compose/run.log", workflow_text)
 
+    def test_java_reference_logs_pass_through_stream_redactor(self) -> None:
+        workflow_text = WORKFLOW_PATH.read_text(encoding="utf-8")
+        self.assertIn(
+            "docker compose -f deploy/java-reference/compose.yaml logs --no-color",
+            workflow_text,
+        )
+        self.assertIn("set -o pipefail", workflow_text)
+        self.assertIn(
+            "test/localrun/java-reference/compose.log",
+            workflow_text,
+        )
+        java_step = workflow_text.split("name: 收集容器日志", 1)[1].split(
+            "uses: actions/upload-artifact@v4", 1
+        )[0]
+        self.assertIn("deploy/native-iceberg/run_demo.py --redact-stream", java_step)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -56,6 +56,20 @@ class NativeComposeDiagnosticsTest(unittest.TestCase):
         self.assertIn("[REDACTED_JWT]", redacted)
         self.assertIn("/usr/bin", redacted)
 
+    def test_redacts_structured_jdbc_password_assignment(self) -> None:
+        text = (
+            "Creating catalog with properties: "
+            "{jdbc.password=password, s3.path-style-access=true, "
+            "s3.endpoint=http://storage:8333}"
+        )
+
+        redacted = RUNNER.redact_secret_assignments(text)
+
+        self.assertIn("jdbc.password=[REDACTED_SECRET]", redacted)
+        self.assertNotIn("jdbc.password=password", redacted)
+        self.assertIn("s3.path-style-access=true", redacted)
+        self.assertIn("s3.endpoint=http://storage:8333", redacted)
+
     def test_collect_failure_diagnostics_writes_stage_and_compose_evidence(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             output_dir = Path(temporary)

@@ -359,8 +359,11 @@ jobs:
       - name: 收集容器日志
         if: always()
         run: |
+          set -o pipefail
           mkdir -p test/localrun/java-reference
-          docker compose -f deploy/java-reference/compose.yaml logs --no-color > test/localrun/java-reference/compose.log
+          docker compose -f deploy/java-reference/compose.yaml logs --no-color | \
+            python3 -u deploy/native-iceberg/run_demo.py --redact-stream > \
+            test/localrun/java-reference/compose.log
       - uses: actions/upload-artifact@v4
         if: always()
         with:
