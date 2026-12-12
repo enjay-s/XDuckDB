@@ -15,7 +15,9 @@ if str(TESTS_DIR) not in sys.path:
 from workflow_command_audit import (
     WORKFLOW_PATH,
     audit_workflow_commands,
+    audit_all_workflows,
     find_dotted_script_commands,
+    find_unpinned_action_uses,
     find_python_script_commands,
 )
 
@@ -83,9 +85,42 @@ class WorkflowCommandAuditTest(unittest.TestCase):
             self.assertEqual(len(failures), 1)
             self.assertIn("dotted script path", failures[0])
 
+    def test_reports_unpinned_external_action(self) -> None:
+        """验证浮动 tag 或短 SHA 会被供应链门禁拒绝。"""
+        workflow = """
+        jobs:
+          example:
+            steps:
+              - uses: actions/checkout@v4
+              - uses: actions/upload-artifact@v4.6.2
+              - uses: actions/setup-python@abc123
+        """
+        failures = find_unpinned_action_uses(workflow)
+        self.assertEqual(len(failures), 3)
+        self.assertIn("actions/checkout@v4", failures[0])
+        self.assertIn("actions/upload-artifact@v4.6.2", failures[1])
+        self.assertIn("actions/setup-python@abc123", failures[2])
+
+    def test_accepts_pinned_sha_local_and_docker_actions(self) -> None:
+        """验证完整 SHA、本地 Action 和 Docker Action 不被误报。"""
+        workflow = """
+        jobs:
+          example:
+            steps:
+              - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+              - uses: ./.github/actions/setup
+              - uses: docker://ubuntu:24.04
+              # - uses: actions/checkout@v4
+        """
+        self.assertEqual(find_unpinned_action_uses(workflow), [])
+
     def test_current_workflow_script_paths_exist(self) -> None:
         """验证当前 workflow 引用的全部脚本路径真实存在。"""
         self.assertEqual(audit_workflow_commands(), [])
+
+    def test_all_workflows_pass_command_and_action_contracts(self) -> None:
+        """验证 `.github/workflows` 下所有 workflow 都满足路径和 SHA pin 合同。"""
+        self.assertEqual(audit_all_workflows(), [])
 
     def test_workflow_runs_docs_contract_gate(self) -> None:
         """验证 CI 已接线文档合同审计。"""
@@ -137,9 +172,22 @@ class WorkflowCommandAuditTest(unittest.TestCase):
             workflow_text,
         )
         java_step = workflow_text.split("name: 收集容器日志", 1)[1].split(
-            "uses: actions/upload-artifact@v4", 1
+            "uses: actions/upload-artifact@", 1
         )[0]
         self.assertIn("deploy/native-iceberg/run_demo.py --redact-stream", java_step)
+
+    def test_current_workflow_pins_every_external_action(self) -> None:
+        """验证当前 workflow 的全部外部 Action 都固定到完整 commit SHA。"""
+        workflow_text = WORKFLOW_PATH.read_text(encoding="utf-8")
+        self.assertEqual(find_unpinned_action_uses(workflow_text), [])
+
+    def test_all_workflow_files_pin_external_actions(self) -> None:
+        """验证所有 workflow 文件的外部 Action 都固定到完整 commit SHA。"""
+        workflow_dir = WORKFLOW_PATH.parent
+        for workflow_path in sorted(workflow_dir.glob("*.yml")) + sorted(workflow_dir.glob("*.yaml")):
+            with self.subTest(workflow=workflow_path.name):
+                failures = find_unpinned_action_uses(workflow_path.read_text(encoding="utf-8"))
+                self.assertEqual(failures, [])
 
 
 if __name__ == "__main__":

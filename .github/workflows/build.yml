@@ -12,7 +12,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           submodules: recursive
           persist-credentials: false
@@ -42,7 +42,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           submodules: recursive
           persist-credentials: false
@@ -108,7 +108,7 @@ jobs:
             --output-dir test/localrun/ci-iceberg-jdbc \
             --position-delete --schema-evolution --identity-partitions
       - name: 获取 Trino 484 的公开 TPC-H SQL
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           repository: trinodb/trino
           ref: e2d50bb733e193607c44be84ad80ce2430ba1d01
@@ -185,7 +185,7 @@ jobs:
             tail -n 120 "$root/object-store.log"
             echo "::endgroup::"
           fi
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
         with:
           name: trino-484-xduckdb-iceberg
@@ -228,12 +228,12 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           submodules: recursive
           persist-credentials: false
       - name: 获取 Trino 484 的公开 TPC-H SQL
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           repository: trinodb/trino
           ref: e2d50bb733e193607c44be84ad80ce2430ba1d01
@@ -256,7 +256,7 @@ jobs:
             --output-dir test/localrun/ci-native-compose 2>&1 | \
             python3 -u deploy/native-iceberg/run_demo.py --redact-stream | \
             tee test/localrun/ci-native-compose/run.log
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
         with:
           name: trino-484-xduckdb-native-compose
@@ -274,7 +274,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           submodules: recursive
           persist-credentials: false
@@ -308,7 +308,7 @@ jobs:
             printf '}\n'
           } > "$OUT_DIR/identity.json"
       - name: 生成最终镜像 SBOM
-        uses: anchore/sbom-action@v0
+        uses: anchore/sbom-action@66cbf4bc1f1c0d2edc94016e65bc221b6bb0ad6c # v0.24.3
         with:
           image: xduckdb-final:${{ github.sha }}
           format: spdx-json
@@ -316,7 +316,7 @@ jobs:
           upload-artifact: false
           dependency-snapshot: false
       - name: 扫描最终镜像漏洞
-        uses: anchore/scan-action@v6
+        uses: anchore/scan-action@1638637db639e0ade3258b51db49a9a137574c3e # v6.5.1
         with:
           image: xduckdb-final:${{ github.sha }}
           fail-build: false
@@ -335,7 +335,7 @@ jobs:
           python3 -m json.tool final-image-grype.json >/dev/null
       - name: 阻断最终镜像 Critical/High 漏洞
         run: python3 tests/final_image_grype_gate.py test/localrun/ci-final-image-supply-chain/final-image-grype.json
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
         with:
           name: trino-484-xduckdb-final-image-supply-chain
@@ -353,7 +353,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - name: 启动原版 Trino Iceberg 对照
         run: docker compose -f deploy/java-reference/compose.yaml up -d
       - name: 核对行集和任务落点
@@ -366,7 +366,7 @@ jobs:
           docker compose -f deploy/java-reference/compose.yaml logs --no-color | \
             python3 -u deploy/native-iceberg/run_demo.py --redact-stream > \
             test/localrun/java-reference/compose.log
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
         with:
           name: trino-484-iceberg-reference
