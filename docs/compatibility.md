@@ -2,9 +2,24 @@
 
 XDuckDB 在原版 Trino 484 的专用只读集群中替换计算 Worker。客户端仍连接 Trino Coordinator，SQL 解析、访问控制、计划优化、Iceberg 快照选择和 Task 派发由 Coordinator 负责。
 
-## 当前权威状态（R584 校订，2026-12-12）
+## 当前权威状态（R585 校订，2026-12-12）
 
 本文保存兼容性与 CI/Artifact 时间线。最新已推送身份、提交后的新 Run 和实时状态以 [发布准出清单](release-readiness.md) 与 [供应链审计入口](supply-chain.md) 为准。
+
+最新已读回并完成四件 Artifact 严格语义闭合的身份是 [`278d378f5a930b9ad3f1b0f876648d619fcefa99`](https://github.com/enjay-s/XDuckDB/commit/278d378f5a930b9ad3f1b0f876648d619fcefa99)，标题为 `Document Run124 artifact closeout`。Run125 [`48925173772`](https://github.com/enjay-s/XDuckDB/actions/runs/48925173772) 已于 2026-12-12 11:59:18 CST 读回 `completed / success`，总时长 31m35s，`supply-chain`、`test`、`native-compose`、`final-image-supply-chain`、`java-reference` 五个 Job 全部成功。该 SHA 相对 Run124 闭合提交只修改三份 canonical Markdown；reference、native-compose、main/test 与 final-image supply-chain 四件 Artifact 均已通过精确 Artifact ID 下载、ZIP SHA256、ZIP 完整性、严格语义复算、final image checksum、Critical/High Grype gate 和日志敏感模式复扫。
+
+| Run125 Artifact | ID / 来源 | ZIP SHA256 | 内容闭合 |
+|---|---:|---|---|
+| `trino-484-xduckdb-final-image-supply-chain` | `16596237709` | `9b2fd0f2ad0f990892af67d15ad399406e6a3af6ab425bda57aafae1f8869339` | `worker_source_commit=278d378`、`worker_source_dirty=false`，image ID `sha256:c11d73d1db5d98a68c332d1756ae19e0b972cdacce7ab6f40a26631425f933e5`，image tar SHA256 `81029d96ce4f3ea0555f7541c3d7643e3b75b2e976506e17f78eabccb57aecc9`，Grype Critical `0`、High `0`、Medium `61`、Low `7`、Negligible `2`，唯一漏洞 ID `38` |
+| `trino-484-iceberg-reference` | `16595745861` | `455249a7839888952664bf1782b0cf3362475d95929bfc480d976fe13880d008` | QueryId `20261212_032825_00005_zs3na`，2 行多重集相等 |
+| `trino-484-xduckdb-native-compose` | `16596158300` | `61021e8d482eaa18d20d5d0df294dafbb33fce8cbaadcbbd7b264d1eb6b86602` | TPC-H `22/22 PASS`，8 张 snapshot 匹配，15 组行多重集通过，LIMIT `3/3`，双 Worker 退出码 `0` |
+| `trino-484-xduckdb-iceberg` | `16596407845` | `1de05cd06ab06050887f8c1de26e7f7905fba77c112f82646c3b9c92e1317598` | `worker_source_commit=278d378`、`dirty=false`，Trino `e2d50bb7…1d01`，tiny/SF1 TPC-H 各 `22/22 PASS`，并发 `32/32 PASS` |
+
+R585 结构化复算为 `ERROR_COUNT=0`、`PASS_RUN125_ARTIFACT_SEMANTIC_SCOPE`。JDBC `39` 组、S3 `40` 组行多重集比较均无 mismatch，各 `138` 个 Task `FINISHED`；写操作均 `PERMISSION_DENIED`。Worker-loss 原查询 `20261212_035207_00041_etq7m` 失败耗时 `10.405s`，恢复查询 `20261212_035230_00068_etq7m` 为 `6/6 FINISHED` 且 6 行匹配。Native Compose 日志 `225814` bytes，脱敏扫描 `PASS`。
+
+因此 `278d378` / Run125 为 `PASS_LIMITED_SCOPE_RUN125_PUBLIC_CI_FOUR_ARTIFACT_AND_STRICT_SEMANTIC_RECHECK`。它仍只覆盖公开 GitHub Actions 单宿主机和 fixture 拓扑，企业生产替换保持 `PARTIAL_NO_GO`。本轮文档提交会产生新 SHA 和 Run126，Run125 结论不能迁移。
+
+## 上一内容闭合基线（R584，Run124，2026-12-12）
 
 最新已读回并完成四件 Artifact 严格语义闭合的身份是 [`cc55fb3f6f5895846fe3826561a84d8f2f7ba299`](https://github.com/enjay-s/XDuckDB/commit/cc55fb3f6f5895846fe3826561a84d8f2f7ba299)，标题为 `Document Run123 artifact closeout`。Run124 [`48921507695`](https://github.com/enjay-s/XDuckDB/actions/runs/48921507695) 已终态 `completed / success`，总时长 28m43s，五个 Job 全部成功。该 SHA 相对 Run123 闭合提交只修改三份 canonical Markdown；reference、native-compose、main/test 与 final-image supply-chain 四件 Artifact 均已通过精确 Artifact ID 下载、校验 ZIP SHA256、ZIP 完整性、严格语义复算、final image checksum、Critical/High Grype gate 和日志敏感模式复扫。
 
