@@ -65,6 +65,21 @@ Run114 final image identity 为 `sha256:ffed3b319abf4a7c859748452b05d8c1675b434f
 
 因此 `ebf644a` / Run114 的公开 CI、四件 Artifact 内容层和 final image Critical/High gate 为 `PASS_LIMITED_SCOPE_RUN114_PUBLIC_CI_FOUR_ARTIFACT_AND_STRICT_SEMANTIC_RECHECK`。该结论保留为 Run116 之前的相邻历史基线，不能迁移给 `7cf1e02`、`0703bd7` 或后续文档提交。企业级整体仍为 `PARTIAL_NO_GO`，未闭合跨物理主机、生产 Catalog/HDFS/真实数据、长稳泄漏、等资源性能、38 个唯一 CVE 的 VEX/修复或风险接受、SPDX `NOASSERTION` 许可证与 provenance 审查、认证读回的 GitHub 平台保护、canary、灰度、回滚演练和生产观测。
 
+## Run126 精确闭合摘要（R586，2026-12-12）
+
+Run126 [`48928950985`](https://github.com/enjay-s/XDuckDB/actions/runs/48928950985) 绑定 `f8272368cf61ff9bf26e877970f6f7e97fa4c226`，公开 Actions 终态页面读回 `completed / success`，总时长 28m29s，`supply-chain`、`test`、`native-compose`、`final-image-supply-chain`、`java-reference` 五个 Job 全部成功。该提交相对 Run125 闭合提交只修改 `docs/compatibility.md`、`docs/release-readiness.md` 和 `docs/supply-chain.md`，没有 `src/`、测试、workflow、Dockerfile 或构建配置变化。
+
+| Artifact | ID | ZIP SHA256 | 闭合证据 |
+|---|---:|---|---|
+| `trino-484-iceberg-reference` | `16597276023` | `879b40279ff058eee1c9a164ca5b047e0359c960929316cf1f11f92360470c35` | QueryId `20261212_040851_00005_x494t`，2 行多重集相等 |
+| `trino-484-xduckdb-iceberg` | `16598367654` | `615cc7e7f7d37849f575debf978d83cf1e6decc7a24885eafb86aeabe722f100` | `worker_source_commit=f827236`、`dirty=false`，Trino `e2d50bb7…1d01`，tiny/SF1 TPC-H 各 `22/22 PASS`，SF1 并发 `32/32 PASS` |
+| `trino-484-xduckdb-native-compose` | `16598126515` | `a84339e109ec3c1578ceab62ceff558ce7d977b7117297107a6b80729fa4de26` | TPC-H `22/22 PASS`，8 张 snapshot，15 组行多重集，LIMIT `3/3`，双 Worker 退出码 `0` |
+| `trino-484-xduckdb-final-image-supply-chain` | `16596933852` | `b0bf733cbd261c47d7059101a62949de4e58825c4930495ef1c10c3800a9ee7b` | identity 绑定 `f827236`、`dirty=false`，Grype Critical/High `0` |
+
+Run126 final image ID 为 `sha256:8845821cf4290ddcfd4a776b27689f983dd4ba82299764dea3097ca2560104f3`，image tar SHA256 为 `a0d65d715d34df03534a16c9771335a29681a68ed00f990978222f67093a5369`。包内七项 checksum 全部 `OK`。SF1 S3 Worker-loss 原查询 `20261212_042958_00041_4s462` 按合同失败，错误为 `TOO_MANY_REQUESTS_FAILED`，失败耗时 `10.407s`；恢复查询 `20261212_043023_00070_4s462` 为 `6/6 FINISHED` 且 6 行结果多重集匹配。Native Compose 日志大小 `221709` bytes，精确脱敏扫描为 `PASS`，原始握手标记、私钥块、云访问密钥、secret assignment 和 Bearer token 模式均为 `0` 命中。
+
+因此 `f827236` / Run126 的精确公开 CI 与四件 Artifact 内容层为 `PASS_LIMITED_SCOPE_RUN126_PUBLIC_CI_FOUR_ARTIFACT_AND_STRICT_SEMANTIC_RECHECK`。该结论只覆盖 GitHub Actions 单宿主机、公开 fixture、双 Worker Compose、JDBC/SQLite、REST/S3、TLS 负向和 Worker-loss 恢复拓扑；企业生产替换仍为 `PARTIAL_NO_GO`。本轮 Run126 closeout 文档提交会产生新 SHA 和 Run127，Run126 结论不能迁移给 Run127。
+
 ## Run125 精确闭合摘要（R585，2026-12-12）
 
 Run125 [`48925173772`](https://github.com/enjay-s/XDuckDB/actions/runs/48925173772) 绑定 `278d378f5a930b9ad3f1b0f876648d619fcefa99`，公开 Actions 终态页面读回 `completed / success`，总时长 31m35s，`supply-chain`、`test`、`native-compose`、`final-image-supply-chain`、`java-reference` 五个 Job 全部成功。该提交相对 Run124 闭合提交只修改 `docs/compatibility.md`、`docs/release-readiness.md` 和 `docs/supply-chain.md`，没有 `src/`、测试、workflow、Dockerfile 或构建配置变化。
@@ -364,8 +379,8 @@ image digest and loaded libduckdb digest
 
 | Gate | 通过条件 | 当前证据边界 |
 |---|---|---|
-| 精确提交 CI | 当前 `main` SHA 的公开 Job 全部终态成功，而不是仅最近一次历史 Run 成功。 | `278d378` 的 Run125 `48925173772` 已读回 `completed / success`，五个 Job 全部成功，页面终态和 Artifact identity 均绑定同一 SHA。因此 `278d378` 精确公开 CI 为 `PASS_LIMITED_SCOPE_RUN125_PUBLIC_CI_FOUR_ARTIFACT_AND_STRICT_SEMANTIC_RECHECK`。本轮文档提交会产生新 SHA 和 Run126，Run125 结论不能迁移。 |
-| Artifact 完整性 | 下载 Artifact，校验 ZIP/SHA256 与 GitHub digest，检查 `identity.json` 中源码 SHA、dirty 状态、DuckDB/镜像身份。 | Run125 四件 Artifact 均已校验：final-image `16596237709`、reference `16595745861`、main/test `16596407845`、native-compose `16596158300`；ZIP SHA256 分别为 `9b2fd0f2ad0f990892af67d15ad399406e6a3af6ab425bda57aafae1f8869339`、`455249a7839888952664bf1782b0cf3362475d95929bfc480d976fe13880d008`、`1de05cd06ab06050887f8c1de26e7f7905fba77c112f82646c3b9c92e1317598`、`61021e8d482eaa18d20d5d0df294dafbb33fce8cbaadcbbd7b264d1eb6b86602`，均通过 ZIP 完整性检查且严格语义复算 `ERROR_COUNT=0`。TPC-H identity 为 `worker_source_commit=278d378…`、`worker_source_dirty=false`、Trino `e2d50bb…1d01`；final-image identity 同绑定 `278d378`，image ID 为 `sha256:c11d73d1…933e5`。 |
+| 精确提交 CI | 当前已闭合 SHA 的公开 Job 全部终态成功，而不是仅最近一次历史 Run 成功。 | `f827236` 的 Run126 `48928950985` 已读回 `completed / success`，五个 Job 全部成功，页面终态和 Artifact identity 均绑定同一 SHA。因此 `f827236` 精确公开 CI 为 `PASS_LIMITED_SCOPE_RUN126_PUBLIC_CI_FOUR_ARTIFACT_AND_STRICT_SEMANTIC_RECHECK`。本轮 closeout 文档提交会产生新 SHA 和 Run127，Run126 结论不能迁移。 |
+| Artifact 完整性 | 下载 Artifact，校验 ZIP/SHA256 与 GitHub digest，检查 `identity.json` 中源码 SHA、dirty 状态、DuckDB/镜像身份。 | Run126 四件 Artifact 均已校验：final-image `16596933852`、reference `16597276023`、main/test `16598367654`、native-compose `16598126515`；ZIP SHA256 分别为 `b0bf733cbd261c47d7059101a62949de4e58825c4930495ef1c10c3800a9ee7b`、`879b40279ff058eee1c9a164ca5b047e0359c960929316cf1f11f92360470c35`、`615cc7e7f7d37849f575debf978d83cf1e6decc7a24885eafb86aeabe722f100`、`a84339e109ec3c1578ceab62ceff558ce7d977b7117297107a6b80729fa4de26`，均通过 ZIP 完整性检查且严格语义复算 `ERROR_COUNT=0`。TPC-H identity 为 `worker_source_commit=f827236…`、`worker_source_dirty=false`、Trino `e2d50bb…1d01`；final-image identity 同绑定 `f827236`，image ID 为 `sha256:8845821c…04f3`。 |
 | 正确性差分 | 与原版 Trino Java Worker 使用同一 Iceberg 快照比较结果、类型、NULL、重复行和错误类别。 | 已覆盖 TPC-H tiny/SF1/SF10、布尔、删除、schema/partition evolution、集合运算和窗口等；生产数据形态仍需抽样。 |
 | 路由证据 | 每个数据 Stage 和 Task 记录实际 Worker、实例、终态、split 数和交换量。 | 单机双 Worker 和 Compose 已验证；跨物理主机待验收。 |
 | 协议兼容 | TaskUpdate、output buffers、TaskStatus、Page token、ACK、DELETE、失败头和 JWT/TLS 与 Trino 484 一致。 | 有 Java Page oracle、HTTP 组件测试、token gap 测试和真实 Coordinator 差分。 |
@@ -373,11 +388,11 @@ image digest and loaded libduckdb digest
 | 稳定性 | 并发、慢消费者、网络中断、Worker 掉线、Task 取消、SIGTERM/SIGINT、重复 POST 和迟到 DELETE 均有确定终态。 | 多项故障注入和排空测试已通过；完整故障矩阵和长稳泄漏未闭合。 |
 | 性能 | 固定快照、硬件、CPU 绑定、缓存、并发和资源配置下与 Java Worker 配对，报告墙钟、CPU、RSS、交换量和 P50/P95/P99。 | 有小型配对和 SF1/SF10 结果；不等同于企业等资源性能准出。 |
 | 安全 | JWT、TLS、Exchange peer 白名单、只读访问控制、凭据注入、日志脱敏和私钥扫描通过。 | 有 HTTPS/白名单/写入拒绝测试；生产安全评审、密钥管理和认证审计未闭合。 |
-| 供应链 | 源码 SBOM、镜像层 SBOM、漏洞分诊、许可证归集、依赖签名/provenance、镜像 digest 和构建可复现性闭合。 | Run125 已闭合四件公开 Artifact 的内容语义和 SHA256，并读回 final image identity、runtime fingerprints、Syft SPDX SBOM、Grype JSON 和 checksum；Run125 Critical/High gate 结果为 Critical `0`、High `0`。Medium `61`、Low `7`、Negligible `2`、38 个唯一 CVE 仍需 security owner/VEX/risk acceptance，SPDX `NOASSERTION` 和 Trino 484 runtime findings 仍需 compliance/security owner 分诊。 |
-| 发布治理 | 分支保护、required review、CODEOWNERS、CI 必需检查、签名提交、发布说明和回滚演练启用。 | 历史只读复核读到匿名视图 `branches/main.protected=false`，认证 API 或管理员视图仍未取得，required review、code-owner review、required checks、rulesets 和签名提交不能判定为已强制。Run125 五个 Job 成功只证明 CI 合同可执行，发布治理为 `PARTIAL_WITH_PLATFORM_UNVERIFIED`。 |
+| 供应链 | 源码 SBOM、镜像层 SBOM、漏洞分诊、许可证归集、依赖签名/provenance、镜像 digest 和构建可复现性闭合。 | Run126 已闭合四件公开 Artifact 的内容语义和 SHA256，并读回 final image identity、runtime fingerprints、Syft SPDX SBOM、Grype JSON 和 checksum；Run126 Critical/High gate 结果为 Critical `0`、High `0`。Medium `61`、Low `7`、Negligible `2`、38 个唯一 CVE 仍需 security owner/VEX/risk acceptance，SPDX `NOASSERTION` 和 Trino 484 runtime findings 仍需 compliance/security owner 分诊。 |
+| 发布治理 | 分支保护、required review、CODEOWNERS、CI 必需检查、签名提交、发布说明和回滚演练启用。 | 历史只读复核读到匿名视图 `branches/main.protected=false`，认证 API 或管理员视图仍未取得，required review、code-owner review、required checks、rulesets 和签名提交不能判定为已强制。Run126 五个 Job 成功只证明 CI 合同可执行，发布治理为 `PARTIAL_WITH_PLATFORM_UNVERIFIED`。 |
 | 灰度与回滚 | 支持按节点摘除、在途 Task 排空、新旧镜像并存、回退到已知 SHA，并验证新查询恢复。 | R385 确认已有本机进程排空/回退和 Compose 换版/回退演练，可作为 `LOCAL_REHEARSAL_PASS/PARTIAL`；生产 canary、流量比例、监控阈值和自动回滚仍 `NOT_RUN`，需人工批准和目标环境证据。 |
 | 可观测性 | QueryId、Stage/Task、错误码、exchange timing、资源计数、日志和指标可关联且不含凭据。 | 有 `/v1/xduckdb/metrics`、`/v1/memory`、exchange-timing、503 reason 和 Runner 证据；生产 dashboard、alert、日志关联和 incident collect 演练未在本仓闭合。 |
-| 生产 canary 准入 | final image、安全裁决、发布治理、跨主机目标环境、观测阈值和回滚演练全部为 `GO` 后才允许执行。 | Run125 / `278d378` 的公开 CI、四件 Artifact、严格语义复算、动态密钥脱敏、final image identity/SBOM/Grype 和 Critical/High gate 已闭合为 `PASS_LIMITED_SCOPE`，但 security/compliance owner 对 38 个唯一 CVE、Medium/Low findings、SPDX 许可证/provenance 与 Trino runtime findings 的裁决、平台发布保护、跨主机目标环境、观测阈值、回滚演练和 production canary execution 仍需单独闭合，production canary 仍为 `NO_GO/PARTIAL_NO_GO`。不能用公开 CI、历史本机演练、clean input observation 或接口合同替代生产 canary 授权。 |
+| 生产 canary 准入 | final image、安全裁决、发布治理、跨主机目标环境、观测阈值和回滚演练全部为 `GO` 后才允许执行。 | Run126 / `f827236` 的公开 CI、四件 Artifact、严格语义复算、动态密钥脱敏、final image identity/SBOM/Grype 和 Critical/High gate 已闭合为 `PASS_LIMITED_SCOPE`，但 security/compliance owner 对 38 个唯一 CVE、Medium/Low findings、SPDX 许可证/provenance 与 Trino runtime findings 的裁决、平台发布保护、跨主机目标环境、观测阈值、回滚演练和 production canary execution 仍需单独闭合，production canary 仍为 `NO_GO/PARTIAL_NO_GO`。不能用公开 CI、历史本机演练、clean input observation 或接口合同替代生产 canary 授权。 |
 | 数据与环境 | 在目标 Catalog、HDFS/S3、真实表、分区、删除文件、压缩和权限模型上完成只读验收。 | 当前主要是公开 Iceberg REST/SQLite/S3 兼容 fixture 和 SeaweedFS；生产 Catalog/HDFS 未验证。 |
 
 ## 发布候选建议顺序
