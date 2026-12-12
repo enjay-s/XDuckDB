@@ -1,36 +1,36 @@
 {
   "schema": "xduckdb.dependency-manifest/v1",
-  "generated_at": "2026-12-12T13:20:00+08:00",
+  "generated_at": "2026-12-12T13:58:00+08:00",
   "status": "partial_direct_dependency_manifest",
   "scope": "Direct source, container, Compose, and CI/test dependencies visible in the repository at the review baseline. This is not a complete SBOM and does not enumerate all transitive packages.",
   "review_baseline": {
     "xduckdb_commit": "82cec68ecef6d3be9b6b829a154fc31ed6edb197",
-    "review_baseline_note": "该提交是 R56 供应链人工核对历史基线；当前已读回并通过 Run127 四件 Artifact 严格语义校验的代码身份是 a66cce009087ca71ee4f5f3c6135478a2708953b；Run126/f827236、Run125/278d378、Run114/ebf644a 与 Run110/193f8b18 保留为相邻闭合基线。SeaweedFS 4.57 pin 已由 debdbb36af26c63701809694ecd47d92bb9a8238 落地并包含在当前 HEAD 中；不能把 R56 的依赖审计或更早 Run 的代码验证互相迁移。",
+    "review_baseline_note": "该提交是 R56 供应链人工核对历史基线；当前已读回并通过 Run128 四件 Artifact 严格语义校验的代码身份是 6930ec8cbf0f6a21d3ea28aace9ff251b9cf4a55；Run127/a66cce0、Run126/f827236、Run125/278d378、Run114/ebf644a 与 Run110/193f8b18 保留为相邻闭合基线。SeaweedFS 4.57 pin 已由 debdbb36af26c63701809694ecd47d92bb9a8238 落地并包含在当前 HEAD 中；不能把 R56 的依赖审计或更早 Run 的代码验证互相迁移。",
     "trino_commit": "e2d50bb733e193607c44be84ad80ce2430ba1d01",
     "duckdb_commit": "d54cbbe3df17e8e5ce68312f483b4155836112aa"
   },
   "current_verified_baseline": {
-    "xduckdb_commit": "a66cce009087ca71ee4f5f3c6135478a2708953b",
-    "run_id": 48932265454,
-    "run_number": 127,
+    "xduckdb_commit": "6930ec8cbf0f6a21d3ea28aace9ff251b9cf4a55",
+    "run_id": 48936044323,
+    "run_number": 128,
     "run_conclusion": "success_terminal_five_jobs",
     "artifact_digest_content_verified": true,
-    "semantic_recheck": "R587_R589_ERROR_COUNT_0_PASS_RUN127_ARTIFACT_SEMANTIC_SCOPE",
+    "semantic_recheck": "R608_ERROR_COUNT_0_PASS_RUN128_ARTIFACT_SEMANTIC_SCOPE",
     "artifact_ids": {
-      "reference": 16598263773,
-      "final_image_supply_chain": 16599397115,
-      "main_test": 16599389217,
-      "native_compose": 16599536858
+      "reference": 16599179873,
+      "final_image_supply_chain": 16601052690,
+      "main_test": 16600344327,
+      "native_compose": 16600033943
     },
     "artifact_sha256": {
-      "reference": "a3bf695cd8cedc01dfb8ca9b86bf4d8ae470ba204891af1c6c6b148d661b9423",
-      "final_image_supply_chain": "dc9e06ed439e83edd33856a40597c3d40d2ac4f781d4797865dada7f16f7e963",
-      "main_test": "46662f24e5a8a440f22f5455f473561fc3481105cf978d59de8a6cc676d7a700",
-      "native_compose": "f82a5102c6126f2847e9911e367416a9fa7c4d8c6a8d8f5c646126bca0afbd23"
+      "reference": "bacb6a97883402380404caf43ab5d53fb766ec00d46f479e239df0b288fe8dac",
+      "final_image_supply_chain": "6728090f718209b046bb7721e863f460fe34b0d86a1bcf6f96ae275861aa8ec4",
+      "main_test": "7ff3e1a44d58779d53385a09cf18e8b3ccd3705e277061ca7c4ef6232afe756f",
+      "native_compose": "a2a26830b1998c9d2eeabe2a753806099f84e77dc48287caa62637596fcbc11c"
     },
     "final_image_identity": {
-      "image_id": "sha256:321834f50e6f65bdbd891336c1e18e839a78555392440c739c476f08187c50e0",
-      "image_tar_sha256": "895d70debe9662702213fc21472d5471f169ada2c21cb5176d2cf323784f1953",
+      "image_id": "sha256:27aecabe1d35a7988b3cd21217f3eeb6cb7ebf3fe25ae1f23d17bd36122ca87a",
+      "image_tar_sha256": "210201abbc85b1102f811d086c48207bb64d2cb91c931c65c3151261a6a45497",
       "grype_critical": 0,
       "grype_high": 0,
       "grype_medium": 61,
@@ -38,9 +38,17 @@
       "grype_negligible": 2,
       "unique_cves": 38
     },
-    "artifact_payload_scan": "R587_R589_RUN127_FOUR_ARTIFACT_STRICT_SEMANTIC_RECHECK_PASS_LIMITED_SCOPE",
-    "local_gates": "R587_PYTHON_DOCS_SUPPLY_CHAIN_GATES_PASS_FOR_RUN127_DOCS_CLOSEOUT",
-    "final_image_sbom_grype": "RUN127_PASS_LIMITED_SCOPE_CRITICAL_HIGH_GATE_RECHECKED_MEDIUM_LOW_REMAIN",
+    "artifact_payload_scan": "R608_RUN128_FOUR_ARTIFACT_STRICT_SEMANTIC_RECHECK_PASS_LIMITED_SCOPE",
+    "local_gates": "R603_PYTHON_CTEST_DOCS_SUPPLY_CHAIN_GATES_PASS_FOR_6930EC8",
+    "final_image_sbom_grype": "RUN128_PASS_LIMITED_SCOPE_CRITICAL_HIGH_GATE_RECHECKED_MEDIUM_LOW_REMAIN",
+    "enterprise_overall": "PARTIAL_NO_GO"
+  },
+  "previous_verified_baseline": {
+    "xduckdb_commit": "a66cce009087ca71ee4f5f3c6135478a2708953b",
+    "run_id": 48932265454,
+    "run_number": 127,
+    "run_conclusion": "success_terminal_five_jobs",
+    "semantic_recheck": "R587_R589_ERROR_COUNT_0_PASS_RUN127_ARTIFACT_SEMANTIC_SCOPE",
     "enterprise_overall": "PARTIAL_NO_GO"
   },
   "components": [
