@@ -6,9 +6,24 @@ XDuckDB 在原版 Trino 484 的专用只读集群中替换计算 Worker。客户
 
 本文保存兼容性与 CI/Artifact 时间线。最新已推送身份、提交后的新 Run 和实时状态以 [发布准出清单](release-readiness.md) 与 [供应链审计入口](supply-chain.md) 为准。
 
+## 当前内容闭合基线（R645，Run143，2026-12-12）
+
+最新已读回并完成四件 Artifact 严格语义闭合的身份是 [`438378f884dca60a31ce63deac1329f8cbd59ae3`](https://github.com/enjay-s/XDuckDB/commit/438378f884dca60a31ce63deac1329f8cbd59ae3)，标题为 `Document Run142 artifact closeout`。Run143 [`48986924950`](https://github.com/enjay-s/XDuckDB/actions/runs/48986924950) 已冻结公开 HTML，五个 Job 均终态成功，`test` 时长 `27m3s`，`supply-chain` 时长 `14s`，`native-compose` 时长 `22m7s`，`final-image-supply-chain` 时长 `19m16s`，`java-reference` 时长 `1m17s`。冻结终态页 SHA256 为 `ff6224bd325d27e539a5066cf887b6769f4d6b9ebdcdc20abd75471d4ed7a67d`。
+
+| Run143 Artifact | ID / 来源 | ZIP SHA256 | 内容闭合 |
+|---|---:|---|---|
+| `trino-484-xduckdb-final-image-supply-chain` | `16622383745` | `94567260c072b43e4aaeec266dc4a0cc6035ff19a263cc75bb7f1ff45cd28bba` | `worker_source_commit=438378f`、`worker_source_dirty=false`，image ID `sha256:4b5e630859ebb7d838ffac9127a1b799f5999b4771af7327b8ef3863a3442e59`，image tar SHA256 `44627822d3a07161a9d0f7d1e9581d4f03b3210fee1ca0ba72d9263d6a1e698a`，Grype Critical `0`、High `0`、Medium `60`、Low `7`、Negligible `2`，唯一漏洞 ID `37` |
+| `trino-484-iceberg-reference` | `16621867510` | `e218c8d0fb446cd5cd7385e1f53e96b14e8f9344f9c94ad3e478f2699d02fd96` | QueryId `20261212_144307_00005_crk8b`，2 行多重集相等，脱敏扫描未发现明文密钥或口令 |
+| `trino-484-xduckdb-iceberg` | `16623171234` | `f764230863c5ed4c42133dcbfb4bf12e1b092e5965b0eedb337f2a5eb60cc35a` | `worker_source_commit=438378f`、`dirty=false`，Trino `e2d50bb7…1d01`，tiny/SF1 TPC-H 各 `22/22 PASS`，并发 `32/32 PASS` |
+| `trino-484-xduckdb-native-compose` | `16622896456` | `46c84d55e43eb2e995d2b5ea004c3244c32d85609541199886200a80f64e8207` | TPC-H `22/22 PASS`，8 张 snapshot 匹配，15 组行多重集通过，LIMIT `3/3`；`native-a`、`native-b` 退出码均为 `0` |
+
+R645 结构化复算为 `ERROR_COUNT=0`、`PASS_RUN143_ARTIFACT_SEMANTIC_SCOPE`。JDBC `39` 组、S3 `40` 组行多重集比较均无 mismatch，各 `138` 个 Task `FINISHED`；写操作均 `PERMISSION_DENIED`。Worker-loss 原查询 `20261212_150319_00041_uum5h` 返回 `TOO_MANY_REQUESTS_FAILED`，失败耗时 `10.409s`，恢复查询 `20261212_150344_00071_uum5h` 为 `6/6 FINISHED` 且 6 行匹配。四件 Artifact 共扫描 44 个文本文件，脱敏复扫均为 `PASS`。Final image 的 Syft SPDX-2.3 记录 95 packages、2400 files、2913 relationships，其中 94 个 package 为 `NOASSERTION` license，许可证与 provenance 裁决仍未闭合。
+
+因此 `438378f` / Run143 为 `PASS_LIMITED_SCOPE_RUN143_PUBLIC_CI_FOUR_ARTIFACT_AND_STRICT_SEMANTIC_RECHECK`。它仍只覆盖公开 GitHub Actions 单宿主机和 fixture 拓扑，企业生产替换保持 `PARTIAL_NO_GO`。本轮 Run143 文档回写提交会产生新 SHA 和 Run144，Run143 结论不能迁移给 Run144。
+
 ## 当前内容闭合基线（R644，Run142，2026-12-12）
 
-最新已读回并完成四件 Artifact 严格语义闭合的身份是 [`4987d44d337c65c0b7ceaeb49f98718639385030`](https://github.com/enjay-s/XDuckDB/commit/4987d44d337c65c0b7ceaeb49f98718639385030)，标题为 `Document Run141 artifact closeout`。Run142 [`48983495165`](https://github.com/enjay-s/XDuckDB/actions/runs/48983495165) 已于 2026-12-12 22:34 CST 冻结公开 HTML，五个 Job 均终态成功，`test` 时长 `26m24s`，`supply-chain` 时长 `17s`，`native-compose` 时长 `22m04s`，`final-image-supply-chain` 时长 `23m15s`，`java-reference` 时长 `1m13s`。冻结终态页 SHA256 为 `4b0ca133b86ead25bfb7cc0ba8559be565b8227ec16277a27b3930d3f790cf07`。
+Run142 / `4987d44d337c65c0b7ceaeb49f98718639385030` 保留为相邻严格闭合基线，标题为 `Document Run141 artifact closeout`。Run142 [`48983495165`](https://github.com/enjay-s/XDuckDB/actions/runs/48983495165) 已于 2026-12-12 22:34 CST 冻结公开 HTML，五个 Job 均终态成功，`test` 时长 `26m24s`，`supply-chain` 时长 `17s`，`native-compose` 时长 `22m04s`，`final-image-supply-chain` 时长 `23m15s`，`java-reference` 时长 `1m13s`。冻结终态页 SHA256 为 `4b0ca133b86ead25bfb7cc0ba8559be565b8227ec16277a27b3930d3f790cf07`。
 
 | Run142 Artifact | ID / 来源 | ZIP SHA256 | 内容闭合 |
 |---|---:|---|---|
@@ -19,7 +34,7 @@ XDuckDB 在原版 Trino 484 的专用只读集群中替换计算 Worker。客户
 
 R644 结构化复算为 `ERROR_COUNT=0`、`PASS_RUN142_ARTIFACT_SEMANTIC_SCOPE`。JDBC `39` 组、S3 `40` 组行多重集比较均无 mismatch，各 `138` 个 Task `FINISHED`；写操作均 `PERMISSION_DENIED`。Worker-loss 原查询 `20261212_142739_00041_mikzd` 返回 `TOO_MANY_REQUESTS_FAILED`，耗时 `10.4s`，恢复查询 `20261212_142805_00072_mikzd` 为 `6/6 FINISHED` 且 6 行匹配。四件 Artifact 共扫描 44 个文本文件，脱敏复扫均为 `PASS`。Final image 的 Syft SPDX-2.3 记录 95 packages、2400 files、2913 relationships，其中 94 个 package 为 `NOASSERTION` license，许可证与 provenance 裁决仍未闭合。
 
-因此 `4987d44` / Run142 为 `PASS_LIMITED_SCOPE_RUN142_PUBLIC_CI_FOUR_ARTIFACT_AND_STRICT_SEMANTIC_RECHECK`。它仍只覆盖公开 GitHub Actions 单宿主机和 fixture 拓扑，企业生产替换保持 `PARTIAL_NO_GO`。本轮 Run142 文档回写提交会产生新 SHA 和 Run143，Run142 结论不能迁移给 Run143。
+因此 `4987d44` / Run142 为 `PASS_LIMITED_SCOPE_RUN142_PUBLIC_CI_FOUR_ARTIFACT_AND_STRICT_SEMANTIC_RECHECK`。该结论只绑定 `4987d44` / Run142，不能迁移给 `438378f` / Run143 或后续提交。
 
 ## 相邻内容闭合基线（R643，Run141，2026-12-12）
 
