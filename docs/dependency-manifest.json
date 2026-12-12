@@ -1,36 +1,36 @@
 {
   "schema": "xduckdb.dependency-manifest/v1",
-  "generated_at": "2026-12-12T12:43:00+08:00",
+  "generated_at": "2026-12-12T13:20:00+08:00",
   "status": "partial_direct_dependency_manifest",
   "scope": "Direct source, container, Compose, and CI/test dependencies visible in the repository at the review baseline. This is not a complete SBOM and does not enumerate all transitive packages.",
   "review_baseline": {
     "xduckdb_commit": "82cec68ecef6d3be9b6b829a154fc31ed6edb197",
-    "review_baseline_note": "该提交是 R56 供应链人工核对历史基线；当前已读回并通过 Run126 四件 Artifact 严格语义校验的代码身份是 f8272368cf61ff9bf26e877970f6f7e97fa4c226；Run125/278d378、Run114/ebf644a 与 Run110/193f8b18 保留为相邻闭合基线。SeaweedFS 4.57 pin 已由 debdbb36af26c63701809694ecd47d92bb9a8238 落地并包含在当前 HEAD 中；不能把 R56 的依赖审计或更早 Run 的代码验证互相迁移。",
+    "review_baseline_note": "该提交是 R56 供应链人工核对历史基线；当前已读回并通过 Run127 四件 Artifact 严格语义校验的代码身份是 a66cce009087ca71ee4f5f3c6135478a2708953b；Run126/f827236、Run125/278d378、Run114/ebf644a 与 Run110/193f8b18 保留为相邻闭合基线。SeaweedFS 4.57 pin 已由 debdbb36af26c63701809694ecd47d92bb9a8238 落地并包含在当前 HEAD 中；不能把 R56 的依赖审计或更早 Run 的代码验证互相迁移。",
     "trino_commit": "e2d50bb733e193607c44be84ad80ce2430ba1d01",
     "duckdb_commit": "d54cbbe3df17e8e5ce68312f483b4155836112aa"
   },
   "current_verified_baseline": {
-    "xduckdb_commit": "f8272368cf61ff9bf26e877970f6f7e97fa4c226",
-    "run_id": 48928950985,
-    "run_number": 126,
+    "xduckdb_commit": "a66cce009087ca71ee4f5f3c6135478a2708953b",
+    "run_id": 48932265454,
+    "run_number": 127,
     "run_conclusion": "success_terminal_five_jobs",
     "artifact_digest_content_verified": true,
-    "semantic_recheck": "R586_ERROR_COUNT_0_PASS_RUN126_ARTIFACT_SEMANTIC_SCOPE",
+    "semantic_recheck": "R587_R589_ERROR_COUNT_0_PASS_RUN127_ARTIFACT_SEMANTIC_SCOPE",
     "artifact_ids": {
-      "reference": 16597276023,
-      "final_image_supply_chain": 16596933852,
-      "main_test": 16598367654,
-      "native_compose": 16598126515
+      "reference": 16598263773,
+      "final_image_supply_chain": 16599397115,
+      "main_test": 16599389217,
+      "native_compose": 16599536858
     },
     "artifact_sha256": {
-      "reference": "879b40279ff058eee1c9a164ca5b047e0359c960929316cf1f11f92360470c35",
-      "final_image_supply_chain": "b0bf733cbd261c47d7059101a62949de4e58825c4930495ef1c10c3800a9ee7b",
-      "main_test": "615cc7e7f7d37849f575debf978d83cf1e6decc7a24885eafb86aeabe722f100",
-      "native_compose": "a84339e109ec3c1578ceab62ceff558ce7d977b7117297107a6b80729fa4de26"
+      "reference": "a3bf695cd8cedc01dfb8ca9b86bf4d8ae470ba204891af1c6c6b148d661b9423",
+      "final_image_supply_chain": "dc9e06ed439e83edd33856a40597c3d40d2ac4f781d4797865dada7f16f7e963",
+      "main_test": "46662f24e5a8a440f22f5455f473561fc3481105cf978d59de8a6cc676d7a700",
+      "native_compose": "f82a5102c6126f2847e9911e367416a9fa7c4d8c6a8d8f5c646126bca0afbd23"
     },
     "final_image_identity": {
-      "image_id": "sha256:8845821cf4290ddcfd4a776b27689f983dd4ba82299764dea3097ca2560104f3",
-      "image_tar_sha256": "a0d65d715d34df03534a16c9771335a29681a68ed00f990978222f67093a5369",
+      "image_id": "sha256:321834f50e6f65bdbd891336c1e18e839a78555392440c739c476f08187c50e0",
+      "image_tar_sha256": "895d70debe9662702213fc21472d5471f169ada2c21cb5176d2cf323784f1953",
       "grype_critical": 0,
       "grype_high": 0,
       "grype_medium": 61,
@@ -38,9 +38,9 @@
       "grype_negligible": 2,
       "unique_cves": 38
     },
-    "artifact_payload_scan": "R586_RUN126_FOUR_ARTIFACT_STRICT_SEMANTIC_RECHECK_PASS_LIMITED_SCOPE",
-    "local_gates": "R586_R587_PYTHON_DOCS_SUPPLY_CHAIN_GATES_PASS_FOR_DOCS_CLOSEOUT",
-    "final_image_sbom_grype": "RUN126_PASS_LIMITED_SCOPE_CRITICAL_HIGH_GATE_RECHECKED_MEDIUM_LOW_REMAIN",
+    "artifact_payload_scan": "R587_R589_RUN127_FOUR_ARTIFACT_STRICT_SEMANTIC_RECHECK_PASS_LIMITED_SCOPE",
+    "local_gates": "R587_PYTHON_DOCS_SUPPLY_CHAIN_GATES_PASS_FOR_RUN127_DOCS_CLOSEOUT",
+    "final_image_sbom_grype": "RUN127_PASS_LIMITED_SCOPE_CRITICAL_HIGH_GATE_RECHECKED_MEDIUM_LOW_REMAIN",
     "enterprise_overall": "PARTIAL_NO_GO"
   },
   "components": [
