@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""审计 GitHub Actions 中直接运行的 Python 脚本路径。"""
+"""审计 GitHub Actions Python 脚本路径与外部 Action 固定 SHA 合同。"""
 
 from __future__ import annotations
 
