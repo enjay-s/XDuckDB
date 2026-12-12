@@ -1,15 +1,51 @@
 {
   "schema": "xduckdb.dependency-manifest/v1",
-  "generated_at": "2026-12-12T23:14:00+08:00",
+  "generated_at": "2026-12-12T23:59:00+08:00",
   "status": "partial_direct_dependency_manifest",
   "scope": "Direct source, container, Compose, and CI/test dependencies visible in the repository at the review baseline. This is not a complete SBOM and does not enumerate all transitive packages.",
   "review_baseline": {
     "xduckdb_commit": "82cec68ecef6d3be9b6b829a154fc31ed6edb197",
-    "review_baseline_note": "该提交是 R56 供应链人工核对历史基线；当前已读回并通过 Run143 四件 Artifact 严格语义校验的代码身份是 438378f884dca60a31ce63deac1329f8cbd59ae3；Run142/4987d44 为相邻严格闭合基线，Run141/959bf8a、Run140/8c16c34、Run139/98cd097、Run138/0d6d5b3、Run137/77605aa、Run136/b5937be、Run135/8d36220、Run134/989d209 为更早严格闭合基线，Run133/b67824f 修复日志弱口令，Run132/722b3ba 语义闭合但日志弱口令不合格，Run130/b463f6b、Run129/b563d4e、Run128/6930ec8、Run127/a66cce0、Run126/f827236、Run125/278d378、Run114/ebf644a 与 Run110/193f8b18 保留为相邻闭合基线。SeaweedFS 4.57 pin 已由 debdbb36af26c63701809694ecd47d92bb9a8238 落地并包含在当前 HEAD 中；不能把 R56 的依赖审计或更早 Run 的代码验证互相迁移。",
+    "review_baseline_note": "该提交是 R56 供应链人工核对历史基线；当前已读回并通过 Run144 四件 Artifact 严格语义校验的代码身份是 196292e6184c39958b90dd2611e264ff2a99dcf3；Run143/438378f 为相邻严格闭合基线，Run142/4987d44 为更早严格闭合基线，Run141/959bf8a、Run140/8c16c34、Run139/98cd097、Run138/0d6d5b3、Run137/77605aa、Run136/b5937be、Run135/8d36220、Run134/989d209 为更早严格闭合基线，Run133/b67824f 修复日志弱口令，Run132/722b3ba 语义闭合但日志弱口令不合格，Run130/b463f6b、Run129/b563d4e、Run128/6930ec8、Run127/a66cce0、Run126/f827236、Run125/278d378、Run114/ebf644a 与 Run110/193f8b18 保留为相邻闭合基线。SeaweedFS 4.57 pin 已由 debdbb36af26c63701809694ecd47d92bb9a8238 落地并包含在当前 HEAD 中；不能把 R56 的依赖审计或更早 Run 的代码验证互相迁移。",
     "trino_commit": "e2d50bb733e193607c44be84ad80ce2430ba1d01",
     "duckdb_commit": "d54cbbe3df17e8e5ce68312f483b4155836112aa"
   },
   "current_verified_baseline": {
+    "xduckdb_commit": "196292e6184c39958b90dd2611e264ff2a99dcf3",
+    "run_id": 48990591797,
+    "run_number": 144,
+    "run_conclusion": "success_html_terminal_five_jobs",
+    "run_duration": "37m56s_test_job",
+    "terminal_page_sha256": "98f9a78e4bcfe0c1a5a498b20fbba997f148327c872c751439dbc5c9d6b129c7",
+    "artifact_digest_content_verified": true,
+    "semantic_recheck": "R646_ERROR_COUNT_0_PASS_RUN144_ARTIFACT_SEMANTIC_SCOPE",
+    "artifact_ids": {
+      "reference": 16623796679,
+      "final_image_supply_chain": 16623529682,
+      "main_test": 16624783806,
+      "native_compose": 16624272936
+    },
+    "artifact_sha256": {
+      "reference": "f0c3774dcfa5bf8ff1b618c98d57e3baae1ca90295458dc5107c98b17a7b6e79",
+      "final_image_supply_chain": "31ae113e5b908811b308282bc8c7dbab2a678b33cc2c876e6f9dd3c54ef968c2",
+      "main_test": "d1b931d85dd4708c6d3ffe51cd435a7cde3fe2c80f5451b51b728a41a1505910",
+      "native_compose": "b99d83bdc697f70c9784590eb97fc33e1fd3ed5269065c5b82e45ef6d4fe524b"
+    },
+    "final_image_identity": {
+      "image_id": "sha256:4ef7ce187d7c198d6c265ab6ab296592cf93c46982476ee39e19acbd451c3596",
+      "image_tar_sha256": "47f988d1877fe7be3f74450326a47d12c6bae6cfae741a33ad0d15c97b6220db",
+      "grype_critical": 0,
+      "grype_high": 0,
+      "grype_medium": 60,
+      "grype_low": 7,
+      "grype_negligible": 2,
+      "unique_cves": 37
+    },
+    "artifact_payload_scan": "R646_RUN144_FOUR_ARTIFACT_STRICT_SEMANTIC_RECHECK_AND_ALL_ARTIFACT_REDACTION_PASS_LIMITED_SCOPE",
+    "local_gates": "R646_PYTHON_UNIT_63_OK_DOCS_CONTRACT_HEADER_COMMENT_TOKEN_WORKFLOW_SUPPLY_CHAIN_GATES_PASS_AT_196292E",
+    "final_image_sbom_grype": "RUN144_PASS_LIMITED_SCOPE_CRITICAL_HIGH_GATE_RECHECKED_MEDIUM_LOW_REMAIN_SPDX_94_NOASSERTION_LICENSE_PACKAGES",
+    "enterprise_overall": "PARTIAL_NO_GO"
+  },
+  "previous_verified_baseline": {
     "xduckdb_commit": "438378f884dca60a31ce63deac1329f8cbd59ae3",
     "run_id": 48986924950,
     "run_number": 143,
@@ -45,7 +81,7 @@
     "final_image_sbom_grype": "RUN143_PASS_LIMITED_SCOPE_CRITICAL_HIGH_GATE_RECHECKED_MEDIUM_LOW_REMAIN_SPDX_94_NOASSERTION_LICENSE_PACKAGES",
     "enterprise_overall": "PARTIAL_NO_GO"
   },
-  "previous_verified_baseline": {
+  "run142_verified_baseline": {
     "xduckdb_commit": "4987d44d337c65c0b7ceaeb49f98718639385030",
     "run_id": 48983495165,
     "run_number": 142,
