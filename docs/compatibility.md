@@ -6,7 +6,22 @@ XDuckDB 在原版 Trino 484 的专用只读集群中替换计算 Worker。客户
 
 本文保存兼容性与 CI/Artifact 时间线。最新已推送身份、提交后的新 Run 和实时状态以 [发布准出清单](release-readiness.md) 与 [供应链审计入口](supply-chain.md) 为准。
 
-## 当前内容闭合基线（R646，Run144，2026-12-12）
+## 当前内容闭合基线（R647，Run145，2026-12-13）
+
+最新已读回并完成四件 Artifact 严格语义闭合的身份是 [`1b4bd687b1ef30c61d87a0fb47739db83c019f9c`](https://github.com/enjay-s/XDuckDB/commit/1b4bd687b1ef30c61d87a0fb47739db83c019f9c)，标题为 `Document Run144 artifact closeout`。Run145 [`48995234854`](https://github.com/enjay-s/XDuckDB/actions/runs/48995234854) 已冻结公开 HTML，五个 Job 均终态成功，`test` 时长 `27m55s`，`supply-chain` 时长 `15s`，`native-compose` 时长 `25m9s`，`final-image-supply-chain` 时长 `19m5s`，`java-reference` 时长 `1m20s`。冻结终态页 SHA256 为 `e4afffd6d92c4b299038ca3a74cc6aef1e58932e01321ee473936eda075d6bb9`。
+
+| Run145 Artifact | ID / 来源 | ZIP SHA256 | 内容闭合 |
+|---|---:|---|---|
+| `trino-484-xduckdb-final-image-supply-chain` | `16626695752` | `adf7053c94fa120b69f8d9fa40494c8a1f0dba09358262cb4ec515a34ff8bfe3` | `worker_source_commit=1b4bd68`、`worker_source_dirty=false`，image ID `sha256:63732eb1baabe39430405276b40aa8625354addccd3d5ead107fabe9daa779c2`，image tar SHA256 `94ccd5cdc0cfc0338b53e21a4a13719cb9805fbbd3f56dff70141980e20d432a`，Grype Critical `0`、High `0`、Medium `60`、Low `7`、Negligible `2`，唯一漏洞 ID `37`，`not-fixed=52`、`wont-fix=17` |
+| `trino-484-iceberg-reference` | `16625113702` | `9c2ff073fb3dde18efe8e8a9b6218fe8951ce4f66b64f35a0b92c361c674dfac` | QueryId `20261212_160528_00005_f6umh`，2 行多重集相等，脱敏扫描未发现明文密钥或口令 |
+| `trino-484-xduckdb-iceberg` | `16625958838` | `e262526047731432b5942e66993c382d9cb4f71d72192a80cbc72a631cbdd8ca` | `worker_source_commit=1b4bd68`、`dirty=false`，Trino `e2d50bb7…1d01`，tiny/SF1 TPC-H 各 `22/22 PASS`，并发 `32/32 PASS` |
+| `trino-484-xduckdb-native-compose` | `16626776465` | `0d376bcdb6f0e2eef63710fe231bd019aaebdc4d3ef34652b3af5292736dc064` | TPC-H `22/22 PASS`，8 张 snapshot 匹配，15 组行多重集通过，LIMIT `3/3`；`native-a`、`native-b` 退出码均为 `0` |
+
+R647 结构化复算为 `ERROR_COUNT=0`、`PASS_RUN145_ARTIFACT_SEMANTIC_SCOPE`。JDBC `39` 组、S3 `40` 组行多重集比较均无 mismatch，各 `138` 个 Task `FINISHED`；写操作均 `PERMISSION_DENIED`。Worker-loss 原查询 `20261212_162614_00041_zib3z` 返回 `TOO_MANY_REQUESTS_FAILED`，失败耗时 `10.409s`，恢复查询 `20261212_162640_00071_zib3z` 为 `6/6 FINISHED` 且 6 行匹配。四件 Artifact 共扫描 44 个文本文件，脱敏复扫均为 `PASS`。Final image 的 Syft SPDX-2.3 记录 95 packages、2400 files、2913 relationships，其中 94 个 package 为 `NOASSERTION` license，许可证与 provenance 裁决仍未闭合。Runtime fingerprints 读回 `xduckdb-local-worker`、`libduckdb.so` 和 `httpfs.duckdb_extension` 均与 Artifact 内记录一致。
+
+因此 `1b4bd68` / Run145 为 `PASS_LIMITED_SCOPE_RUN145_PUBLIC_CI_FOUR_ARTIFACT_AND_STRICT_SEMANTIC_RECHECK`。它仍只覆盖公开 GitHub Actions 单宿主机和 fixture 拓扑，企业生产替换保持 `PARTIAL_NO_GO`。本轮 Run145 文档回写提交会产生新 SHA 和 Run146，Run145 结论不能迁移给 Run146。
+
+## 相邻内容闭合基线（R646，Run144，2026-12-12）
 
 最新已读回并完成四件 Artifact 严格语义闭合的身份是 [`196292e6184c39958b90dd2611e264ff2a99dcf3`](https://github.com/enjay-s/XDuckDB/commit/196292e6184c39958b90dd2611e264ff2a99dcf3)，标题为 `Document Run143 artifact closeout`。Run144 [`48990591797`](https://github.com/enjay-s/XDuckDB/actions/runs/48990591797) 已冻结公开 HTML，五个 Job 均终态成功，`test` 时长 `37m56s`，`supply-chain` 时长 `16s`，`native-compose` 时长 `20m1s`，`final-image-supply-chain` 时长 `25m29s`，`java-reference` 时长 `1m19s`。冻结终态页 SHA256 为 `98f9a78e4bcfe0c1a5a498b20fbba997f148327c872c751439dbc5c9d6b129c7`。
 
@@ -21,7 +36,7 @@ R646 结构化复算为 `ERROR_COUNT=0`、`PASS_RUN144_ARTIFACT_SEMANTIC_SCOPE`�
 
 因此 `196292e` / Run144 为 `PASS_LIMITED_SCOPE_RUN144_PUBLIC_CI_FOUR_ARTIFACT_AND_STRICT_SEMANTIC_RECHECK`。它仍只覆盖公开 GitHub Actions 单宿主机和 fixture 拓扑，企业生产替换保持 `PARTIAL_NO_GO`。本轮 Run144 文档回写提交会产生新 SHA 和 Run145，Run144 结论不能迁移给 Run145。
 
-## 当前内容闭合基线（R645，Run143，2026-12-12）
+## 历史内容闭合基线（R645，Run143，2026-12-12）
 
 最新已读回并完成四件 Artifact 严格语义闭合的身份是 [`438378f884dca60a31ce63deac1329f8cbd59ae3`](https://github.com/enjay-s/XDuckDB/commit/438378f884dca60a31ce63deac1329f8cbd59ae3)，标题为 `Document Run142 artifact closeout`。Run143 [`48986924950`](https://github.com/enjay-s/XDuckDB/actions/runs/48986924950) 已冻结公开 HTML，五个 Job 均终态成功，`test` 时长 `27m3s`，`supply-chain` 时长 `14s`，`native-compose` 时长 `22m7s`，`final-image-supply-chain` 时长 `19m16s`，`java-reference` 时长 `1m17s`。冻结终态页 SHA256 为 `ff6224bd325d27e539a5066cf887b6769f4d6b9ebdcdc20abd75471d4ed7a67d`。
 
@@ -36,7 +51,7 @@ R645 结构化复算为 `ERROR_COUNT=0`、`PASS_RUN143_ARTIFACT_SEMANTIC_SCOPE`�
 
 因此 `438378f` / Run143 为 `PASS_LIMITED_SCOPE_RUN143_PUBLIC_CI_FOUR_ARTIFACT_AND_STRICT_SEMANTIC_RECHECK`。它仍只覆盖公开 GitHub Actions 单宿主机和 fixture 拓扑，企业生产替换保持 `PARTIAL_NO_GO`。本轮 Run143 文档回写提交会产生新 SHA 和 Run144，Run143 结论不能迁移给 Run144。
 
-## 当前内容闭合基线（R644，Run142，2026-12-12）
+## 历史内容闭合基线（R644，Run142，2026-12-12）
 
 Run142 / `4987d44d337c65c0b7ceaeb49f98718639385030` 保留为相邻严格闭合基线，标题为 `Document Run141 artifact closeout`。Run142 [`48983495165`](https://github.com/enjay-s/XDuckDB/actions/runs/48983495165) 已于 2026-12-12 22:34 CST 冻结公开 HTML，五个 Job 均终态成功，`test` 时长 `26m24s`，`supply-chain` 时长 `17s`，`native-compose` 时长 `22m04s`，`final-image-supply-chain` 时长 `23m15s`，`java-reference` 时长 `1m13s`。冻结终态页 SHA256 为 `4b0ca133b86ead25bfb7cc0ba8559be565b8227ec16277a27b3930d3f790cf07`。
 
