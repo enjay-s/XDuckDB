@@ -290,12 +290,17 @@ std::optional<BigintScanPlan> decode_grouped_aggregation(yyjson_val* root, yyjso
     }
     const auto keys = scan_symbols(grouping, "groupingKeys", true);
     const auto globals = array_field(grouping, "globalGroupingSets");
+    const auto pre_grouped = scan_symbols(node, "preGroupedSymbols", true);
+    // Run156 的 SINGLE 流式聚合会在 preGroupedSymbols 中按不同顺序回传全部分组键。
+    // 键集合相同即说明输入已经按完整分组键预分组；执行仍按本次绑定的键通道聚合。
+    const bool pre_grouped_all_keys = !pre_grouped.empty() && pre_grouped.size() == keys.size() &&
+        std::is_permutation(pre_grouped.begin(), pre_grouped.end(), keys.begin());
     const bool valid_globals = keys.empty() ? yyjson_arr_size(globals) == 1 &&
         yyjson_is_uint(yyjson_arr_get_first(globals)) && yyjson_get_uint(yyjson_arr_get_first(globals)) == 0
         : yyjson_arr_size(globals) == 0;
     if ((!raw_input && step != "FINAL") || uint_field(grouping, "groupingSetCount") != 1 ||
         !valid_globals ||
-        yyjson_arr_size(array_field(node, "preGroupedSymbols")) != 0 || present(node, "groupIdSymbol") ||
+        (!pre_grouped.empty() && !pre_grouped_all_keys) || present(node, "groupIdSymbol") ||
         (partial && (project || output_filter || output_exchange)) ||
         keys.size() + yyjson_obj_size(entries) > max_bigint_channels) {
         throw std::invalid_argument("Unsupported Trino grouped aggregation layout or step");
@@ -304,15 +309,13 @@ std::optional<BigintScanPlan> decode_grouped_aggregation(yyjson_val* root, yyjso
     BigintScanPlan plan;
     GroupedAggregationPlan grouped{};
     grouped.partial = partial || intermediate_only;
+    // SINGLE 可能是 Values 上的常量聚合，也可能是 Join 输出上的单阶段原始输入聚合。
+    // 后者仍按原始行输入绑定，不能把参数误当成已经生成的聚合状态。
     grouped.raw_input = single;
     std::array<ProjectionScope, 4> projection_scopes{};
     std::size_t projection_count = 0;
     std::vector<ScanSymbol> inputs;
-    if (single) {
-        if (string_field(source, "@type") != "values" ||
-            yyjson_arr_size(array_field(root, "partitionedSources")) != 0) {
-            throw std::invalid_argument("Expected a constant Trino Values input for SINGLE aggregation");
-        }
+    if (single && string_field(source, "@type") == "values") {
         inputs = scan_symbols(source, "outputSymbols");
         const auto values = array_field(source, "rows");
         const auto count = uint_field(source, "rowCount");
@@ -359,20 +362,28 @@ std::optional<BigintScanPlan> decode_grouped_aggregation(yyjson_val* root, yyjso
             read_projections();
         }
         const auto input_type = string_field(source, "@type");
+        if (single && input_type != "join" && input_type != "semiJoin") {
+            throw std::invalid_argument("Expected a Join or constant Values input for SINGLE aggregation");
+        }
         if (input_type == "join" && !scan_only) {
             inputs = join_outputs(source);
             bind_join(plan, root, source, inputs, catalog_id);
         } else if (input_type == "semiJoin" && !scan_only) {
             inputs = bind_null_aware_anti_join(plan, root, source, predicate, catalog_id);
             predicate = nullptr;
-        } else if (input_type == "aggregation" && allow_nested && string_field(source, "step") == "FINAL") {
+        } else if (input_type == "aggregation" && allow_nested &&
+                   (string_field(source, "step") == "FINAL" || string_field(source, "step") == "SINGLE")) {
+            const bool nested_single = string_field(source, "step") == "SINGLE";
             inputs = aggregate_outputs(source, false);
             auto inner = decode_grouped_aggregation(root, source, inputs, catalog_id, false, false, force_grouped);
             if (!inner || (!inner->grouped_aggregation) || (inner->remote_fragment.empty() && inner->joins.empty())) {
-                throw std::invalid_argument("Expected a grouped FINAL below PARTIAL aggregation");
+                throw std::invalid_argument("Expected a grouped FINAL or SINGLE below PARTIAL aggregation");
             }
             plan = std::move(*inner);
-            if (plan.joins.empty()) {
+            if (nested_single && !plan.joins.empty()) {
+                // SINGLE 是 Join 之后的单阶段原始布尔聚合，没有 PARTIAL/INTERMEDIATE 状态层。
+                plan.finalize_local_aggregation = std::move(plan.grouped_aggregation);
+            } else if (plan.joins.empty()) {
                 plan.upstream_aggregation = std::move(plan.grouped_aggregation);
             } else {
                 if (!plan.intermediate_aggregation) {
@@ -381,6 +392,9 @@ std::optional<BigintScanPlan> decode_grouped_aggregation(yyjson_val* root, yyjso
                 plan.finalize_local_aggregation = std::move(plan.grouped_aggregation);
             }
             plan.grouped_aggregation.reset();
+        } else if (single) {
+            // 上面的 Join/SemiJoin 分支已经绑定输入；其他节点必须继续 fail closed。
+            throw std::invalid_argument("Expected a Join input for raw SINGLE aggregation");
         } else {
             inputs = bind_aggregate_scan(plan, root, source, catalog_id);
             const auto handle = read_only_iceberg_handle(source, catalog_id);

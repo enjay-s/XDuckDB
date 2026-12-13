@@ -1,0 +1,906 @@
+{
+  "id": "2",
+  "root": {
+    "@type": "aggregation",
+    "id": "1731",
+    "source": {
+      "@type": "project",
+      "id": "857",
+      "source": {
+        "@type": "filter",
+        "id": "1377",
+        "source": {
+          "@type": "project",
+          "id": "1599",
+          "source": {
+            "@type": "aggregation",
+            "id": "291",
+            "source": {
+              "@type": "join",
+              "id": "334",
+              "type": "LEFT",
+              "left": {
+                "@type": "assignUniqueId",
+                "id": "333",
+                "source": {
+                  "@type": "project",
+                  "id": "346",
+                  "source": {
+                    "@type": "aggregation",
+                    "id": "301",
+                    "source": {
+                      "@type": "exchange",
+                      "id": "1742",
+                      "type": "REPARTITION",
+                      "scope": "LOCAL",
+                      "partitioningScheme": {
+                        "partitioning": {
+                          "handle": {
+                            "connectorHandle": {
+                              "@type": "system:io.trino.sql.planner.SystemPartitioningHandle",
+                              "partitioning": "FIXED",
+                              "function": "HASH"
+                            },
+                            "scaleWriters": false
+                          },
+                          "arguments": [
+                            {
+                              "expression": {
+                                "@type": "reference",
+                                "type": "bigint",
+                                "name": "suppkey_0"
+                              }
+                            },
+                            {
+                              "expression": {
+                                "@type": "reference",
+                                "type": "varchar",
+                                "name": "name"
+                              }
+                            },
+                            {
+                              "expression": {
+                                "@type": "reference",
+                                "type": "bigint",
+                                "name": "nationkey"
+                              }
+                            },
+                            {
+                              "expression": {
+                                "@type": "reference",
+                                "type": "bigint",
+                                "name": "orderkey_16"
+                              }
+                            },
+                            {
+                              "expression": {
+                                "@type": "reference",
+                                "type": "date",
+                                "name": "commitdate"
+                              }
+                            },
+                            {
+                              "expression": {
+                                "@type": "reference",
+                                "type": "date",
+                                "name": "receiptdate"
+                              }
+                            },
+                            {
+                              "expression": {
+                                "@type": "reference",
+                                "type": "varchar",
+                                "name": "orderstatus"
+                              }
+                            },
+                            {
+                              "expression": {
+                                "@type": "reference",
+                                "type": "varchar",
+                                "name": "name_11"
+                              }
+                            }
+                          ]
+                        },
+                        "outputLayout": [
+                          {
+                            "type": "bigint",
+                            "name": "suppkey_0"
+                          },
+                          {
+                            "type": "varchar",
+                            "name": "name"
+                          },
+                          {
+                            "type": "bigint",
+                            "name": "nationkey"
+                          },
+                          {
+                            "type": "bigint",
+                            "name": "orderkey_16"
+                          },
+                          {
+                            "type": "date",
+                            "name": "commitdate"
+                          },
+                          {
+                            "type": "date",
+                            "name": "receiptdate"
+                          },
+                          {
+                            "type": "varchar",
+                            "name": "orderstatus"
+                          },
+                          {
+                            "type": "varchar",
+                            "name": "name_11"
+                          },
+                          {
+                            "type": "bigint",
+                            "name": "unique_59"
+                          }
+                        ],
+                        "replicateNullsAndAny": false
+                      },
+                      "sources": [
+                        {
+                          "@type": "remoteSource",
+                          "id": "1748",
+                          "sourceFragmentIds": [
+                            "3"
+                          ],
+                          "outputs": [
+                            {
+                              "type": "bigint",
+                              "name": "suppkey_0"
+                            },
+                            {
+                              "type": "varchar",
+                              "name": "name"
+                            },
+                            {
+                              "type": "bigint",
+                              "name": "nationkey"
+                            },
+                            {
+                              "type": "bigint",
+                              "name": "orderkey_16"
+                            },
+                            {
+                              "type": "date",
+                              "name": "commitdate"
+                            },
+                            {
+                              "type": "date",
+                              "name": "receiptdate"
+                            },
+                            {
+                              "type": "varchar",
+                              "name": "orderstatus"
+                            },
+                            {
+                              "type": "varchar",
+                              "name": "name_11"
+                            },
+                            {
+                              "type": "bigint",
+                              "name": "unique_59"
+                            }
+                          ],
+                          "exchangeType": "REPARTITION",
+                          "retryPolicy": "NONE"
+                        }
+                      ],
+                      "inputs": [
+                        [
+                          {
+                            "type": "bigint",
+                            "name": "suppkey_0"
+                          },
+                          {
+                            "type": "varchar",
+                            "name": "name"
+                          },
+                          {
+                            "type": "bigint",
+                            "name": "nationkey"
+                          },
+                          {
+                            "type": "bigint",
+                            "name": "orderkey_16"
+                          },
+                          {
+                            "type": "date",
+                            "name": "commitdate"
+                          },
+                          {
+                            "type": "date",
+                            "name": "receiptdate"
+                          },
+                          {
+                            "type": "varchar",
+                            "name": "orderstatus"
+                          },
+                          {
+                            "type": "varchar",
+                            "name": "name_11"
+                          },
+                          {
+                            "type": "bigint",
+                            "name": "unique_59"
+                          }
+                        ]
+                      ]
+                    },
+                    "aggregations": {},
+                    "groupingSets": {
+                      "groupingKeys": [
+                        {
+                          "type": "bigint",
+                          "name": "suppkey_0"
+                        },
+                        {
+                          "type": "varchar",
+                          "name": "name"
+                        },
+                        {
+                          "type": "bigint",
+                          "name": "nationkey"
+                        },
+                        {
+                          "type": "bigint",
+                          "name": "orderkey_16"
+                        },
+                        {
+                          "type": "date",
+                          "name": "commitdate"
+                        },
+                        {
+                          "type": "date",
+                          "name": "receiptdate"
+                        },
+                        {
+                          "type": "varchar",
+                          "name": "orderstatus"
+                        },
+                        {
+                          "type": "varchar",
+                          "name": "name_11"
+                        },
+                        {
+                          "type": "bigint",
+                          "name": "unique_59"
+                        }
+                      ],
+                      "groupingSetCount": 1,
+                      "globalGroupingSets": []
+                    },
+                    "preGroupedSymbols": [],
+                    "step": "FINAL",
+                    "isInputReducingAggregation": false
+                  },
+                  "assignments": {
+                    "assignments": {
+                      "6|bigint|suppkey_0": {
+                        "@type": "reference",
+                        "type": "bigint",
+                        "name": "suppkey_0"
+                      },
+                      "7|varchar|name": {
+                        "@type": "reference",
+                        "type": "varchar",
+                        "name": "name"
+                      },
+                      "6|bigint|nationkey": {
+                        "@type": "reference",
+                        "type": "bigint",
+                        "name": "nationkey"
+                      },
+                      "6|bigint|orderkey_16": {
+                        "@type": "reference",
+                        "type": "bigint",
+                        "name": "orderkey_16"
+                      },
+                      "4|date|commitdate": {
+                        "@type": "reference",
+                        "type": "date",
+                        "name": "commitdate"
+                      },
+                      "4|date|receiptdate": {
+                        "@type": "reference",
+                        "type": "date",
+                        "name": "receiptdate"
+                      },
+                      "7|varchar|orderstatus": {
+                        "@type": "reference",
+                        "type": "varchar",
+                        "name": "orderstatus"
+                      },
+                      "7|varchar|name_11": {
+                        "@type": "reference",
+                        "type": "varchar",
+                        "name": "name_11"
+                      },
+                      "7|boolean|exists": {
+                        "@type": "constant",
+                        "type": "boolean",
+                        "valueAsBlock": "CQAAAEJJVF9BUlJBWQEAAAAAAQAAAAAAAAA="
+                      }
+                    }
+                  }
+                },
+                "idColumn": {
+                  "type": "bigint",
+                  "name": "unique"
+                }
+              },
+              "right": {
+                "@type": "exchange",
+                "id": "1608",
+                "type": "GATHER",
+                "scope": "LOCAL",
+                "partitioningScheme": {
+                  "partitioning": {
+                    "handle": {
+                      "connectorHandle": {
+                        "@type": "system:io.trino.sql.planner.SystemPartitioningHandle",
+                        "partitioning": "SINGLE",
+                        "function": "SINGLE"
+                      },
+                      "scaleWriters": false
+                    },
+                    "arguments": []
+                  },
+                  "outputLayout": [
+                    {
+                      "type": "boolean",
+                      "name": "subquerytrue_55"
+                    },
+                    {
+                      "type": "bigint",
+                      "name": "orderkey_36"
+                    },
+                    {
+                      "type": "bigint",
+                      "name": "suppkey_38"
+                    }
+                  ],
+                  "replicateNullsAndAny": false
+                },
+                "sources": [
+                  {
+                    "@type": "remoteSource",
+                    "id": "1334",
+                    "sourceFragmentIds": [
+                      "8"
+                    ],
+                    "outputs": [
+                      {
+                        "type": "boolean",
+                        "name": "subquerytrue_55"
+                      },
+                      {
+                        "type": "bigint",
+                        "name": "orderkey_36"
+                      },
+                      {
+                        "type": "bigint",
+                        "name": "suppkey_38"
+                      }
+                    ],
+                    "exchangeType": "REPLICATE",
+                    "retryPolicy": "NONE"
+                  }
+                ],
+                "inputs": [
+                  [
+                    {
+                      "type": "boolean",
+                      "name": "subquerytrue_55"
+                    },
+                    {
+                      "type": "bigint",
+                      "name": "orderkey_36"
+                    },
+                    {
+                      "type": "bigint",
+                      "name": "suppkey_38"
+                    }
+                  ]
+                ]
+              },
+              "criteria": [
+                {
+                  "left": {
+                    "type": "bigint",
+                    "name": "orderkey_16"
+                  },
+                  "right": {
+                    "type": "bigint",
+                    "name": "orderkey_36"
+                  }
+                }
+              ],
+              "leftOutputSymbols": [
+                {
+                  "type": "bigint",
+                  "name": "suppkey_0"
+                },
+                {
+                  "type": "varchar",
+                  "name": "name"
+                },
+                {
+                  "type": "bigint",
+                  "name": "nationkey"
+                },
+                {
+                  "type": "bigint",
+                  "name": "orderkey_16"
+                },
+                {
+                  "type": "date",
+                  "name": "commitdate"
+                },
+                {
+                  "type": "date",
+                  "name": "receiptdate"
+                },
+                {
+                  "type": "varchar",
+                  "name": "orderstatus"
+                },
+                {
+                  "type": "varchar",
+                  "name": "name_11"
+                },
+                {
+                  "type": "boolean",
+                  "name": "exists"
+                },
+                {
+                  "type": "bigint",
+                  "name": "unique"
+                }
+              ],
+              "rightOutputSymbols": [
+                {
+                  "type": "boolean",
+                  "name": "subquerytrue_55"
+                }
+              ],
+              "maySkipOutputDuplicates": false,
+              "filter": {
+                "@type": "call",
+                "function": {
+                  "signature": {
+                    "name": {
+                      "catalogName": "system",
+                      "schemaName": "builtin",
+                      "functionName": "$not"
+                    },
+                    "returnType": "boolean",
+                    "argumentTypes": [
+                      "boolean"
+                    ]
+                  },
+                  "catalogHandle": "system:normal:system",
+                  "functionId": "$not(boolean):boolean",
+                  "functionKind": "SCALAR",
+                  "deterministic": true,
+                  "neverFails": true,
+                  "functionNullability": {
+                    "returnNullable": false,
+                    "argumentNullable": [
+                      false
+                    ]
+                  },
+                  "typeDependencies": {},
+                  "functionDependencies": []
+                },
+                "arguments": [
+                  {
+                    "@type": "call",
+                    "function": {
+                      "signature": {
+                        "name": {
+                          "catalogName": "system",
+                          "schemaName": "builtin",
+                          "functionName": "$operator$equal"
+                        },
+                        "returnType": "boolean",
+                        "argumentTypes": [
+                          "bigint",
+                          "bigint"
+                        ]
+                      },
+                      "catalogHandle": "system:normal:system",
+                      "functionId": "$operator$equal<t:comparable>(t,t):boolean",
+                      "functionKind": "SCALAR",
+                      "deterministic": true,
+                      "neverFails": true,
+                      "functionNullability": {
+                        "returnNullable": true,
+                        "argumentNullable": [
+                          false,
+                          false
+                        ]
+                      },
+                      "typeDependencies": {},
+                      "functionDependencies": []
+                    },
+                    "arguments": [
+                      {
+                        "@type": "reference",
+                        "type": "bigint",
+                        "name": "suppkey_38"
+                      },
+                      {
+                        "@type": "reference",
+                        "type": "bigint",
+                        "name": "suppkey_0"
+                      }
+                    ]
+                  }
+                ]
+              },
+              "distributionType": "REPLICATED",
+              "dynamicFilters": {}
+            },
+            "aggregations": {
+              "7|boolean|aggrbool": {
+                "resolvedFunction": {
+                  "signature": {
+                    "name": {
+                      "catalogName": "system",
+                      "schemaName": "builtin",
+                      "functionName": "bool_or"
+                    },
+                    "returnType": "boolean",
+                    "argumentTypes": [
+                      "boolean"
+                    ]
+                  },
+                  "catalogHandle": "system:normal:system",
+                  "functionId": "bool_or(boolean):boolean",
+                  "functionKind": "AGGREGATE",
+                  "deterministic": true,
+                  "neverFails": false,
+                  "functionNullability": {
+                    "returnNullable": true,
+                    "argumentNullable": [
+                      false
+                    ]
+                  },
+                  "typeDependencies": {},
+                  "functionDependencies": []
+                },
+                "arguments": [
+                  {
+                    "@type": "reference",
+                    "type": "boolean",
+                    "name": "subquerytrue_55"
+                  }
+                ],
+                "distinct": false
+              }
+            },
+            "groupingSets": {
+              "groupingKeys": [
+                {
+                  "type": "bigint",
+                  "name": "suppkey_0"
+                },
+                {
+                  "type": "varchar",
+                  "name": "name"
+                },
+                {
+                  "type": "bigint",
+                  "name": "nationkey"
+                },
+                {
+                  "type": "bigint",
+                  "name": "orderkey_16"
+                },
+                {
+                  "type": "date",
+                  "name": "commitdate"
+                },
+                {
+                  "type": "date",
+                  "name": "receiptdate"
+                },
+                {
+                  "type": "varchar",
+                  "name": "orderstatus"
+                },
+                {
+                  "type": "varchar",
+                  "name": "name_11"
+                },
+                {
+                  "type": "boolean",
+                  "name": "exists"
+                },
+                {
+                  "type": "bigint",
+                  "name": "unique"
+                }
+              ],
+              "groupingSetCount": 1,
+              "globalGroupingSets": []
+            },
+            "preGroupedSymbols": [
+              {
+                "type": "bigint",
+                "name": "suppkey_0"
+              },
+              {
+                "type": "varchar",
+                "name": "name"
+              },
+              {
+                "type": "bigint",
+                "name": "nationkey"
+              },
+              {
+                "type": "bigint",
+                "name": "orderkey_16"
+              },
+              {
+                "type": "date",
+                "name": "commitdate"
+              },
+              {
+                "type": "date",
+                "name": "receiptdate"
+              },
+              {
+                "type": "varchar",
+                "name": "orderstatus"
+              },
+              {
+                "type": "varchar",
+                "name": "name_11"
+              },
+              {
+                "type": "boolean",
+                "name": "exists"
+              },
+              {
+                "type": "bigint",
+                "name": "unique"
+              }
+            ],
+            "step": "SINGLE",
+            "isInputReducingAggregation": false
+          },
+          "assignments": {
+            "assignments": {
+              "7|varchar|name": {
+                "@type": "reference",
+                "type": "varchar",
+                "name": "name"
+              },
+              "7|boolean|aggrbool": {
+                "@type": "reference",
+                "type": "boolean",
+                "name": "aggrbool"
+              }
+            }
+          }
+        },
+        "predicate": {
+          "@type": "call",
+          "function": {
+            "signature": {
+              "name": {
+                "catalogName": "system",
+                "schemaName": "builtin",
+                "functionName": "$not"
+              },
+              "returnType": "boolean",
+              "argumentTypes": [
+                "boolean"
+              ]
+            },
+            "catalogHandle": "system:normal:system",
+            "functionId": "$not(boolean):boolean",
+            "functionKind": "SCALAR",
+            "deterministic": true,
+            "neverFails": true,
+            "functionNullability": {
+              "returnNullable": false,
+              "argumentNullable": [
+                false
+              ]
+            },
+            "typeDependencies": {},
+            "functionDependencies": []
+          },
+          "arguments": [
+            {
+              "@type": "coalesce",
+              "operands": [
+                {
+                  "@type": "reference",
+                  "type": "boolean",
+                  "name": "aggrbool"
+                },
+                {
+                  "@type": "constant",
+                  "type": "boolean",
+                  "valueAsBlock": "CQAAAEJJVF9BUlJBWQEAAAAAAAAAAAAAAAA="
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "assignments": {
+        "assignments": {
+          "7|varchar|name": {
+            "@type": "reference",
+            "type": "varchar",
+            "name": "name"
+          }
+        }
+      }
+    },
+    "aggregations": {
+      "6|bigint|count_60": {
+        "resolvedFunction": {
+          "signature": {
+            "name": {
+              "catalogName": "system",
+              "schemaName": "builtin",
+              "functionName": "count"
+            },
+            "returnType": "bigint",
+            "argumentTypes": []
+          },
+          "catalogHandle": "system:normal:system",
+          "functionId": "count():bigint",
+          "functionKind": "AGGREGATE",
+          "deterministic": true,
+          "neverFails": false,
+          "functionNullability": {
+            "returnNullable": false,
+            "argumentNullable": []
+          },
+          "typeDependencies": {},
+          "functionDependencies": []
+        },
+        "arguments": [],
+        "distinct": false
+      }
+    },
+    "groupingSets": {
+      "groupingKeys": [
+        {
+          "type": "varchar",
+          "name": "name"
+        }
+      ],
+      "groupingSetCount": 1,
+      "globalGroupingSets": []
+    },
+    "preGroupedSymbols": [],
+    "step": "PARTIAL",
+    "isInputReducingAggregation": true
+  },
+  "symbols": [
+    {
+      "type": "varchar",
+      "name": "name"
+    },
+    {
+      "type": "bigint",
+      "name": "count_60"
+    },
+    {
+      "type": "boolean",
+      "name": "aggrbool"
+    },
+    {
+      "type": "bigint",
+      "name": "suppkey_0"
+    },
+    {
+      "type": "bigint",
+      "name": "nationkey"
+    },
+    {
+      "type": "bigint",
+      "name": "orderkey_16"
+    },
+    {
+      "type": "date",
+      "name": "commitdate"
+    },
+    {
+      "type": "date",
+      "name": "receiptdate"
+    },
+    {
+      "type": "varchar",
+      "name": "orderstatus"
+    },
+    {
+      "type": "varchar",
+      "name": "name_11"
+    },
+    {
+      "type": "boolean",
+      "name": "exists"
+    },
+    {
+      "type": "bigint",
+      "name": "unique"
+    },
+    {
+      "type": "boolean",
+      "name": "subquerytrue_55"
+    },
+    {
+      "type": "bigint",
+      "name": "unique_59"
+    },
+    {
+      "type": "bigint",
+      "name": "orderkey_36"
+    },
+    {
+      "type": "bigint",
+      "name": "suppkey_38"
+    }
+  ],
+  "partitioning": {
+    "connectorHandle": {
+      "@type": "system:io.trino.sql.planner.SystemPartitioningHandle",
+      "partitioning": "FIXED",
+      "function": "HASH"
+    },
+    "scaleWriters": false
+  },
+  "partitionedSources": [],
+  "outputPartitioningScheme": {
+    "partitioning": {
+      "handle": {
+        "connectorHandle": {
+          "@type": "system:io.trino.sql.planner.SystemPartitioningHandle",
+          "partitioning": "FIXED",
+          "function": "HASH"
+        },
+        "scaleWriters": false
+      },
+      "arguments": [
+        {
+          "expression": {
+            "@type": "reference",
+            "type": "varchar",
+            "name": "name"
+          }
+        }
+      ]
+    },
+    "outputLayout": [
+      {
+        "type": "varchar",
+        "name": "name"
+      },
+      {
+        "type": "bigint",
+        "name": "count_60"
+      }
+    ],
+    "replicateNullsAndAny": false,
+    "bucketToPartition": [
+      0,
+      1
+    ]
+  },
+  "activeCatalogs": [],
+  "languageFunctions": {}
+}

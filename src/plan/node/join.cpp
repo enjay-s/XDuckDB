@@ -71,16 +71,23 @@ std::vector<ScanSymbol> join_outputs(yyjson_val* join)
     return outputs;
 }
 
-// 解码 Join 类型、分布、等值条件、非等值 residual 和可选输入布局。
+// 解码 Join 类型、逻辑分布、物理输入布局、等值条件、非等值 residual 和可选输入布局。
 //
 // 所有 yyjson 指针都只在当前 TaskUpdate 文档存活期间使用，函数会把 node id、fragment id、
 // 类型和表达式复制进 BigintJoinPlan。local_left/right_input_layout 非空时表示调用方已经完成
 // 局部子树绑定，本函数不再重复解析对应 RemoteSource。residual 仅借用 JSON 节点；当左右都存在
 // filter 时，INNER 拒绝合并两个 residual，外连接则分别保留为 residual 与 match_filter。
+// partitioned_replicated 只用于“逻辑分布是 REPLICATED，但物理右侧已由 GATHER + REPLICATE
+// 单独交付”的 Run156 q21 形态；此时不得把左侧误判成广播侧，也不得要求右侧走 REPARTITION。
+// residual_left_layout/residual_right_layout 必须覆盖 residual 实际引用的全部物理列，包括未
+// 出现在 Join rightOutputSymbols 中的右侧列。
 BigintJoinPlan decode_join(yyjson_val* join, const std::vector<ScanSymbol>& output,
                           yyjson_val* left_input = nullptr, const std::vector<ScanSymbol>& left_input_layout = {},
                           yyjson_val* residual = nullptr, bool partitioned_local_input = false,
-                          const std::vector<ScanSymbol>& right_input_layout = {})
+                          const std::vector<ScanSymbol>& right_input_layout = {},
+                          bool left_broadcast = false, bool partitioned_replicated = false,
+                          const std::vector<ScanSymbol>& residual_left_layout = {},
+                          const std::vector<ScanSymbol>& residual_right_layout = {})
 {
     const bool local_left = left_input != nullptr;
     require_empty_object(join, "dynamicFilters");
@@ -93,10 +100,15 @@ BigintJoinPlan decode_join(yyjson_val* join, const std::vector<ScanSymbol>& outp
     else if (type == "FULL") kind = Kind::full;
     else throw std::invalid_argument("Unsupported Trino join type");
 
-    const bool replicated = local_left && !partitioned_local_input;
-    // 保留右侧未匹配行的 Join 必须分区，避免每个消费者重复输出广播侧的行。
-    if (string_field(join, "distributionType") != (replicated ? "REPLICATED" : "PARTITIONED") ||
-        (replicated && (kind == Kind::right || kind == Kind::full)) ||
+    const bool replicated = left_broadcast || (local_left && !partitioned_local_input);
+    const bool logical_replicated = string_field(join, "distributionType") == "REPLICATED";
+    // Run156 的代价模型在 LEFT/REPLICATED 下发现 UniqueId 探测侧已按 Join 键分区，
+    // 因而保留分区交换而没有插入广播。这里仍校验逻辑分布和外连接安全性。
+    const std::string_view expected_distribution = replicated ? "REPLICATED" : "PARTITIONED";
+    if ((!partitioned_replicated && string_field(join, "distributionType") != expected_distribution) ||
+        (partitioned_replicated && !logical_replicated) ||
+        (left_broadcast && (kind == Kind::right || kind == Kind::full)) ||
+        (!left_broadcast && replicated && !partitioned_replicated && (kind == Kind::right || kind == Kind::full)) ||
         present(join, "leftHashSymbol") || present(join, "rightHashSymbol") ||
         !yyjson_is_bool(property(join, "maySkipOutputDuplicates"))) {
         throw std::invalid_argument("Unsupported Trino equi-join distribution or filter");
@@ -134,7 +146,8 @@ BigintJoinPlan decode_join(yyjson_val* join, const std::vector<ScanSymbol>& outp
                                        distinct_keys.empty() ? left_keys : distinct_keys);
     auto right = property(join, "right");
     if (right_input_layout.empty()) {
-        right = join_remote(right, replicated ? "REPLICATE" : "REPARTITION", false, right_keys);
+        const bool replicate_right = !left_broadcast && replicated && !partitioned_replicated;
+        right = join_remote(right, replicate_right ? "REPLICATE" : "REPARTITION", false, right_keys);
     }
     const auto left_layout = local_left ? left_input_layout : scan_symbols(left, "outputs");
     const auto right_layout = right_input_layout.empty() ? scan_symbols(right, "outputs") : right_input_layout;
@@ -152,7 +165,8 @@ BigintJoinPlan decode_join(yyjson_val* join, const std::vector<ScanSymbol>& outp
     };
     BigintJoinPlan result{input(left, left_layout, left_keys, local_left),
         input(right, right_layout, right_keys, !right_input_layout.empty()), {}, kind};
-    result.right.broadcast = replicated && right_input_layout.empty();
+    result.left.broadcast = left_broadcast && left_input != nullptr;
+    result.right.broadcast = !left_broadcast && replicated && !partitioned_replicated && right_input_layout.empty();
     if (result.left.node.empty() || result.right.node.empty() || result.left.node == result.right.node ||
         (!local_left && result.left.fragment.empty()) || (right_input_layout.empty() && result.right.fragment.empty())) {
         throw std::invalid_argument("Expected two distinct join source nodes and valid fragments");
@@ -165,8 +179,9 @@ BigintJoinPlan decode_join(yyjson_val* join, const std::vector<ScanSymbol>& outp
         residual = property(join, "filter");
     }
     if (residual || present(join, "filter")) {
-        auto inputs = left_layout;
-        inputs.insert(inputs.end(), right_layout.begin(), right_layout.end());
+        auto inputs = residual_left_layout.empty() ? left_layout : residual_left_layout;
+        const auto& residual_right = residual_right_layout.empty() ? right_layout : residual_right_layout;
+        inputs.insert(inputs.end(), residual_right.begin(), residual_right.end());
         if (residual) result.filter = decode_expression(residual, "boolean", inputs);
         if (kind != Kind::inner && present(join, "filter")) {
             result.match_filter = decode_expression(property(join, "filter"), "boolean", inputs);
@@ -203,6 +218,78 @@ void bind_join(BigintScanPlan& plan, yyjson_val* root, yyjson_val* join,
     }
     auto left = property(join, "left");
     const auto right = property(join, "right");
+    if (string_field(left, "@type") == "assignUniqueId" && string_field(right, "@type") == "exchange") {
+        // Run156 的 q21 形态中，LEFT/REPLICATED 是逻辑分布。Trino 发现左侧 AssignUniqueId
+        // 子树已按 Join 键分区，因此实际采用分区探测 Join；右侧保留 GATHER + REPLICATE。
+        // 这里按真实 Exchange 和 RemoteSource 绑定，不能只凭 distributionType 广播右侧。
+        if (depth != 0 || string_field(join, "type") != "LEFT") {
+            throw std::invalid_argument("Unsupported left unique-id join shape");
+        }
+        const auto unique_symbol = read_symbol(property(left, "idColumn"));
+        if (unique_symbol.type != "bigint") {
+            throw std::invalid_argument("Trino AssignUniqueId must produce BIGINT");
+        }
+        const auto project = property(left, "source");
+        const auto aggregate = property(project, "source");
+        if (string_field(project, "@type") != "project" ||
+            string_field(aggregate, "@type") != "aggregation" ||
+            string_field(aggregate, "step") != "FINAL" ||
+            yyjson_obj_size(property(aggregate, "aggregations")) != 0) {
+            throw std::invalid_argument("Expected a reducing FINAL aggregation below left AssignUniqueId");
+        }
+        const auto assignments = property(property(project, "assignments"), "assignments");
+        yyjson_obj_iter assignment_iterator = yyjson_obj_iter_with(assignments);
+        while (const auto key = yyjson_obj_iter_next(&assignment_iterator)) {
+            const auto expression = yyjson_obj_iter_get_val(key);
+            if (string_field(expression, "@type") != "reference" &&
+                string_field(expression, "@type") != "constant") {
+                throw std::invalid_argument("Left UniqueId projection requires references or constants");
+            }
+        }
+
+        const auto criteria = array_field(join, "criteria");
+        std::vector<ScanSymbol> right_keys;
+        for (std::size_t index = 0; index < yyjson_arr_size(criteria); ++index) {
+            right_keys.push_back(read_symbol(property(yyjson_arr_get(criteria, index), "right")));
+        }
+        const auto right_layout = join_exchange_layout(right, right_keys, false);
+        const auto right_remote = only_element(right, "sources");
+        if (string_field(right_remote, "@type") != "remoteSource" ||
+            (string_field(right_remote, "exchangeType") != "REPLICATE" &&
+             string_field(right_remote, "exchangeType") != "REPARTITION") ||
+            string_field(right_remote, "retryPolicy") != "NONE" ||
+            present(right_remote, "orderingScheme") ||
+            scan_symbols(right_remote, "outputs") != right_layout) {
+            throw std::invalid_argument("Expected a verified remote source under left UniqueId join exchange");
+        }
+
+        const auto left_layout = scan_symbols(join, "leftOutputSymbols", true);
+        if (std::count(left_layout.begin(), left_layout.end(), unique_symbol) != 1) {
+            throw std::invalid_argument("Left Join output must contain exactly one AssignUniqueId symbol");
+        }
+        const auto aggregate_layout = aggregate_outputs(aggregate, false);
+        auto input = decode_grouped_aggregation(root, aggregate, aggregate_layout, catalog_id, false, false, true);
+        if (!input || input->source.empty() || input->remote_fragment.empty() || !input->grouped_aggregation) {
+            throw std::invalid_argument("Expected a remote reducing aggregation under left UniqueId");
+        }
+
+        auto binding = decode_join(join, outputs, left, left_layout, residual, true, right_layout,
+                                   false, true);
+        binding.left.node = input->source;
+        binding.left.fragment = input->remote_fragment;
+        binding.right.node = string_field(right_remote, "id");
+        binding.right.fragment = value_string(only_element(right_remote, "sourceFragmentIds"), "sourceFragmentIds");
+        binding.right.broadcast = string_field(right_remote, "exchangeType") == "REPLICATE";
+        if (binding.left.node == binding.right.node) {
+            throw std::invalid_argument("Trino join inputs cannot share a split source");
+        }
+
+        plan.upstream_aggregation = std::move(input->grouped_aggregation);
+        plan.aggregate_join_right = false;
+        plan.join_input_projection = bind_projection(assignments, left_layout, aggregate_layout, unique_symbol);
+        plan.joins.push_back(std::move(binding));
+        return;
+    }
     if (string_field(right, "@type") == "exchange") {
         const auto sources = array_field(right, "sources");
         const auto child = yyjson_arr_get_first(sources);
@@ -248,7 +335,7 @@ void bind_join(BigintScanPlan& plan, yyjson_val* root, yyjson_val* join,
                     throw std::invalid_argument("Trino local Join exchange changes channels");
                 }
             }
-            auto binding = decode_join(join, outputs, nullptr, {}, residual, false, right_layout);
+            auto binding = decode_join(join, outputs, nullptr, {}, residual, false, right_layout, false, true);
             if (binding.left.node == input->source) {
                 throw std::invalid_argument("Trino join inputs cannot share a split source");
             }

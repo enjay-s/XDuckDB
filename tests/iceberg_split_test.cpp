@@ -709,6 +709,118 @@ void streaming_right_join_local_aggregation(duckdb_connection connection)
     }
 }
 
+void streaming_left_unique_single_bool_or(duckdb_connection connection)
+{
+    using namespace xduckdb::protocol;
+    using namespace xduckdb::plan;
+    using namespace xduckdb::task;
+    using Op = ScalarExpression::Op;
+    using Kind = GroupedAggregationPlan::Aggregate::Kind;
+    const auto bigint = BlockType::long_array;
+    const auto text = BlockType::variable_width;
+    const auto integer = BlockType::int_array;
+    const auto boolean = BlockType::bit_array;
+
+    // 通道顺序与 Run156 q21 真实 Fragment 一致。右侧物理列保留 residual 使用的 suppkey_38。
+    BigintScanPlan fragment;
+    BigintJoinPlan join{
+        {"1748", "3", 10, {3}, {bigint, text, bigint, bigint, integer, integer, text, text, boolean, bigint}},
+        {"1334", "8", 3, {1}, {boolean, bigint, bigint}},
+        {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10}};
+    join.kind = BigintJoinPlan::Kind::left;
+    join.right.broadcast = true;
+    join.match_filter = ScalarExpression{Op::negate, 0, {}, 0, {{Op::equal, 0, {}, 0, {
+        {Op::input, 12}, {Op::input, 0}}}}};
+    fragment.joins.push_back(std::move(join));
+    fragment.aggregate_join_right = false;
+
+    GroupedAggregationPlan distinct{};
+    distinct.input_layout = {bigint, text, bigint, bigint, integer, integer, text, text, bigint};
+    distinct.keys = distinct.input_layout;
+    distinct.key_channels = {0, 1, 2, 3, 4, 5, 6, 7, 8};
+    distinct.outputs = {{bigint, 0, {}}, {text, 1, {}}, {bigint, 2, {}}, {bigint, 3, {}},
+                       {integer, 4, {}}, {integer, 5, {}}, {text, 6, {}}, {text, 7, {}},
+                       {bigint, 8, {}}};
+    fragment.upstream_aggregation = distinct;
+
+    GroupedAggregationPlan exists{};
+    exists.raw_input = true;
+    exists.input_layout = {bigint, text, bigint, bigint, integer, integer, text, text, boolean, bigint, boolean};
+    exists.keys = {bigint, text, bigint, bigint, integer, integer, text, text, boolean, bigint};
+    exists.key_channels = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9};
+    exists.aggregates = {{Kind::bool_or, ScalarExpression{Op::input, 10}, 0, boolean}};
+    exists.outputs = {{text, 1, {}}, {boolean, 10, {}}};
+    fragment.finalize_local_aggregation = exists;
+
+    GroupedAggregationPlan count{};
+    count.partial = true;
+    count.input_layout = {text, boolean};
+    count.keys = {text};
+    count.key_channels = {0};
+    count.aggregates = {{Kind::count, {}, 0, bigint}};
+    count.outputs = {{text, 0, {}}, {bigint, 1, {}}};
+    count.filter = ScalarExpression{Op::negate, 0, {}, 0, {{Op::coalesce, 0, {}, 0, {
+        {Op::input, 1}, ScalarExpression{Op::constant, 0, Int128{0, 0}}}}}};
+    fragment.grouped_aggregation = count;
+
+    require(!JoinPipelinePlan::bind(fragment, true, 123, true),
+            "The left UniqueId raw SINGLE chain must safely fall back to C++ join");
+
+    GroupedAggregation upstream(*fragment.upstream_aggregation, nullptr);
+    upstream.add(xduckdb::iceberg::ProjectedRows{{
+        BigintColumn{10, 10, 20, 30, 40, std::nullopt},
+        VarcharColumn{"same", "same", "two", "keep", "null-name", "none"},
+        BigintColumn{1, 1, 2, 3, 4, 5},
+        BigintColumn{100, 100, 200, 300, 400, 500},
+        Int32Column{1, 1, 2, 3, 4, 5}, Int32Column{6, 6, 7, 8, 9, 10},
+        VarcharColumn{"O", "O", "F", "F", "P", "P"},
+        VarcharColumn{"supplier", "supplier", "two", "keep", "null", "none"},
+        BigintColumn{9001, 9001, 9003, 9004, 9005, 9006}}, 6});
+
+    BigintJoin join_execution(connection, fragment.joins.front());
+    std::size_t unique_id = 1;
+    while (const auto rows = upstream.next(4096)) {
+        ProjectionPage projected;
+        for (std::size_t channel = 0; channel < 8; ++channel) {
+            projected.push_back(rows->columns[channel]);
+        }
+        projected.push_back(BooleanColumn(rows->count, false));
+        BigintColumn unique_ids;
+        for (std::size_t row = 0; row < rows->count; ++row) {
+            unique_ids.push_back(static_cast<std::int64_t>(unique_id++));
+        }
+        projected.push_back(std::move(unique_ids));
+        join_execution.append(true, std::move(projected));
+    }
+    join_execution.append(false, ProjectionPage{
+        BooleanColumn{true, false, false, true, true, std::nullopt},
+        BigintColumn{100, 100, 200, 300, 500, 500},
+        BigintColumn{1, 10, 99, 30, std::nullopt, 50}});
+
+    GroupedAggregation single(*fragment.finalize_local_aggregation, nullptr);
+    while (const auto rows = join_execution.next()) {
+        single.add(*rows);
+    }
+
+    GroupedAggregation outer(*fragment.grouped_aggregation, nullptr);
+    while (const auto rows = single.next(4096)) {
+        outer.add(*rows);
+    }
+    std::vector<std::pair<std::optional<std::string>, std::int64_t>> actual;
+    while (const auto rows = outer.next(4096)) {
+        const auto& names = std::get<VarcharColumn>(rows->columns[0]);
+        const auto& counts = std::get<BigintColumn>(rows->columns[1]);
+        for (std::size_t index = 0; index < rows->count; ++index) {
+            actual.emplace_back(names[index] ? std::optional<std::string>(*names[index]) : std::nullopt,
+                                counts[index].value());
+        }
+    }
+    std::sort(actual.begin(), actual.end());
+    require(actual == (std::vector<std::pair<std::optional<std::string>, std::int64_t>>{
+        {"keep", 1}, {"none", 1}, {"null-name", 1}, {"two", 1}}),
+        "Left UniqueId, outer join condition, bool_or and outer count changed q21 semantics");
+}
+
 void external_join()
 {
     using xduckdb::protocol::BigintColumn;
@@ -2152,6 +2264,7 @@ int main(int argc, char** argv)
         streaming_join_aggregation(connection);
         streaming_join_distinct(connection);
         streaming_right_join_local_aggregation(connection);
+        streaming_left_unique_single_bool_or(connection);
         streaming_join_with_final_having(connection);
         independent_remote_retry(connection);
     } catch (const std::exception& error) {

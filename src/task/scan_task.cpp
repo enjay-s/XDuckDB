@@ -278,6 +278,15 @@ ScanTask::ScanTask(_duckdb_connection* connection, std::string catalog_id, std::
         }
         finalize_local_aggregation_ = std::make_unique<GroupedAggregation>(*plan_.finalize_local_aggregation, database_);
     }
+    if (!plan_.intermediate_aggregation && plan_.finalize_local_aggregation &&
+        (!join_pipeline_plan_ || !join_pipeline_plan_->partial_aggregation)) {
+        // SINGLE 聚合直接消费 Join 原始行，之后进入外层 PARTIAL 聚合；该链没有
+        // PARTIAL/INTERMEDIATE 状态层，不能要求 intermediate_aggregation 存在。
+        if (!grouped_aggregation_) {
+            throw std::invalid_argument("Incomplete raw single aggregation pipeline");
+        }
+        finalize_local_aggregation_ = std::make_unique<GroupedAggregation>(*plan_.finalize_local_aggregation, database_);
+    }
     if (plan_.broadcast) {
         broadcast_.emplace(buffer_bytes);
     }
@@ -1080,6 +1089,8 @@ ScanState ScanTask::consume_join_output(const iceberg::ProjectedRows& rows)
     // 因为 rows 中的 VARCHAR 视图只在当前 DuckDB chunk 周期内有效。
     if (intermediate_aggregation_) {
         intermediate_aggregation_->add(rows);
+    } else if (finalize_local_aggregation_) {
+        finalize_local_aggregation_->add(rows);
     } else if (grouped_aggregation_) {
         grouped_aggregation_->add(rows);
     } else {
