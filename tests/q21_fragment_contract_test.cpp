@@ -77,6 +77,41 @@ void check_fragment3()
             "Run156 Fragment 3 must retain the scan and REPLICATE remote source identities");
 }
 
+void check_run157_right_partitioned_fragment2()
+{
+    const auto fragment = read_fixture("q21_run157_right_partitioned_fragment2.json");
+    const auto plan = xduckdb::plan::decode_bigint_scan_plan(fragment, "lake:normal:default");
+
+    require(plan.joins.size() == 1, "Run157 Fragment 2 must bind its RIGHT Join");
+    require(plan.grouped_aggregation && plan.grouped_aggregation->partial &&
+                plan.grouped_aggregation->keys.size() == 1,
+            "Run157 Fragment 2 must bind the outer PARTIAL count");
+    require(plan.intermediate_aggregation && plan.intermediate_aggregation->partial &&
+                plan.intermediate_aggregation->keys.size() == 10 &&
+                plan.intermediate_aggregation->aggregates.size() == 1 &&
+                plan.intermediate_aggregation->aggregates.front().kind ==
+                    xduckdb::plan::GroupedAggregationPlan::Aggregate::Kind::bool_or,
+            "Run157 Fragment 2 must bind the PARTIAL bool_or over the RIGHT Join");
+    require(plan.finalize_local_aggregation && !plan.finalize_local_aggregation->raw_input &&
+                plan.finalize_local_aggregation->keys.size() == 10 &&
+                plan.finalize_local_aggregation->aggregates.size() == 1 &&
+                plan.finalize_local_aggregation->aggregates.front().kind ==
+                    xduckdb::plan::GroupedAggregationPlan::Aggregate::Kind::bool_or,
+            "Run157 Fragment 2 must bind the FINAL bool_or of bool_or states");
+    require(plan.upstream_aggregation && plan.upstream_aggregation->keys.size() == 9 &&
+                plan.upstream_aggregation->aggregates.empty(),
+            "Run157 Fragment 2 must bind the right nine-key reducing aggregation");
+
+    const auto& join = plan.joins.front();
+    require(join.kind == xduckdb::plan::BigintJoinPlan::Kind::right &&
+                join.left.node == "1334" && join.left.fragment == "3" &&
+                join.right.node == "1754" && join.right.fragment == "4" &&
+                join.left.width == 3 && join.right.width == 10 && !join.right.broadcast,
+            "Run157 Fragment 2 must retain the partitioned UniqueId source identities");
+    require(plan.aggregate_join_right && plan.join_input_projection.size() == 10,
+            "Run157 Fragment 2 must project the right UniqueId probe channels");
+}
+
 void check_bucket_mapping_required()
 {
     auto fragment = read_fixture("q21_run156_fragment2.json");
@@ -98,6 +133,7 @@ int main()
     try {
         check_fragment2();
         check_fragment3();
+        check_run157_right_partitioned_fragment2();
         check_bucket_mapping_required();
     } catch (const std::exception& error) {
         std::cerr << "q21 fragment contract FAIL: " << error.what() << '\n';

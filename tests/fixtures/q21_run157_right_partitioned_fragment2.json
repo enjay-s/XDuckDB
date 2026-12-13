@@ -1,0 +1,2194 @@
+{
+    "id": "2",
+    "root": {
+        "@type": "aggregation",
+        "id": "1728",
+        "source": {
+            "@type": "project",
+            "id": "857",
+            "source": {
+                "@type": "filter",
+                "id": "1377",
+                "source": {
+                    "@type": "project",
+                    "id": "1599",
+                    "source": {
+                        "@type": "aggregation",
+                        "id": "291",
+                        "source": {
+                            "@type": "exchange",
+                            "id": "1739",
+                            "type": "REPARTITION",
+                            "scope": "LOCAL",
+                            "partitioningScheme": {
+                                "partitioning": {
+                                    "handle": {
+                                        "connectorHandle": {
+                                            "@type": "system:io.trino.sql.planner.SystemPartitioningHandle",
+                                            "partitioning": "FIXED",
+                                            "function": "HASH"
+                                        },
+                                        "scaleWriters": false
+                                    },
+                                    "arguments": [
+                                        {
+                                            "expression": {
+                                                "@type": "reference",
+                                                "type": "bigint",
+                                                "name": "suppkey_0"
+                                            }
+                                        },
+                                        {
+                                            "expression": {
+                                                "@type": "reference",
+                                                "type": "varchar",
+                                                "name": "name"
+                                            }
+                                        },
+                                        {
+                                            "expression": {
+                                                "@type": "reference",
+                                                "type": "bigint",
+                                                "name": "nationkey"
+                                            }
+                                        },
+                                        {
+                                            "expression": {
+                                                "@type": "reference",
+                                                "type": "bigint",
+                                                "name": "orderkey_16"
+                                            }
+                                        },
+                                        {
+                                            "expression": {
+                                                "@type": "reference",
+                                                "type": "date",
+                                                "name": "commitdate"
+                                            }
+                                        },
+                                        {
+                                            "expression": {
+                                                "@type": "reference",
+                                                "type": "date",
+                                                "name": "receiptdate"
+                                            }
+                                        },
+                                        {
+                                            "expression": {
+                                                "@type": "reference",
+                                                "type": "varchar",
+                                                "name": "orderstatus"
+                                            }
+                                        },
+                                        {
+                                            "expression": {
+                                                "@type": "reference",
+                                                "type": "varchar",
+                                                "name": "name_11"
+                                            }
+                                        },
+                                        {
+                                            "expression": {
+                                                "@type": "reference",
+                                                "type": "boolean",
+                                                "name": "exists"
+                                            }
+                                        },
+                                        {
+                                            "expression": {
+                                                "@type": "reference",
+                                                "type": "bigint",
+                                                "name": "unique"
+                                            }
+                                        }
+                                    ]
+                                },
+                                "outputLayout": [
+                                    {
+                                        "type": "bigint",
+                                        "name": "suppkey_0"
+                                    },
+                                    {
+                                        "type": "varchar",
+                                        "name": "name"
+                                    },
+                                    {
+                                        "type": "bigint",
+                                        "name": "nationkey"
+                                    },
+                                    {
+                                        "type": "bigint",
+                                        "name": "orderkey_16"
+                                    },
+                                    {
+                                        "type": "date",
+                                        "name": "commitdate"
+                                    },
+                                    {
+                                        "type": "date",
+                                        "name": "receiptdate"
+                                    },
+                                    {
+                                        "type": "varchar",
+                                        "name": "orderstatus"
+                                    },
+                                    {
+                                        "type": "varchar",
+                                        "name": "name_11"
+                                    },
+                                    {
+                                        "type": "boolean",
+                                        "name": "exists"
+                                    },
+                                    {
+                                        "type": "bigint",
+                                        "name": "unique"
+                                    },
+                                    {
+                                        "type": "boolean",
+                                        "name": "bool_or"
+                                    }
+                                ],
+                                "replicateNullsAndAny": false
+                            },
+                            "sources": [
+                                {
+                                    "@type": "aggregation",
+                                    "id": "1737",
+                                    "source": {
+                                        "@type": "join",
+                                        "id": "334",
+                                        "type": "RIGHT",
+                                        "left": {
+                                            "@type": "remoteSource",
+                                            "id": "1334",
+                                            "sourceFragmentIds": [
+                                                "3"
+                                            ],
+                                            "outputs": [
+                                                {
+                                                    "type": "boolean",
+                                                    "name": "subquerytrue_55"
+                                                },
+                                                {
+                                                    "type": "bigint",
+                                                    "name": "orderkey_36"
+                                                },
+                                                {
+                                                    "type": "bigint",
+                                                    "name": "suppkey_38"
+                                                }
+                                            ],
+                                            "exchangeType": "REPARTITION",
+                                            "retryPolicy": "NONE"
+                                        },
+                                        "right": {
+                                            "@type": "exchange",
+                                            "id": "1608",
+                                            "type": "REPARTITION",
+                                            "scope": "LOCAL",
+                                            "partitioningScheme": {
+                                                "partitioning": {
+                                                    "handle": {
+                                                        "connectorHandle": {
+                                                            "@type": "system:io.trino.sql.planner.SystemPartitioningHandle",
+                                                            "partitioning": "FIXED",
+                                                            "function": "HASH"
+                                                        },
+                                                        "scaleWriters": false
+                                                    },
+                                                    "arguments": [
+                                                        {
+                                                            "expression": {
+                                                                "@type": "reference",
+                                                                "type": "bigint",
+                                                                "name": "orderkey_16"
+                                                            }
+                                                        }
+                                                    ]
+                                                },
+                                                "outputLayout": [
+                                                    {
+                                                        "type": "bigint",
+                                                        "name": "suppkey_0"
+                                                    },
+                                                    {
+                                                        "type": "varchar",
+                                                        "name": "name"
+                                                    },
+                                                    {
+                                                        "type": "bigint",
+                                                        "name": "nationkey"
+                                                    },
+                                                    {
+                                                        "type": "bigint",
+                                                        "name": "orderkey_16"
+                                                    },
+                                                    {
+                                                        "type": "date",
+                                                        "name": "commitdate"
+                                                    },
+                                                    {
+                                                        "type": "date",
+                                                        "name": "receiptdate"
+                                                    },
+                                                    {
+                                                        "type": "varchar",
+                                                        "name": "orderstatus"
+                                                    },
+                                                    {
+                                                        "type": "varchar",
+                                                        "name": "name_11"
+                                                    },
+                                                    {
+                                                        "type": "boolean",
+                                                        "name": "exists"
+                                                    },
+                                                    {
+                                                        "type": "bigint",
+                                                        "name": "unique"
+                                                    }
+                                                ],
+                                                "replicateNullsAndAny": false
+                                            },
+                                            "sources": [
+                                                {
+                                                    "@type": "assignUniqueId",
+                                                    "id": "333",
+                                                    "source": {
+                                                        "@type": "project",
+                                                        "id": "346",
+                                                        "source": {
+                                                            "@type": "aggregation",
+                                                            "id": "301",
+                                                            "source": {
+                                                                "@type": "exchange",
+                                                                "id": "1748",
+                                                                "type": "REPARTITION",
+                                                                "scope": "LOCAL",
+                                                                "partitioningScheme": {
+                                                                    "partitioning": {
+                                                                        "handle": {
+                                                                            "connectorHandle": {
+                                                                                "@type": "system:io.trino.sql.planner.SystemPartitioningHandle",
+                                                                                "partitioning": "FIXED",
+                                                                                "function": "HASH"
+                                                                            },
+                                                                            "scaleWriters": false
+                                                                        },
+                                                                        "arguments": [
+                                                                            {
+                                                                                "expression": {
+                                                                                    "@type": "reference",
+                                                                                    "type": "bigint",
+                                                                                    "name": "suppkey_0"
+                                                                                }
+                                                                            },
+                                                                            {
+                                                                                "expression": {
+                                                                                    "@type": "reference",
+                                                                                    "type": "varchar",
+                                                                                    "name": "name"
+                                                                                }
+                                                                            },
+                                                                            {
+                                                                                "expression": {
+                                                                                    "@type": "reference",
+                                                                                    "type": "bigint",
+                                                                                    "name": "nationkey"
+                                                                                }
+                                                                            },
+                                                                            {
+                                                                                "expression": {
+                                                                                    "@type": "reference",
+                                                                                    "type": "bigint",
+                                                                                    "name": "orderkey_16"
+                                                                                }
+                                                                            },
+                                                                            {
+                                                                                "expression": {
+                                                                                    "@type": "reference",
+                                                                                    "type": "date",
+                                                                                    "name": "commitdate"
+                                                                                }
+                                                                            },
+                                                                            {
+                                                                                "expression": {
+                                                                                    "@type": "reference",
+                                                                                    "type": "date",
+                                                                                    "name": "receiptdate"
+                                                                                }
+                                                                            },
+                                                                            {
+                                                                                "expression": {
+                                                                                    "@type": "reference",
+                                                                                    "type": "varchar",
+                                                                                    "name": "orderstatus"
+                                                                                }
+                                                                            },
+                                                                            {
+                                                                                "expression": {
+                                                                                    "@type": "reference",
+                                                                                    "type": "varchar",
+                                                                                    "name": "name_11"
+                                                                                }
+                                                                            },
+                                                                            {
+                                                                                "expression": {
+                                                                                    "@type": "reference",
+                                                                                    "type": "bigint",
+                                                                                    "name": "unique_59"
+                                                                                }
+                                                                            }
+                                                                        ]
+                                                                    },
+                                                                    "outputLayout": [
+                                                                        {
+                                                                            "type": "bigint",
+                                                                            "name": "suppkey_0"
+                                                                        },
+                                                                        {
+                                                                            "type": "varchar",
+                                                                            "name": "name"
+                                                                        },
+                                                                        {
+                                                                            "type": "bigint",
+                                                                            "name": "nationkey"
+                                                                        },
+                                                                        {
+                                                                            "type": "bigint",
+                                                                            "name": "orderkey_16"
+                                                                        },
+                                                                        {
+                                                                            "type": "date",
+                                                                            "name": "commitdate"
+                                                                        },
+                                                                        {
+                                                                            "type": "date",
+                                                                            "name": "receiptdate"
+                                                                        },
+                                                                        {
+                                                                            "type": "varchar",
+                                                                            "name": "orderstatus"
+                                                                        },
+                                                                        {
+                                                                            "type": "varchar",
+                                                                            "name": "name_11"
+                                                                        },
+                                                                        {
+                                                                            "type": "bigint",
+                                                                            "name": "unique_59"
+                                                                        }
+                                                                    ],
+                                                                    "replicateNullsAndAny": false
+                                                                },
+                                                                "sources": [
+                                                                    {
+                                                                        "@type": "remoteSource",
+                                                                        "id": "1754",
+                                                                        "sourceFragmentIds": [
+                                                                            "4"
+                                                                        ],
+                                                                        "outputs": [
+                                                                            {
+                                                                                "type": "bigint",
+                                                                                "name": "suppkey_0"
+                                                                            },
+                                                                            {
+                                                                                "type": "varchar",
+                                                                                "name": "name"
+                                                                            },
+                                                                            {
+                                                                                "type": "bigint",
+                                                                                "name": "nationkey"
+                                                                            },
+                                                                            {
+                                                                                "type": "bigint",
+                                                                                "name": "orderkey_16"
+                                                                            },
+                                                                            {
+                                                                                "type": "date",
+                                                                                "name": "commitdate"
+                                                                            },
+                                                                            {
+                                                                                "type": "date",
+                                                                                "name": "receiptdate"
+                                                                            },
+                                                                            {
+                                                                                "type": "varchar",
+                                                                                "name": "orderstatus"
+                                                                            },
+                                                                            {
+                                                                                "type": "varchar",
+                                                                                "name": "name_11"
+                                                                            },
+                                                                            {
+                                                                                "type": "bigint",
+                                                                                "name": "unique_59"
+                                                                            }
+                                                                        ],
+                                                                        "exchangeType": "REPARTITION",
+                                                                        "retryPolicy": "NONE"
+                                                                    }
+                                                                ],
+                                                                "inputs": [
+                                                                    [
+                                                                        {
+                                                                            "type": "bigint",
+                                                                            "name": "suppkey_0"
+                                                                        },
+                                                                        {
+                                                                            "type": "varchar",
+                                                                            "name": "name"
+                                                                        },
+                                                                        {
+                                                                            "type": "bigint",
+                                                                            "name": "nationkey"
+                                                                        },
+                                                                        {
+                                                                            "type": "bigint",
+                                                                            "name": "orderkey_16"
+                                                                        },
+                                                                        {
+                                                                            "type": "date",
+                                                                            "name": "commitdate"
+                                                                        },
+                                                                        {
+                                                                            "type": "date",
+                                                                            "name": "receiptdate"
+                                                                        },
+                                                                        {
+                                                                            "type": "varchar",
+                                                                            "name": "orderstatus"
+                                                                        },
+                                                                        {
+                                                                            "type": "varchar",
+                                                                            "name": "name_11"
+                                                                        },
+                                                                        {
+                                                                            "type": "bigint",
+                                                                            "name": "unique_59"
+                                                                        }
+                                                                    ]
+                                                                ]
+                                                            },
+                                                            "aggregations": {},
+                                                            "groupingSets": {
+                                                                "groupingKeys": [
+                                                                    {
+                                                                        "type": "bigint",
+                                                                        "name": "suppkey_0"
+                                                                    },
+                                                                    {
+                                                                        "type": "varchar",
+                                                                        "name": "name"
+                                                                    },
+                                                                    {
+                                                                        "type": "bigint",
+                                                                        "name": "nationkey"
+                                                                    },
+                                                                    {
+                                                                        "type": "bigint",
+                                                                        "name": "orderkey_16"
+                                                                    },
+                                                                    {
+                                                                        "type": "date",
+                                                                        "name": "commitdate"
+                                                                    },
+                                                                    {
+                                                                        "type": "date",
+                                                                        "name": "receiptdate"
+                                                                    },
+                                                                    {
+                                                                        "type": "varchar",
+                                                                        "name": "orderstatus"
+                                                                    },
+                                                                    {
+                                                                        "type": "varchar",
+                                                                        "name": "name_11"
+                                                                    },
+                                                                    {
+                                                                        "type": "bigint",
+                                                                        "name": "unique_59"
+                                                                    }
+                                                                ],
+                                                                "groupingSetCount": 1,
+                                                                "globalGroupingSets": []
+                                                            },
+                                                            "preGroupedSymbols": [],
+                                                            "step": "FINAL",
+                                                            "isInputReducingAggregation": false
+                                                        },
+                                                        "assignments": {
+                                                            "assignments": {
+                                                                "6|bigint|suppkey_0": {
+                                                                    "@type": "reference",
+                                                                    "type": "bigint",
+                                                                    "name": "suppkey_0"
+                                                                },
+                                                                "7|varchar|name": {
+                                                                    "@type": "reference",
+                                                                    "type": "varchar",
+                                                                    "name": "name"
+                                                                },
+                                                                "6|bigint|nationkey": {
+                                                                    "@type": "reference",
+                                                                    "type": "bigint",
+                                                                    "name": "nationkey"
+                                                                },
+                                                                "6|bigint|orderkey_16": {
+                                                                    "@type": "reference",
+                                                                    "type": "bigint",
+                                                                    "name": "orderkey_16"
+                                                                },
+                                                                "4|date|commitdate": {
+                                                                    "@type": "reference",
+                                                                    "type": "date",
+                                                                    "name": "commitdate"
+                                                                },
+                                                                "4|date|receiptdate": {
+                                                                    "@type": "reference",
+                                                                    "type": "date",
+                                                                    "name": "receiptdate"
+                                                                },
+                                                                "7|varchar|orderstatus": {
+                                                                    "@type": "reference",
+                                                                    "type": "varchar",
+                                                                    "name": "orderstatus"
+                                                                },
+                                                                "7|varchar|name_11": {
+                                                                    "@type": "reference",
+                                                                    "type": "varchar",
+                                                                    "name": "name_11"
+                                                                },
+                                                                "7|boolean|exists": {
+                                                                    "@type": "constant",
+                                                                    "type": "boolean",
+                                                                    "valueAsBlock": "CQAAAEJJVF9BUlJBWQEAAAAAAQAAAAAAAAA="
+                                                                }
+                                                            }
+                                                        }
+                                                    },
+                                                    "idColumn": {
+                                                        "type": "bigint",
+                                                        "name": "unique"
+                                                    }
+                                                }
+                                            ],
+                                            "inputs": [
+                                                [
+                                                    {
+                                                        "type": "bigint",
+                                                        "name": "suppkey_0"
+                                                    },
+                                                    {
+                                                        "type": "varchar",
+                                                        "name": "name"
+                                                    },
+                                                    {
+                                                        "type": "bigint",
+                                                        "name": "nationkey"
+                                                    },
+                                                    {
+                                                        "type": "bigint",
+                                                        "name": "orderkey_16"
+                                                    },
+                                                    {
+                                                        "type": "date",
+                                                        "name": "commitdate"
+                                                    },
+                                                    {
+                                                        "type": "date",
+                                                        "name": "receiptdate"
+                                                    },
+                                                    {
+                                                        "type": "varchar",
+                                                        "name": "orderstatus"
+                                                    },
+                                                    {
+                                                        "type": "varchar",
+                                                        "name": "name_11"
+                                                    },
+                                                    {
+                                                        "type": "boolean",
+                                                        "name": "exists"
+                                                    },
+                                                    {
+                                                        "type": "bigint",
+                                                        "name": "unique"
+                                                    }
+                                                ]
+                                            ]
+                                        },
+                                        "criteria": [
+                                            {
+                                                "left": {
+                                                    "type": "bigint",
+                                                    "name": "orderkey_36"
+                                                },
+                                                "right": {
+                                                    "type": "bigint",
+                                                    "name": "orderkey_16"
+                                                }
+                                            }
+                                        ],
+                                        "leftOutputSymbols": [
+                                            {
+                                                "type": "boolean",
+                                                "name": "subquerytrue_55"
+                                            }
+                                        ],
+                                        "rightOutputSymbols": [
+                                            {
+                                                "type": "bigint",
+                                                "name": "suppkey_0"
+                                            },
+                                            {
+                                                "type": "varchar",
+                                                "name": "name"
+                                            },
+                                            {
+                                                "type": "bigint",
+                                                "name": "nationkey"
+                                            },
+                                            {
+                                                "type": "bigint",
+                                                "name": "orderkey_16"
+                                            },
+                                            {
+                                                "type": "date",
+                                                "name": "commitdate"
+                                            },
+                                            {
+                                                "type": "date",
+                                                "name": "receiptdate"
+                                            },
+                                            {
+                                                "type": "varchar",
+                                                "name": "orderstatus"
+                                            },
+                                            {
+                                                "type": "varchar",
+                                                "name": "name_11"
+                                            },
+                                            {
+                                                "type": "boolean",
+                                                "name": "exists"
+                                            },
+                                            {
+                                                "type": "bigint",
+                                                "name": "unique"
+                                            }
+                                        ],
+                                        "maySkipOutputDuplicates": false,
+                                        "filter": {
+                                            "@type": "call",
+                                            "function": {
+                                                "signature": {
+                                                    "name": {
+                                                        "catalogName": "system",
+                                                        "schemaName": "builtin",
+                                                        "functionName": "$not"
+                                                    },
+                                                    "returnType": "boolean",
+                                                    "argumentTypes": [
+                                                        "boolean"
+                                                    ]
+                                                },
+                                                "catalogHandle": "system:normal:system",
+                                                "functionId": "$not(boolean):boolean",
+                                                "functionKind": "SCALAR",
+                                                "deterministic": true,
+                                                "neverFails": true,
+                                                "functionNullability": {
+                                                    "returnNullable": false,
+                                                    "argumentNullable": [
+                                                        false
+                                                    ]
+                                                },
+                                                "typeDependencies": {},
+                                                "functionDependencies": []
+                                            },
+                                            "arguments": [
+                                                {
+                                                    "@type": "call",
+                                                    "function": {
+                                                        "signature": {
+                                                            "name": {
+                                                                "catalogName": "system",
+                                                                "schemaName": "builtin",
+                                                                "functionName": "$operator$equal"
+                                                            },
+                                                            "returnType": "boolean",
+                                                            "argumentTypes": [
+                                                                "bigint",
+                                                                "bigint"
+                                                            ]
+                                                        },
+                                                        "catalogHandle": "system:normal:system",
+                                                        "functionId": "$operator$equal<t:comparable>(t,t):boolean",
+                                                        "functionKind": "SCALAR",
+                                                        "deterministic": true,
+                                                        "neverFails": true,
+                                                        "functionNullability": {
+                                                            "returnNullable": true,
+                                                            "argumentNullable": [
+                                                                false,
+                                                                false
+                                                            ]
+                                                        },
+                                                        "typeDependencies": {},
+                                                        "functionDependencies": []
+                                                    },
+                                                    "arguments": [
+                                                        {
+                                                            "@type": "reference",
+                                                            "type": "bigint",
+                                                            "name": "suppkey_38"
+                                                        },
+                                                        {
+                                                            "@type": "reference",
+                                                            "type": "bigint",
+                                                            "name": "suppkey_0"
+                                                        }
+                                                    ]
+                                                }
+                                            ]
+                                        },
+                                        "distributionType": "PARTITIONED",
+                                        "spillable": true,
+                                        "dynamicFilters": {}
+                                    },
+                                    "aggregations": {
+                                        "7|boolean|bool_or": {
+                                            "resolvedFunction": {
+                                                "signature": {
+                                                    "name": {
+                                                        "catalogName": "system",
+                                                        "schemaName": "builtin",
+                                                        "functionName": "bool_or"
+                                                    },
+                                                    "returnType": "boolean",
+                                                    "argumentTypes": [
+                                                        "boolean"
+                                                    ]
+                                                },
+                                                "catalogHandle": "system:normal:system",
+                                                "functionId": "bool_or(boolean):boolean",
+                                                "functionKind": "AGGREGATE",
+                                                "deterministic": true,
+                                                "neverFails": false,
+                                                "functionNullability": {
+                                                    "returnNullable": true,
+                                                    "argumentNullable": [
+                                                        false
+                                                    ]
+                                                },
+                                                "typeDependencies": {},
+                                                "functionDependencies": []
+                                            },
+                                            "arguments": [
+                                                {
+                                                    "@type": "reference",
+                                                    "type": "boolean",
+                                                    "name": "subquerytrue_55"
+                                                }
+                                            ],
+                                            "distinct": false
+                                        }
+                                    },
+                                    "groupingSets": {
+                                        "groupingKeys": [
+                                            {
+                                                "type": "bigint",
+                                                "name": "suppkey_0"
+                                            },
+                                            {
+                                                "type": "varchar",
+                                                "name": "name"
+                                            },
+                                            {
+                                                "type": "bigint",
+                                                "name": "nationkey"
+                                            },
+                                            {
+                                                "type": "bigint",
+                                                "name": "orderkey_16"
+                                            },
+                                            {
+                                                "type": "date",
+                                                "name": "commitdate"
+                                            },
+                                            {
+                                                "type": "date",
+                                                "name": "receiptdate"
+                                            },
+                                            {
+                                                "type": "varchar",
+                                                "name": "orderstatus"
+                                            },
+                                            {
+                                                "type": "varchar",
+                                                "name": "name_11"
+                                            },
+                                            {
+                                                "type": "boolean",
+                                                "name": "exists"
+                                            },
+                                            {
+                                                "type": "bigint",
+                                                "name": "unique"
+                                            }
+                                        ],
+                                        "groupingSetCount": 1,
+                                        "globalGroupingSets": []
+                                    },
+                                    "preGroupedSymbols": [],
+                                    "step": "PARTIAL",
+                                    "isInputReducingAggregation": true
+                                }
+                            ],
+                            "inputs": [
+                                [
+                                    {
+                                        "type": "bigint",
+                                        "name": "suppkey_0"
+                                    },
+                                    {
+                                        "type": "varchar",
+                                        "name": "name"
+                                    },
+                                    {
+                                        "type": "bigint",
+                                        "name": "nationkey"
+                                    },
+                                    {
+                                        "type": "bigint",
+                                        "name": "orderkey_16"
+                                    },
+                                    {
+                                        "type": "date",
+                                        "name": "commitdate"
+                                    },
+                                    {
+                                        "type": "date",
+                                        "name": "receiptdate"
+                                    },
+                                    {
+                                        "type": "varchar",
+                                        "name": "orderstatus"
+                                    },
+                                    {
+                                        "type": "varchar",
+                                        "name": "name_11"
+                                    },
+                                    {
+                                        "type": "boolean",
+                                        "name": "exists"
+                                    },
+                                    {
+                                        "type": "bigint",
+                                        "name": "unique"
+                                    },
+                                    {
+                                        "type": "boolean",
+                                        "name": "bool_or"
+                                    }
+                                ]
+                            ]
+                        },
+                        "aggregations": {
+                            "7|boolean|aggrbool": {
+                                "resolvedFunction": {
+                                    "signature": {
+                                        "name": {
+                                            "catalogName": "system",
+                                            "schemaName": "builtin",
+                                            "functionName": "bool_or"
+                                        },
+                                        "returnType": "boolean",
+                                        "argumentTypes": [
+                                            "boolean"
+                                        ]
+                                    },
+                                    "catalogHandle": "system:normal:system",
+                                    "functionId": "bool_or(boolean):boolean",
+                                    "functionKind": "AGGREGATE",
+                                    "deterministic": true,
+                                    "neverFails": false,
+                                    "functionNullability": {
+                                        "returnNullable": true,
+                                        "argumentNullable": [
+                                            false
+                                        ]
+                                    },
+                                    "typeDependencies": {},
+                                    "functionDependencies": []
+                                },
+                                "arguments": [
+                                    {
+                                        "@type": "reference",
+                                        "type": "boolean",
+                                        "name": "bool_or"
+                                    }
+                                ],
+                                "distinct": false
+                            }
+                        },
+                        "groupingSets": {
+                            "groupingKeys": [
+                                {
+                                    "type": "bigint",
+                                    "name": "suppkey_0"
+                                },
+                                {
+                                    "type": "varchar",
+                                    "name": "name"
+                                },
+                                {
+                                    "type": "bigint",
+                                    "name": "nationkey"
+                                },
+                                {
+                                    "type": "bigint",
+                                    "name": "orderkey_16"
+                                },
+                                {
+                                    "type": "date",
+                                    "name": "commitdate"
+                                },
+                                {
+                                    "type": "date",
+                                    "name": "receiptdate"
+                                },
+                                {
+                                    "type": "varchar",
+                                    "name": "orderstatus"
+                                },
+                                {
+                                    "type": "varchar",
+                                    "name": "name_11"
+                                },
+                                {
+                                    "type": "boolean",
+                                    "name": "exists"
+                                },
+                                {
+                                    "type": "bigint",
+                                    "name": "unique"
+                                }
+                            ],
+                            "groupingSetCount": 1,
+                            "globalGroupingSets": []
+                        },
+                        "preGroupedSymbols": [],
+                        "step": "FINAL",
+                        "isInputReducingAggregation": false
+                    },
+                    "assignments": {
+                        "assignments": {
+                            "7|varchar|name": {
+                                "@type": "reference",
+                                "type": "varchar",
+                                "name": "name"
+                            },
+                            "7|boolean|aggrbool": {
+                                "@type": "reference",
+                                "type": "boolean",
+                                "name": "aggrbool"
+                            }
+                        }
+                    }
+                },
+                "predicate": {
+                    "@type": "call",
+                    "function": {
+                        "signature": {
+                            "name": {
+                                "catalogName": "system",
+                                "schemaName": "builtin",
+                                "functionName": "$not"
+                            },
+                            "returnType": "boolean",
+                            "argumentTypes": [
+                                "boolean"
+                            ]
+                        },
+                        "catalogHandle": "system:normal:system",
+                        "functionId": "$not(boolean):boolean",
+                        "functionKind": "SCALAR",
+                        "deterministic": true,
+                        "neverFails": true,
+                        "functionNullability": {
+                            "returnNullable": false,
+                            "argumentNullable": [
+                                false
+                            ]
+                        },
+                        "typeDependencies": {},
+                        "functionDependencies": []
+                    },
+                    "arguments": [
+                        {
+                            "@type": "coalesce",
+                            "operands": [
+                                {
+                                    "@type": "reference",
+                                    "type": "boolean",
+                                    "name": "aggrbool"
+                                },
+                                {
+                                    "@type": "constant",
+                                    "type": "boolean",
+                                    "valueAsBlock": "CQAAAEJJVF9BUlJBWQEAAAAAAAAAAAAAAAA="
+                                }
+                            ]
+                        }
+                    ]
+                }
+            },
+            "assignments": {
+                "assignments": {
+                    "7|varchar|name": {
+                        "@type": "reference",
+                        "type": "varchar",
+                        "name": "name"
+                    }
+                }
+            }
+        },
+        "aggregations": {
+            "6|bigint|count_60": {
+                "resolvedFunction": {
+                    "signature": {
+                        "name": {
+                            "catalogName": "system",
+                            "schemaName": "builtin",
+                            "functionName": "count"
+                        },
+                        "returnType": "bigint",
+                        "argumentTypes": []
+                    },
+                    "catalogHandle": "system:normal:system",
+                    "functionId": "count():bigint",
+                    "functionKind": "AGGREGATE",
+                    "deterministic": true,
+                    "neverFails": false,
+                    "functionNullability": {
+                        "returnNullable": false,
+                        "argumentNullable": []
+                    },
+                    "typeDependencies": {},
+                    "functionDependencies": []
+                },
+                "arguments": [],
+                "distinct": false
+            }
+        },
+        "groupingSets": {
+            "groupingKeys": [
+                {
+                    "type": "varchar",
+                    "name": "name"
+                }
+            ],
+            "groupingSetCount": 1,
+            "globalGroupingSets": []
+        },
+        "preGroupedSymbols": [],
+        "step": "PARTIAL",
+        "isInputReducingAggregation": true
+    },
+    "symbols": [
+        {
+            "type": "varchar",
+            "name": "name"
+        },
+        {
+            "type": "bigint",
+            "name": "count_60"
+        },
+        {
+            "type": "boolean",
+            "name": "aggrbool"
+        },
+        {
+            "type": "bigint",
+            "name": "suppkey_0"
+        },
+        {
+            "type": "bigint",
+            "name": "nationkey"
+        },
+        {
+            "type": "bigint",
+            "name": "orderkey_16"
+        },
+        {
+            "type": "date",
+            "name": "commitdate"
+        },
+        {
+            "type": "date",
+            "name": "receiptdate"
+        },
+        {
+            "type": "varchar",
+            "name": "orderstatus"
+        },
+        {
+            "type": "varchar",
+            "name": "name_11"
+        },
+        {
+            "type": "boolean",
+            "name": "exists"
+        },
+        {
+            "type": "bigint",
+            "name": "unique"
+        },
+        {
+            "type": "boolean",
+            "name": "bool_or"
+        },
+        {
+            "type": "boolean",
+            "name": "subquerytrue_55"
+        },
+        {
+            "type": "bigint",
+            "name": "orderkey_36"
+        },
+        {
+            "type": "bigint",
+            "name": "suppkey_38"
+        },
+        {
+            "type": "bigint",
+            "name": "unique_59"
+        }
+    ],
+    "partitioning": {
+        "connectorHandle": {
+            "@type": "system:io.trino.sql.planner.SystemPartitioningHandle",
+            "partitioning": "FIXED",
+            "function": "HASH"
+        },
+        "scaleWriters": false
+    },
+    "partitionedSources": [],
+    "outputPartitioningScheme": {
+        "partitioning": {
+            "handle": {
+                "connectorHandle": {
+                    "@type": "system:io.trino.sql.planner.SystemPartitioningHandle",
+                    "partitioning": "FIXED",
+                    "function": "HASH"
+                },
+                "scaleWriters": false
+            },
+            "arguments": [
+                {
+                    "expression": {
+                        "@type": "reference",
+                        "type": "varchar",
+                        "name": "name"
+                    }
+                }
+            ]
+        },
+        "outputLayout": [
+            {
+                "type": "varchar",
+                "name": "name"
+            },
+            {
+                "type": "bigint",
+                "name": "count_60"
+            }
+        ],
+        "replicateNullsAndAny": false,
+        "bucketToPartition": [
+            0,
+            1
+        ]
+    },
+    "statsAndCosts": {
+        "stats": {
+            "1728": {
+                "outputRowCount": 9147260.530364534,
+                "symbolStatistics": {
+                    "7|varchar|name": {
+                        "lowValue": "-Infinity",
+                        "highValue": "Infinity",
+                        "nullsFraction": 0.0,
+                        "averageRowSize": 1.24443,
+                        "distinctValuesCount": 4000.0
+                    }
+                }
+            },
+            "857": {
+                "outputRowCount": 9147260.530364534,
+                "symbolStatistics": {
+                    "7|varchar|name": {
+                        "lowValue": "-Infinity",
+                        "highValue": "Infinity",
+                        "nullsFraction": 0.0,
+                        "averageRowSize": 1.24443,
+                        "distinctValuesCount": 4000.0
+                    }
+                }
+            },
+            "1377": {
+                "outputRowCount": 9147260.530364534,
+                "symbolStatistics": {
+                    "7|varchar|name": {
+                        "lowValue": "-Infinity",
+                        "highValue": "Infinity",
+                        "nullsFraction": 0.0,
+                        "averageRowSize": 1.24443,
+                        "distinctValuesCount": 4000.0
+                    }
+                }
+            },
+            "1599": {
+                "outputRowCount": 10163622.811516149,
+                "symbolStatistics": {
+                    "7|varchar|name": {
+                        "lowValue": "-Infinity",
+                        "highValue": "Infinity",
+                        "nullsFraction": 0.0,
+                        "averageRowSize": 1.24443,
+                        "distinctValuesCount": 4000.0
+                    }
+                }
+            },
+            "291": {
+                "outputRowCount": 10163622.811516149,
+                "symbolStatistics": {
+                    "4|date|commitdate": {
+                        "lowValue": 8065.0,
+                        "highValue": 10530.0,
+                        "nullsFraction": 0.0,
+                        "averageRowSize": "NaN",
+                        "distinctValuesCount": 2466.0
+                    },
+                    "6|bigint|nationkey": {
+                        "lowValue": 0.0,
+                        "highValue": 24.0,
+                        "nullsFraction": 0.0,
+                        "averageRowSize": "NaN",
+                        "distinctValuesCount": 1.0
+                    },
+                    "6|bigint|unique": {
+                        "lowValue": "-Infinity",
+                        "highValue": "Infinity",
+                        "nullsFraction": 0.0,
+                        "averageRowSize": 8.0,
+                        "distinctValuesCount": 4985534.214419666
+                    },
+                    "7|varchar|name": {
+                        "lowValue": "-Infinity",
+                        "highValue": "Infinity",
+                        "nullsFraction": 0.0,
+                        "averageRowSize": 1.24443,
+                        "distinctValuesCount": 4000.0
+                    },
+                    "4|date|receiptdate": {
+                        "lowValue": 8065.0,
+                        "highValue": 10591.0,
+                        "nullsFraction": 0.0,
+                        "averageRowSize": "NaN",
+                        "distinctValuesCount": 2526.9890368050114
+                    },
+                    "6|bigint|suppkey_0": {
+                        "lowValue": 1.0,
+                        "highValue": 100000.0,
+                        "nullsFraction": 0.0,
+                        "averageRowSize": "NaN",
+                        "distinctValuesCount": 4000.0
+                    },
+                    "7|varchar|name_11": {
+                        "lowValue": "-Infinity",
+                        "highValue": "Infinity",
+                        "nullsFraction": 0.0,
+                        "averageRowSize": 20.92,
+                        "distinctValuesCount": 1.0
+                    },
+                    "7|varchar|orderstatus": {
+                        "lowValue": "-Infinity",
+                        "highValue": "Infinity",
+                        "nullsFraction": 0.0,
+                        "averageRowSize": 0.4149563333333333,
+                        "distinctValuesCount": 1.0
+                    },
+                    "6|bigint|orderkey_16": {
+                        "lowValue": 1.0,
+                        "highValue": 60000000.0,
+                        "nullsFraction": 0.0,
+                        "averageRowSize": "NaN",
+                        "distinctValuesCount": 1238569.5618796456
+                    },
+                    "7|boolean|exists": {
+                        "lowValue": 1.0,
+                        "highValue": 1.0,
+                        "nullsFraction": 0.0,
+                        "averageRowSize": "NaN",
+                        "distinctValuesCount": 1.0
+                    }
+                }
+            },
+            "1739": {
+                "outputRowCount": 10163622.811516149,
+                "symbolStatistics": {
+                    "4|date|commitdate": {
+                        "lowValue": 8065.0,
+                        "highValue": 10530.0,
+                        "nullsFraction": 0.0,
+                        "averageRowSize": "NaN",
+                        "distinctValuesCount": 2466.0
+                    },
+                    "6|bigint|nationkey": {
+                        "lowValue": 0.0,
+                        "highValue": 24.0,
+                        "nullsFraction": 0.0,
+                        "averageRowSize": "NaN",
+                        "distinctValuesCount": 1.0
+                    },
+                    "6|bigint|unique": {
+                        "lowValue": "-Infinity",
+                        "highValue": "Infinity",
+                        "nullsFraction": 0.0,
+                        "averageRowSize": 8.0,
+                        "distinctValuesCount": 4985534.214419666
+                    },
+                    "7|varchar|name": {
+                        "lowValue": "-Infinity",
+                        "highValue": "Infinity",
+                        "nullsFraction": 0.0,
+                        "averageRowSize": 1.24443,
+                        "distinctValuesCount": 4000.0
+                    },
+                    "4|date|receiptdate": {
+                        "lowValue": 8065.0,
+                        "highValue": 10591.0,
+                        "nullsFraction": 0.0,
+                        "averageRowSize": "NaN",
+                        "distinctValuesCount": 2526.9890368050114
+                    },
+                    "6|bigint|suppkey_0": {
+                        "lowValue": 1.0,
+                        "highValue": 100000.0,
+                        "nullsFraction": 0.0,
+                        "averageRowSize": "NaN",
+                        "distinctValuesCount": 4000.0
+                    },
+                    "7|varchar|name_11": {
+                        "lowValue": "-Infinity",
+                        "highValue": "Infinity",
+                        "nullsFraction": 0.0,
+                        "averageRowSize": 20.92,
+                        "distinctValuesCount": 1.0
+                    },
+                    "7|varchar|orderstatus": {
+                        "lowValue": "-Infinity",
+                        "highValue": "Infinity",
+                        "nullsFraction": 0.0,
+                        "averageRowSize": 0.4149563333333333,
+                        "distinctValuesCount": 1.0
+                    },
+                    "6|bigint|orderkey_16": {
+                        "lowValue": 1.0,
+                        "highValue": 60000000.0,
+                        "nullsFraction": 0.0,
+                        "averageRowSize": "NaN",
+                        "distinctValuesCount": 1238569.5618796456
+                    },
+                    "7|boolean|exists": {
+                        "lowValue": 1.0,
+                        "highValue": 1.0,
+                        "nullsFraction": 0.0,
+                        "averageRowSize": "NaN",
+                        "distinctValuesCount": 1.0
+                    }
+                }
+            },
+            "1737": {
+                "outputRowCount": 10163622.811516149,
+                "symbolStatistics": {
+                    "4|date|commitdate": {
+                        "lowValue": 8065.0,
+                        "highValue": 10530.0,
+                        "nullsFraction": 0.0,
+                        "averageRowSize": "NaN",
+                        "distinctValuesCount": 2466.0
+                    },
+                    "6|bigint|nationkey": {
+                        "lowValue": 0.0,
+                        "highValue": 24.0,
+                        "nullsFraction": 0.0,
+                        "averageRowSize": "NaN",
+                        "distinctValuesCount": 1.0
+                    },
+                    "6|bigint|unique": {
+                        "lowValue": "-Infinity",
+                        "highValue": "Infinity",
+                        "nullsFraction": 0.0,
+                        "averageRowSize": 8.0,
+                        "distinctValuesCount": 4985534.214419666
+                    },
+                    "7|varchar|name": {
+                        "lowValue": "-Infinity",
+                        "highValue": "Infinity",
+                        "nullsFraction": 0.0,
+                        "averageRowSize": 1.24443,
+                        "distinctValuesCount": 4000.0
+                    },
+                    "4|date|receiptdate": {
+                        "lowValue": 8065.0,
+                        "highValue": 10591.0,
+                        "nullsFraction": 0.0,
+                        "averageRowSize": "NaN",
+                        "distinctValuesCount": 2526.9890368050114
+                    },
+                    "6|bigint|suppkey_0": {
+                        "lowValue": 1.0,
+                        "highValue": 100000.0,
+                        "nullsFraction": 0.0,
+                        "averageRowSize": "NaN",
+                        "distinctValuesCount": 4000.0
+                    },
+                    "7|varchar|name_11": {
+                        "lowValue": "-Infinity",
+                        "highValue": "Infinity",
+                        "nullsFraction": 0.0,
+                        "averageRowSize": 20.92,
+                        "distinctValuesCount": 1.0
+                    },
+                    "7|varchar|orderstatus": {
+                        "lowValue": "-Infinity",
+                        "highValue": "Infinity",
+                        "nullsFraction": 0.0,
+                        "averageRowSize": 0.4149563333333333,
+                        "distinctValuesCount": 1.0
+                    },
+                    "6|bigint|orderkey_16": {
+                        "lowValue": 1.0,
+                        "highValue": 60000000.0,
+                        "nullsFraction": 0.0,
+                        "averageRowSize": "NaN",
+                        "distinctValuesCount": 1238569.5618796456
+                    },
+                    "7|boolean|exists": {
+                        "lowValue": 1.0,
+                        "highValue": 1.0,
+                        "nullsFraction": 0.0,
+                        "averageRowSize": "NaN",
+                        "distinctValuesCount": 1.0
+                    }
+                }
+            },
+            "334": {
+                "outputRowCount": 10163622.811516149,
+                "symbolStatistics": {
+                    "4|date|commitdate": {
+                        "lowValue": 8065.0,
+                        "highValue": 10530.0,
+                        "nullsFraction": 0.0,
+                        "averageRowSize": "NaN",
+                        "distinctValuesCount": 2466.0
+                    },
+                    "6|bigint|nationkey": {
+                        "lowValue": 0.0,
+                        "highValue": 24.0,
+                        "nullsFraction": 0.0,
+                        "averageRowSize": "NaN",
+                        "distinctValuesCount": 1.0
+                    },
+                    "6|bigint|unique": {
+                        "lowValue": "-Infinity",
+                        "highValue": "Infinity",
+                        "nullsFraction": 0.0,
+                        "averageRowSize": 8.0,
+                        "distinctValuesCount": 4985534.214419666
+                    },
+                    "7|varchar|name": {
+                        "lowValue": "-Infinity",
+                        "highValue": "Infinity",
+                        "nullsFraction": 0.0,
+                        "averageRowSize": 1.24443,
+                        "distinctValuesCount": 4000.0
+                    },
+                    "4|date|receiptdate": {
+                        "lowValue": 8065.0,
+                        "highValue": 10591.0,
+                        "nullsFraction": 0.0,
+                        "averageRowSize": "NaN",
+                        "distinctValuesCount": 2526.9890368050114
+                    },
+                    "6|bigint|suppkey_0": {
+                        "lowValue": 1.0,
+                        "highValue": 100000.0,
+                        "nullsFraction": 0.0,
+                        "averageRowSize": "NaN",
+                        "distinctValuesCount": 4000.0
+                    },
+                    "7|varchar|name_11": {
+                        "lowValue": "-Infinity",
+                        "highValue": "Infinity",
+                        "nullsFraction": 0.0,
+                        "averageRowSize": 20.92,
+                        "distinctValuesCount": 1.0
+                    },
+                    "7|varchar|orderstatus": {
+                        "lowValue": "-Infinity",
+                        "highValue": "Infinity",
+                        "nullsFraction": 0.0,
+                        "averageRowSize": 0.4149563333333333,
+                        "distinctValuesCount": 1.0
+                    },
+                    "7|boolean|subquerytrue_55": {
+                        "lowValue": 1.0,
+                        "highValue": 1.0,
+                        "nullsFraction": 0.0,
+                        "averageRowSize": "NaN",
+                        "distinctValuesCount": 1.0
+                    },
+                    "6|bigint|orderkey_16": {
+                        "lowValue": 1.0,
+                        "highValue": 60000000.0,
+                        "nullsFraction": 0.0,
+                        "averageRowSize": "NaN",
+                        "distinctValuesCount": 1238569.5618796456
+                    },
+                    "7|boolean|exists": {
+                        "lowValue": 1.0,
+                        "highValue": 1.0,
+                        "nullsFraction": 0.0,
+                        "averageRowSize": "NaN",
+                        "distinctValuesCount": 1.0
+                    }
+                }
+            },
+            "1334": {
+                "outputRowCount": 30380563.14095536,
+                "symbolStatistics": {
+                    "6|bigint|suppkey_38": {
+                        "lowValue": 1.0,
+                        "highValue": 100000.0,
+                        "nullsFraction": 0.0,
+                        "averageRowSize": "NaN",
+                        "distinctValuesCount": 98115.0
+                    },
+                    "7|boolean|subquerytrue_55": {
+                        "lowValue": 1.0,
+                        "highValue": 1.0,
+                        "nullsFraction": 0.0,
+                        "averageRowSize": "NaN",
+                        "distinctValuesCount": 1.0
+                    },
+                    "6|bigint|orderkey_36": {
+                        "lowValue": 1.0,
+                        "highValue": 60000000.0,
+                        "nullsFraction": 0.0,
+                        "averageRowSize": "NaN",
+                        "distinctValuesCount": 14902343.0
+                    }
+                }
+            },
+            "1608": {
+                "outputRowCount": 4985534.214419666,
+                "symbolStatistics": {
+                    "4|date|commitdate": {
+                        "lowValue": 8065.0,
+                        "highValue": 10530.0,
+                        "nullsFraction": 0.0,
+                        "averageRowSize": "NaN",
+                        "distinctValuesCount": 2466.0
+                    },
+                    "6|bigint|nationkey": {
+                        "lowValue": 0.0,
+                        "highValue": 24.0,
+                        "nullsFraction": 0.0,
+                        "averageRowSize": "NaN",
+                        "distinctValuesCount": 1.0
+                    },
+                    "6|bigint|unique": {
+                        "lowValue": "-Infinity",
+                        "highValue": "Infinity",
+                        "nullsFraction": 0.0,
+                        "averageRowSize": 8.0,
+                        "distinctValuesCount": 4985534.214419666
+                    },
+                    "7|varchar|name": {
+                        "lowValue": "-Infinity",
+                        "highValue": "Infinity",
+                        "nullsFraction": 0.0,
+                        "averageRowSize": 1.24443,
+                        "distinctValuesCount": 4000.0
+                    },
+                    "4|date|receiptdate": {
+                        "lowValue": 8065.0,
+                        "highValue": 10591.0,
+                        "nullsFraction": 0.0,
+                        "averageRowSize": "NaN",
+                        "distinctValuesCount": 2526.9890368050114
+                    },
+                    "6|bigint|suppkey_0": {
+                        "lowValue": 1.0,
+                        "highValue": 100000.0,
+                        "nullsFraction": 0.0,
+                        "averageRowSize": "NaN",
+                        "distinctValuesCount": 4000.0
+                    },
+                    "7|varchar|name_11": {
+                        "lowValue": "-Infinity",
+                        "highValue": "Infinity",
+                        "nullsFraction": 0.0,
+                        "averageRowSize": 20.92,
+                        "distinctValuesCount": 1.0
+                    },
+                    "7|varchar|orderstatus": {
+                        "lowValue": "-Infinity",
+                        "highValue": "Infinity",
+                        "nullsFraction": 0.0,
+                        "averageRowSize": 0.4149563333333333,
+                        "distinctValuesCount": 1.0
+                    },
+                    "6|bigint|orderkey_16": {
+                        "lowValue": 1.0,
+                        "highValue": 60000000.0,
+                        "nullsFraction": 0.0,
+                        "averageRowSize": "NaN",
+                        "distinctValuesCount": 1238569.5618796456
+                    },
+                    "7|boolean|exists": {
+                        "lowValue": 1.0,
+                        "highValue": 1.0,
+                        "nullsFraction": 0.0,
+                        "averageRowSize": "NaN",
+                        "distinctValuesCount": 1.0
+                    }
+                }
+            },
+            "333": {
+                "outputRowCount": 4985534.214419666,
+                "symbolStatistics": {
+                    "4|date|commitdate": {
+                        "lowValue": 8065.0,
+                        "highValue": 10530.0,
+                        "nullsFraction": 0.0,
+                        "averageRowSize": "NaN",
+                        "distinctValuesCount": 2466.0
+                    },
+                    "6|bigint|nationkey": {
+                        "lowValue": 0.0,
+                        "highValue": 24.0,
+                        "nullsFraction": 0.0,
+                        "averageRowSize": "NaN",
+                        "distinctValuesCount": 1.0
+                    },
+                    "6|bigint|unique": {
+                        "lowValue": "-Infinity",
+                        "highValue": "Infinity",
+                        "nullsFraction": 0.0,
+                        "averageRowSize": 8.0,
+                        "distinctValuesCount": 4985534.214419666
+                    },
+                    "7|varchar|name": {
+                        "lowValue": "-Infinity",
+                        "highValue": "Infinity",
+                        "nullsFraction": 0.0,
+                        "averageRowSize": 1.24443,
+                        "distinctValuesCount": 4000.0
+                    },
+                    "4|date|receiptdate": {
+                        "lowValue": 8065.0,
+                        "highValue": 10591.0,
+                        "nullsFraction": 0.0,
+                        "averageRowSize": "NaN",
+                        "distinctValuesCount": 2526.9890368050114
+                    },
+                    "6|bigint|suppkey_0": {
+                        "lowValue": 1.0,
+                        "highValue": 100000.0,
+                        "nullsFraction": 0.0,
+                        "averageRowSize": "NaN",
+                        "distinctValuesCount": 4000.0
+                    },
+                    "7|varchar|name_11": {
+                        "lowValue": "-Infinity",
+                        "highValue": "Infinity",
+                        "nullsFraction": 0.0,
+                        "averageRowSize": 20.92,
+                        "distinctValuesCount": 1.0
+                    },
+                    "7|varchar|orderstatus": {
+                        "lowValue": "-Infinity",
+                        "highValue": "Infinity",
+                        "nullsFraction": 0.0,
+                        "averageRowSize": 0.4149563333333333,
+                        "distinctValuesCount": 1.0
+                    },
+                    "6|bigint|orderkey_16": {
+                        "lowValue": 1.0,
+                        "highValue": 60000000.0,
+                        "nullsFraction": 0.0,
+                        "averageRowSize": "NaN",
+                        "distinctValuesCount": 1238569.5618796456
+                    },
+                    "7|boolean|exists": {
+                        "lowValue": 1.0,
+                        "highValue": 1.0,
+                        "nullsFraction": 0.0,
+                        "averageRowSize": "NaN",
+                        "distinctValuesCount": 1.0
+                    }
+                }
+            },
+            "346": {
+                "outputRowCount": 4985534.214419666,
+                "symbolStatistics": {
+                    "4|date|commitdate": {
+                        "lowValue": 8065.0,
+                        "highValue": 10530.0,
+                        "nullsFraction": 0.0,
+                        "averageRowSize": "NaN",
+                        "distinctValuesCount": 2466.0
+                    },
+                    "6|bigint|nationkey": {
+                        "lowValue": 0.0,
+                        "highValue": 24.0,
+                        "nullsFraction": 0.0,
+                        "averageRowSize": "NaN",
+                        "distinctValuesCount": 1.0
+                    },
+                    "7|varchar|name": {
+                        "lowValue": "-Infinity",
+                        "highValue": "Infinity",
+                        "nullsFraction": 0.0,
+                        "averageRowSize": 1.24443,
+                        "distinctValuesCount": 4000.0
+                    },
+                    "4|date|receiptdate": {
+                        "lowValue": 8065.0,
+                        "highValue": 10591.0,
+                        "nullsFraction": 0.0,
+                        "averageRowSize": "NaN",
+                        "distinctValuesCount": 2526.9890368050114
+                    },
+                    "6|bigint|suppkey_0": {
+                        "lowValue": 1.0,
+                        "highValue": 100000.0,
+                        "nullsFraction": 0.0,
+                        "averageRowSize": "NaN",
+                        "distinctValuesCount": 4000.0
+                    },
+                    "7|varchar|name_11": {
+                        "lowValue": "-Infinity",
+                        "highValue": "Infinity",
+                        "nullsFraction": 0.0,
+                        "averageRowSize": 20.92,
+                        "distinctValuesCount": 1.0
+                    },
+                    "7|varchar|orderstatus": {
+                        "lowValue": "-Infinity",
+                        "highValue": "Infinity",
+                        "nullsFraction": 0.0,
+                        "averageRowSize": 0.4149563333333333,
+                        "distinctValuesCount": 1.0
+                    },
+                    "6|bigint|orderkey_16": {
+                        "lowValue": 1.0,
+                        "highValue": 60000000.0,
+                        "nullsFraction": 0.0,
+                        "averageRowSize": "NaN",
+                        "distinctValuesCount": 1238569.5618796456
+                    },
+                    "7|boolean|exists": {
+                        "lowValue": 1.0,
+                        "highValue": 1.0,
+                        "nullsFraction": 0.0,
+                        "averageRowSize": "NaN",
+                        "distinctValuesCount": 1.0
+                    }
+                }
+            },
+            "301": {
+                "outputRowCount": 4985534.214419666,
+                "symbolStatistics": {
+                    "4|date|commitdate": {
+                        "lowValue": 8065.0,
+                        "highValue": 10530.0,
+                        "nullsFraction": 0.0,
+                        "averageRowSize": "NaN",
+                        "distinctValuesCount": 2466.0
+                    },
+                    "6|bigint|nationkey": {
+                        "lowValue": 0.0,
+                        "highValue": 24.0,
+                        "nullsFraction": 0.0,
+                        "averageRowSize": "NaN",
+                        "distinctValuesCount": 1.0
+                    },
+                    "7|varchar|name": {
+                        "lowValue": "-Infinity",
+                        "highValue": "Infinity",
+                        "nullsFraction": 0.0,
+                        "averageRowSize": 1.24443,
+                        "distinctValuesCount": 4000.0
+                    },
+                    "6|bigint|unique_59": {
+                        "lowValue": "-Infinity",
+                        "highValue": "Infinity",
+                        "nullsFraction": 0.0,
+                        "averageRowSize": 8.0,
+                        "distinctValuesCount": 1238569.5618796456
+                    },
+                    "4|date|receiptdate": {
+                        "lowValue": 8065.0,
+                        "highValue": 10591.0,
+                        "nullsFraction": 0.0,
+                        "averageRowSize": "NaN",
+                        "distinctValuesCount": 2526.9890368050114
+                    },
+                    "6|bigint|suppkey_0": {
+                        "lowValue": 1.0,
+                        "highValue": 100000.0,
+                        "nullsFraction": 0.0,
+                        "averageRowSize": "NaN",
+                        "distinctValuesCount": 4000.0
+                    },
+                    "7|varchar|name_11": {
+                        "lowValue": "-Infinity",
+                        "highValue": "Infinity",
+                        "nullsFraction": 0.0,
+                        "averageRowSize": 20.92,
+                        "distinctValuesCount": 1.0
+                    },
+                    "7|varchar|orderstatus": {
+                        "lowValue": "-Infinity",
+                        "highValue": "Infinity",
+                        "nullsFraction": 0.0,
+                        "averageRowSize": 0.4149563333333333,
+                        "distinctValuesCount": 1.0
+                    },
+                    "6|bigint|orderkey_16": {
+                        "lowValue": 1.0,
+                        "highValue": 60000000.0,
+                        "nullsFraction": 0.0,
+                        "averageRowSize": "NaN",
+                        "distinctValuesCount": 1238569.5618796456
+                    }
+                }
+            },
+            "1748": {
+                "outputRowCount": 4985534.214419666,
+                "symbolStatistics": {
+                    "4|date|commitdate": {
+                        "lowValue": 8065.0,
+                        "highValue": 10530.0,
+                        "nullsFraction": 0.0,
+                        "averageRowSize": "NaN",
+                        "distinctValuesCount": 2466.0
+                    },
+                    "6|bigint|nationkey": {
+                        "lowValue": 0.0,
+                        "highValue": 24.0,
+                        "nullsFraction": 0.0,
+                        "averageRowSize": "NaN",
+                        "distinctValuesCount": 1.0
+                    },
+                    "7|varchar|name": {
+                        "lowValue": "-Infinity",
+                        "highValue": "Infinity",
+                        "nullsFraction": 0.0,
+                        "averageRowSize": 1.24443,
+                        "distinctValuesCount": 4000.0
+                    },
+                    "6|bigint|unique_59": {
+                        "lowValue": "-Infinity",
+                        "highValue": "Infinity",
+                        "nullsFraction": 0.0,
+                        "averageRowSize": 8.0,
+                        "distinctValuesCount": 1238569.5618796456
+                    },
+                    "4|date|receiptdate": {
+                        "lowValue": 8065.0,
+                        "highValue": 10591.0,
+                        "nullsFraction": 0.0,
+                        "averageRowSize": "NaN",
+                        "distinctValuesCount": 2526.9890368050114
+                    },
+                    "6|bigint|suppkey_0": {
+                        "lowValue": 1.0,
+                        "highValue": 100000.0,
+                        "nullsFraction": 0.0,
+                        "averageRowSize": "NaN",
+                        "distinctValuesCount": 4000.0
+                    },
+                    "7|varchar|name_11": {
+                        "lowValue": "-Infinity",
+                        "highValue": "Infinity",
+                        "nullsFraction": 0.0,
+                        "averageRowSize": 20.92,
+                        "distinctValuesCount": 1.0
+                    },
+                    "7|varchar|orderstatus": {
+                        "lowValue": "-Infinity",
+                        "highValue": "Infinity",
+                        "nullsFraction": 0.0,
+                        "averageRowSize": 0.4149563333333333,
+                        "distinctValuesCount": 1.0
+                    },
+                    "6|bigint|orderkey_16": {
+                        "lowValue": 1.0,
+                        "highValue": 60000000.0,
+                        "nullsFraction": 0.0,
+                        "averageRowSize": "NaN",
+                        "distinctValuesCount": 1238569.5618796456
+                    }
+                }
+            },
+            "1754": {
+                "outputRowCount": 4985534.214419666,
+                "symbolStatistics": {
+                    "4|date|commitdate": {
+                        "lowValue": 8065.0,
+                        "highValue": 10530.0,
+                        "nullsFraction": 0.0,
+                        "averageRowSize": "NaN",
+                        "distinctValuesCount": 2466.0
+                    },
+                    "6|bigint|nationkey": {
+                        "lowValue": 0.0,
+                        "highValue": 24.0,
+                        "nullsFraction": 0.0,
+                        "averageRowSize": "NaN",
+                        "distinctValuesCount": 1.0
+                    },
+                    "7|varchar|name": {
+                        "lowValue": "-Infinity",
+                        "highValue": "Infinity",
+                        "nullsFraction": 0.0,
+                        "averageRowSize": 1.24443,
+                        "distinctValuesCount": 4000.0
+                    },
+                    "6|bigint|unique_59": {
+                        "lowValue": "-Infinity",
+                        "highValue": "Infinity",
+                        "nullsFraction": 0.0,
+                        "averageRowSize": 8.0,
+                        "distinctValuesCount": 1238569.5618796456
+                    },
+                    "4|date|receiptdate": {
+                        "lowValue": 8065.0,
+                        "highValue": 10591.0,
+                        "nullsFraction": 0.0,
+                        "averageRowSize": "NaN",
+                        "distinctValuesCount": 2526.9890368050114
+                    },
+                    "6|bigint|suppkey_0": {
+                        "lowValue": 1.0,
+                        "highValue": 100000.0,
+                        "nullsFraction": 0.0,
+                        "averageRowSize": "NaN",
+                        "distinctValuesCount": 4000.0
+                    },
+                    "7|varchar|name_11": {
+                        "lowValue": "-Infinity",
+                        "highValue": "Infinity",
+                        "nullsFraction": 0.0,
+                        "averageRowSize": 20.92,
+                        "distinctValuesCount": 1.0
+                    },
+                    "7|varchar|orderstatus": {
+                        "lowValue": "-Infinity",
+                        "highValue": "Infinity",
+                        "nullsFraction": 0.0,
+                        "averageRowSize": 0.4149563333333333,
+                        "distinctValuesCount": 1.0
+                    },
+                    "6|bigint|orderkey_16": {
+                        "lowValue": 1.0,
+                        "highValue": 60000000.0,
+                        "nullsFraction": 0.0,
+                        "averageRowSize": "NaN",
+                        "distinctValuesCount": 1238569.5618796456
+                    }
+                }
+            }
+        },
+        "costs": {
+            "1728": {
+                "cpuCost": "NaN",
+                "maxMemory": "NaN",
+                "maxMemoryWhenOutputting": "NaN",
+                "networkCost": "NaN",
+                "rootNodeLocalCostEstimate": {
+                    "cpuCost": "NaN",
+                    "maxMemory": "NaN",
+                    "networkCost": "NaN"
+                }
+            },
+            "857": {
+                "cpuCost": "NaN",
+                "maxMemory": "NaN",
+                "maxMemoryWhenOutputting": 890123848.7560524,
+                "networkCost": "NaN",
+                "rootNodeLocalCostEstimate": {
+                    "cpuCost": 57119428.07362421,
+                    "maxMemory": 0.0,
+                    "networkCost": 0.0
+                }
+            },
+            "1377": {
+                "cpuCost": "NaN",
+                "maxMemory": "NaN",
+                "maxMemoryWhenOutputting": 890123848.7560524,
+                "networkCost": "NaN",
+                "rootNodeLocalCostEstimate": {
+                    "cpuCost": 83793276.81594808,
+                    "maxMemory": 0.0,
+                    "networkCost": 0.0
+                }
+            },
+            "1599": {
+                "cpuCost": "NaN",
+                "maxMemory": "NaN",
+                "maxMemoryWhenOutputting": 890123848.7560524,
+                "networkCost": "NaN",
+                "rootNodeLocalCostEstimate": {
+                    "cpuCost": 83793276.81594808,
+                    "maxMemory": 0.0,
+                    "networkCost": 0.0
+                }
+            },
+            "291": {
+                "cpuCost": "NaN",
+                "maxMemory": "NaN",
+                "maxMemoryWhenOutputting": 890123848.7560524,
+                "networkCost": "NaN",
+                "rootNodeLocalCostEstimate": {
+                    "cpuCost": 890123848.7560524,
+                    "maxMemory": 890123848.7560524,
+                    "networkCost": 0.0
+                }
+            },
+            "1739": {
+                "cpuCost": "NaN",
+                "maxMemory": "NaN",
+                "maxMemoryWhenOutputting": "NaN",
+                "networkCost": "NaN",
+                "rootNodeLocalCostEstimate": {
+                    "cpuCost": 890123848.7560524,
+                    "maxMemory": 0.0,
+                    "networkCost": 0.0
+                }
+            },
+            "1737": {
+                "cpuCost": "NaN",
+                "maxMemory": "NaN",
+                "maxMemoryWhenOutputting": "NaN",
+                "networkCost": "NaN",
+                "rootNodeLocalCostEstimate": {
+                    "cpuCost": "NaN",
+                    "maxMemory": "NaN",
+                    "networkCost": "NaN"
+                }
+            },
+            "334": {
+                "cpuCost": "NaN",
+                "maxMemory": "NaN",
+                "maxMemoryWhenOutputting": 426658958.61387205,
+                "networkCost": "NaN",
+                "rootNodeLocalCostEstimate": {
+                    "cpuCost": 1924394070.1890316,
+                    "maxMemory": 426658958.61387205,
+                    "networkCost": 0.0
+                }
+            },
+            "1334": {
+                "cpuCost": 5121291574.17541,
+                "maxMemory": 0.0,
+                "maxMemoryWhenOutputting": 0.0,
+                "networkCost": 607611262.819107,
+                "rootNodeLocalCostEstimate": {
+                    "cpuCost": 607611262.819107,
+                    "maxMemory": 0.0,
+                    "networkCost": 607611262.819107
+                }
+            },
+            "1608": {
+                "cpuCost": "NaN",
+                "maxMemory": "NaN",
+                "maxMemoryWhenOutputting": 416687890.1850327,
+                "networkCost": "NaN",
+                "rootNodeLocalCostEstimate": {
+                    "cpuCost": 426658958.61387205,
+                    "maxMemory": 0.0,
+                    "networkCost": 0.0
+                }
+            },
+            "333": {
+                "cpuCost": "NaN",
+                "maxMemory": "NaN",
+                "maxMemoryWhenOutputting": 416687890.1850327,
+                "networkCost": "NaN",
+                "rootNodeLocalCostEstimate": {
+                    "cpuCost": 44869807.92977699,
+                    "maxMemory": 0.0,
+                    "networkCost": 0.0
+                }
+            },
+            "346": {
+                "cpuCost": "NaN",
+                "maxMemory": "NaN",
+                "maxMemoryWhenOutputting": 416687890.1850327,
+                "networkCost": "NaN",
+                "rootNodeLocalCostEstimate": {
+                    "cpuCost": 381789150.6840951,
+                    "maxMemory": 0.0,
+                    "networkCost": 0.0
+                }
+            },
+            "301": {
+                "cpuCost": "NaN",
+                "maxMemory": "NaN",
+                "maxMemoryWhenOutputting": 416687890.1850327,
+                "networkCost": "NaN",
+                "rootNodeLocalCostEstimate": {
+                    "cpuCost": 416687890.1850327,
+                    "maxMemory": 416687890.1850327,
+                    "networkCost": 0.0
+                }
+            },
+            "1748": {
+                "cpuCost": "NaN",
+                "maxMemory": "NaN",
+                "maxMemoryWhenOutputting": "NaN",
+                "networkCost": "NaN",
+                "rootNodeLocalCostEstimate": {
+                    "cpuCost": 416687890.1850327,
+                    "maxMemory": 0.0,
+                    "networkCost": 0.0
+                }
+            },
+            "1754": {
+                "cpuCost": "NaN",
+                "maxMemory": "NaN",
+                "maxMemoryWhenOutputting": "NaN",
+                "networkCost": "NaN",
+                "rootNodeLocalCostEstimate": {
+                    "cpuCost": 416687890.1850327,
+                    "maxMemory": 0.0,
+                    "networkCost": 416687890.1850327
+                }
+            }
+        }
+    },
+    "activeCatalogs": [],
+    "languageFunctions": {},
+    "jsonRepresentation": "{\n  \"id\" : \"1728\",\n  \"name\" : \"Aggregate\",\n  \"descriptor\" : {\n    \"type\" : \"PARTIAL\",\n    \"keys\" : \"[name]\"\n  },\n  \"outputs\" : [ {\n    \"type\" : \"varchar\",\n    \"name\" : \"name\"\n  }, {\n    \"type\" : \"bigint\",\n    \"name\" : \"count_60\"\n  } ],\n  \"details\" : [ \"count_60 := count(*)\" ],\n  \"estimates\" : [ ],\n  \"children\" : [ {\n    \"id\" : \"857\",\n    \"name\" : \"FilterProject\",\n    \"descriptor\" : {\n      \"filterPredicate\" : \"$not(COALESCE(aggrbool, boolean 'false'))\"\n    },\n    \"outputs\" : [ {\n      \"type\" : \"varchar\",\n      \"name\" : \"name\"\n    } ],\n    \"details\" : [ ],\n    \"estimates\" : [ ],\n    \"children\" : [ {\n      \"id\" : \"1599\",\n      \"name\" : \"Project\",\n      \"descriptor\" : { },\n      \"outputs\" : [ {\n        \"type\" : \"varchar\",\n        \"name\" : \"name\"\n      }, {\n        \"type\" : \"boolean\",\n        \"name\" : \"aggrbool\"\n      } ],\n      \"details\" : [ ],\n      \"estimates\" : [ ],\n      \"children\" : [ {\n        \"id\" : \"291\",\n        \"name\" : \"Aggregate\",\n        \"descriptor\" : {\n          \"type\" : \"FINAL\",\n          \"keys\" : \"[suppkey_0, name, nationkey, orderkey_16, commitdate, receiptdate, orderstatus, name_11, exists, unique]\"\n        },\n        \"outputs\" : [ {\n          \"type\" : \"bigint\",\n          \"name\" : \"suppkey_0\"\n        }, {\n          \"type\" : \"varchar\",\n          \"name\" : \"name\"\n        }, {\n          \"type\" : \"bigint\",\n          \"name\" : \"nationkey\"\n        }, {\n          \"type\" : \"bigint\",\n          \"name\" : \"orderkey_16\"\n        }, {\n          \"type\" : \"date\",\n          \"name\" : \"commitdate\"\n        }, {\n          \"type\" : \"date\",\n          \"name\" : \"receiptdate\"\n        }, {\n          \"type\" : \"varchar\",\n          \"name\" : \"orderstatus\"\n        }, {\n          \"type\" : \"varchar\",\n          \"name\" : \"name_11\"\n        }, {\n          \"type\" : \"boolean\",\n          \"name\" : \"exists\"\n        }, {\n          \"type\" : \"bigint\",\n          \"name\" : \"unique\"\n        }, {\n          \"type\" : \"boolean\",\n          \"name\" : \"aggrbool\"\n        } ],\n        \"details\" : [ \"aggrbool := bool_or(bool_or)\" ],\n        \"estimates\" : [ ],\n        \"children\" : [ {\n          \"id\" : \"1739\",\n          \"name\" : \"LocalExchange\",\n          \"descriptor\" : {\n            \"partitioning\" : \"HASH\",\n            \"isReplicateNullsAndAny\" : \"\",\n            \"arguments\" : \"[suppkey_0::bigint, name::varchar, nationkey::bigint, orderkey_16::bigint, commitdate::date, receiptdate::date, orderstatus::varchar, name_11::varchar, exists::boolean, unique::bigint]\"\n          },\n          \"outputs\" : [ {\n            \"type\" : \"bigint\",\n            \"name\" : \"suppkey_0\"\n          }, {\n            \"type\" : \"varchar\",\n            \"name\" : \"name\"\n          }, {\n            \"type\" : \"bigint\",\n            \"name\" : \"nationkey\"\n          }, {\n            \"type\" : \"bigint\",\n            \"name\" : \"orderkey_16\"\n          }, {\n            \"type\" : \"date\",\n            \"name\" : \"commitdate\"\n          }, {\n            \"type\" : \"date\",\n            \"name\" : \"receiptdate\"\n          }, {\n            \"type\" : \"varchar\",\n            \"name\" : \"orderstatus\"\n          }, {\n            \"type\" : \"varchar\",\n            \"name\" : \"name_11\"\n          }, {\n            \"type\" : \"boolean\",\n            \"name\" : \"exists\"\n          }, {\n            \"type\" : \"bigint\",\n            \"name\" : \"unique\"\n          }, {\n            \"type\" : \"boolean\",\n            \"name\" : \"bool_or\"\n          } ],\n          \"details\" : [ ],\n          \"estimates\" : [ ],\n          \"children\" : [ {\n            \"id\" : \"1737\",\n            \"name\" : \"Aggregate\",\n            \"descriptor\" : {\n              \"type\" : \"PARTIAL\",\n              \"keys\" : \"[suppkey_0, name, nationkey, orderkey_16, commitdate, receiptdate, orderstatus, name_11, exists, unique]\"\n            },\n            \"outputs\" : [ {\n              \"type\" : \"bigint\",\n              \"name\" : \"suppkey_0\"\n            }, {\n              \"type\" : \"varchar\",\n              \"name\" : \"name\"\n            }, {\n              \"type\" : \"bigint\",\n              \"name\" : \"nationkey\"\n            }, {\n              \"type\" : \"bigint\",\n              \"name\" : \"orderkey_16\"\n            }, {\n              \"type\" : \"date\",\n              \"name\" : \"commitdate\"\n            }, {\n              \"type\" : \"date\",\n              \"name\" : \"receiptdate\"\n            }, {\n              \"type\" : \"varchar\",\n              \"name\" : \"orderstatus\"\n            }, {\n              \"type\" : \"varchar\",\n              \"name\" : \"name_11\"\n            }, {\n              \"type\" : \"boolean\",\n              \"name\" : \"exists\"\n            }, {\n              \"type\" : \"bigint\",\n              \"name\" : \"unique\"\n            }, {\n              \"type\" : \"boolean\",\n              \"name\" : \"bool_or\"\n            } ],\n            \"details\" : [ \"bool_or := bool_or(subquerytrue_55)\" ],\n            \"estimates\" : [ ],\n            \"children\" : [ {\n              \"id\" : \"334\",\n              \"name\" : \"RightJoin\",\n              \"descriptor\" : {\n                \"criteria\" : \"(orderkey_36 = orderkey_16)\",\n                \"filter\" : \"(suppkey_38 <> suppkey_0)\",\n                \"distribution\" : \"PARTITIONED\"\n              },\n              \"outputs\" : [ {\n                \"type\" : \"boolean\",\n                \"name\" : \"subquerytrue_55\"\n              }, {\n                \"type\" : \"bigint\",\n                \"name\" : \"suppkey_0\"\n              }, {\n                \"type\" : \"varchar\",\n                \"name\" : \"name\"\n              }, {\n                \"type\" : \"bigint\",\n                \"name\" : \"nationkey\"\n              }, {\n                \"type\" : \"bigint\",\n                \"name\" : \"orderkey_16\"\n              }, {\n                \"type\" : \"date\",\n                \"name\" : \"commitdate\"\n              }, {\n                \"type\" : \"date\",\n                \"name\" : \"receiptdate\"\n              }, {\n                \"type\" : \"varchar\",\n                \"name\" : \"orderstatus\"\n              }, {\n                \"type\" : \"varchar\",\n                \"name\" : \"name_11\"\n              }, {\n                \"type\" : \"boolean\",\n                \"name\" : \"exists\"\n              }, {\n                \"type\" : \"bigint\",\n                \"name\" : \"unique\"\n              } ],\n              \"details\" : [ \"Distribution: PARTITIONED\" ],\n              \"estimates\" : [ ],\n              \"children\" : [ {\n                \"id\" : \"1334\",\n                \"name\" : \"RemoteSource\",\n                \"descriptor\" : {\n                  \"sourceFragmentIds\" : \"[3]\"\n                },\n                \"outputs\" : [ {\n                  \"type\" : \"boolean\",\n                  \"name\" : \"subquerytrue_55\"\n                }, {\n                  \"type\" : \"bigint\",\n                  \"name\" : \"orderkey_36\"\n                }, {\n                  \"type\" : \"bigint\",\n                  \"name\" : \"suppkey_38\"\n                } ],\n                \"details\" : [ ],\n                \"estimates\" : [ ],\n                \"children\" : [ ]\n              }, {\n                \"id\" : \"1608\",\n                \"name\" : \"LocalExchange\",\n                \"descriptor\" : {\n                  \"partitioning\" : \"HASH\",\n                  \"isReplicateNullsAndAny\" : \"\",\n                  \"arguments\" : \"[orderkey_16::bigint]\"\n                },\n                \"outputs\" : [ {\n                  \"type\" : \"bigint\",\n                  \"name\" : \"suppkey_0\"\n                }, {\n                  \"type\" : \"varchar\",\n                  \"name\" : \"name\"\n                }, {\n                  \"type\" : \"bigint\",\n                  \"name\" : \"nationkey\"\n                }, {\n                  \"type\" : \"bigint\",\n                  \"name\" : \"orderkey_16\"\n                }, {\n                  \"type\" : \"date\",\n                  \"name\" : \"commitdate\"\n                }, {\n                  \"type\" : \"date\",\n                  \"name\" : \"receiptdate\"\n                }, {\n                  \"type\" : \"varchar\",\n                  \"name\" : \"orderstatus\"\n                }, {\n                  \"type\" : \"varchar\",\n                  \"name\" : \"name_11\"\n                }, {\n                  \"type\" : \"boolean\",\n                  \"name\" : \"exists\"\n                }, {\n                  \"type\" : \"bigint\",\n                  \"name\" : \"unique\"\n                } ],\n                \"details\" : [ ],\n                \"estimates\" : [ ],\n                \"children\" : [ {\n                  \"id\" : \"333\",\n                  \"name\" : \"AssignUniqueId\",\n                  \"descriptor\" : { },\n                  \"outputs\" : [ {\n                    \"type\" : \"bigint\",\n                    \"name\" : \"suppkey_0\"\n                  }, {\n                    \"type\" : \"varchar\",\n                    \"name\" : \"name\"\n                  }, {\n                    \"type\" : \"bigint\",\n                    \"name\" : \"nationkey\"\n                  }, {\n                    \"type\" : \"bigint\",\n                    \"name\" : \"orderkey_16\"\n                  }, {\n                    \"type\" : \"date\",\n                    \"name\" : \"commitdate\"\n                  }, {\n                    \"type\" : \"date\",\n                    \"name\" : \"receiptdate\"\n                  }, {\n                    \"type\" : \"varchar\",\n                    \"name\" : \"orderstatus\"\n                  }, {\n                    \"type\" : \"varchar\",\n                    \"name\" : \"name_11\"\n                  }, {\n                    \"type\" : \"boolean\",\n                    \"name\" : \"exists\"\n                  }, {\n                    \"type\" : \"bigint\",\n                    \"name\" : \"unique\"\n                  } ],\n                  \"details\" : [ ],\n                  \"estimates\" : [ ],\n                  \"children\" : [ {\n                    \"id\" : \"346\",\n                    \"name\" : \"Project\",\n                    \"descriptor\" : { },\n                    \"outputs\" : [ {\n                      \"type\" : \"bigint\",\n                      \"name\" : \"suppkey_0\"\n                    }, {\n                      \"type\" : \"varchar\",\n                      \"name\" : \"name\"\n                    }, {\n                      \"type\" : \"bigint\",\n                      \"name\" : \"nationkey\"\n                    }, {\n                      \"type\" : \"bigint\",\n                      \"name\" : \"orderkey_16\"\n                    }, {\n                      \"type\" : \"date\",\n                      \"name\" : \"commitdate\"\n                    }, {\n                      \"type\" : \"date\",\n                      \"name\" : \"receiptdate\"\n                    }, {\n                      \"type\" : \"varchar\",\n                      \"name\" : \"orderstatus\"\n                    }, {\n                      \"type\" : \"varchar\",\n                      \"name\" : \"name_11\"\n                    }, {\n                      \"type\" : \"boolean\",\n                      \"name\" : \"exists\"\n                    } ],\n                    \"details\" : [ \"exists := boolean 'true'\" ],\n                    \"estimates\" : [ ],\n                    \"children\" : [ {\n                      \"id\" : \"301\",\n                      \"name\" : \"Aggregate\",\n                      \"descriptor\" : {\n                        \"type\" : \"FINAL\",\n                        \"keys\" : \"[suppkey_0, name, nationkey, orderkey_16, commitdate, receiptdate, orderstatus, name_11, unique_59]\"\n                      },\n                      \"outputs\" : [ {\n                        \"type\" : \"bigint\",\n                        \"name\" : \"suppkey_0\"\n                      }, {\n                        \"type\" : \"varchar\",\n                        \"name\" : \"name\"\n                      }, {\n                        \"type\" : \"bigint\",\n                        \"name\" : \"nationkey\"\n                      }, {\n                        \"type\" : \"bigint\",\n                        \"name\" : \"orderkey_16\"\n                      }, {\n                        \"type\" : \"date\",\n                        \"name\" : \"commitdate\"\n                      }, {\n                        \"type\" : \"date\",\n                        \"name\" : \"receiptdate\"\n                      }, {\n                        \"type\" : \"varchar\",\n                        \"name\" : \"orderstatus\"\n                      }, {\n                        \"type\" : \"varchar\",\n                        \"name\" : \"name_11\"\n                      }, {\n                        \"type\" : \"bigint\",\n                        \"name\" : \"unique_59\"\n                      } ],\n                      \"details\" : [ ],\n                      \"estimates\" : [ ],\n                      \"children\" : [ {\n                        \"id\" : \"1748\",\n                        \"name\" : \"LocalExchange\",\n                        \"descriptor\" : {\n                          \"partitioning\" : \"HASH\",\n                          \"isReplicateNullsAndAny\" : \"\",\n                          \"arguments\" : \"[suppkey_0::bigint, name::varchar, nationkey::bigint, orderkey_16::bigint, commitdate::date, receiptdate::date, orderstatus::varchar, name_11::varchar, unique_59::bigint]\"\n                        },\n                        \"outputs\" : [ {\n                          \"type\" : \"bigint\",\n                          \"name\" : \"suppkey_0\"\n                        }, {\n                          \"type\" : \"varchar\",\n                          \"name\" : \"name\"\n                        }, {\n                          \"type\" : \"bigint\",\n                          \"name\" : \"nationkey\"\n                        }, {\n                          \"type\" : \"bigint\",\n                          \"name\" : \"orderkey_16\"\n                        }, {\n                          \"type\" : \"date\",\n                          \"name\" : \"commitdate\"\n                        }, {\n                          \"type\" : \"date\",\n                          \"name\" : \"receiptdate\"\n                        }, {\n                          \"type\" : \"varchar\",\n                          \"name\" : \"orderstatus\"\n                        }, {\n                          \"type\" : \"varchar\",\n                          \"name\" : \"name_11\"\n                        }, {\n                          \"type\" : \"bigint\",\n                          \"name\" : \"unique_59\"\n                        } ],\n                        \"details\" : [ ],\n                        \"estimates\" : [ ],\n                        \"children\" : [ {\n                          \"id\" : \"1754\",\n                          \"name\" : \"RemoteSource\",\n                          \"descriptor\" : {\n                            \"sourceFragmentIds\" : \"[4]\"\n                          },\n                          \"outputs\" : [ {\n                            \"type\" : \"bigint\",\n                            \"name\" : \"suppkey_0\"\n                          }, {\n                            \"type\" : \"varchar\",\n                            \"name\" : \"name\"\n                          }, {\n                            \"type\" : \"bigint\",\n                            \"name\" : \"nationkey\"\n                          }, {\n                            \"type\" : \"bigint\",\n                            \"name\" : \"orderkey_16\"\n                          }, {\n                            \"type\" : \"date\",\n                            \"name\" : \"commitdate\"\n                          }, {\n                            \"type\" : \"date\",\n                            \"name\" : \"receiptdate\"\n                          }, {\n                            \"type\" : \"varchar\",\n                            \"name\" : \"orderstatus\"\n                          }, {\n                            \"type\" : \"varchar\",\n                            \"name\" : \"name_11\"\n                          }, {\n                            \"type\" : \"bigint\",\n                            \"name\" : \"unique_59\"\n                          } ],\n                          \"details\" : [ ],\n                          \"estimates\" : [ ],\n                          \"children\" : [ ]\n                        } ]\n                      } ]\n                    } ]\n                  } ]\n                } ]\n              } ]\n            } ]\n          } ]\n        } ]\n      } ]\n    } ]\n  } ]\n}"
+}

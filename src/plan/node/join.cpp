@@ -77,15 +77,17 @@ std::vector<ScanSymbol> join_outputs(yyjson_val* join)
 // 类型和表达式复制进 BigintJoinPlan。local_left/right_input_layout 非空时表示调用方已经完成
 // 局部子树绑定，本函数不再重复解析对应 RemoteSource。residual 仅借用 JSON 节点；当左右都存在
 // filter 时，INNER 拒绝合并两个 residual，外连接则分别保留为 residual 与 match_filter。
-// partitioned_replicated 只用于“逻辑分布是 REPLICATED，但物理右侧已由 GATHER + REPLICATE
-// 单独交付”的 Run156 q21 形态；此时不得把左侧误判成广播侧，也不得要求右侧走 REPARTITION。
+// verified_distribution 非空时表示调用方已经按真实 Exchange 和 RemoteSource 校验物理布局，
+// 并显式确认 Join 的逻辑 distributionType 必须等于该值。当前只接受两类精确 q21 形态：
+// Run156 是 LEFT/REPLICATED 配 GATHER + REPLICATE，Run157 是 RIGHT/PARTITIONED 配
+// LOCAL HASH REPARTITION。调用方仍须校验 Join 类型和外连接安全性。
 // residual_left_layout/residual_right_layout 必须覆盖 residual 实际引用的全部物理列，包括未
 // 出现在 Join rightOutputSymbols 中的右侧列。
 BigintJoinPlan decode_join(yyjson_val* join, const std::vector<ScanSymbol>& output,
                           yyjson_val* left_input = nullptr, const std::vector<ScanSymbol>& left_input_layout = {},
                           yyjson_val* residual = nullptr, bool partitioned_local_input = false,
                           const std::vector<ScanSymbol>& right_input_layout = {},
-                          bool left_broadcast = false, bool partitioned_replicated = false,
+                          bool left_broadcast = false, std::string_view verified_distribution = {},
                           const std::vector<ScanSymbol>& residual_left_layout = {},
                           const std::vector<ScanSymbol>& residual_right_layout = {})
 {
@@ -100,22 +102,22 @@ BigintJoinPlan decode_join(yyjson_val* join, const std::vector<ScanSymbol>& outp
     else if (type == "FULL") kind = Kind::full;
     else throw std::invalid_argument("Unsupported Trino join type");
 
-    const bool replicated = left_broadcast || (local_left && !partitioned_local_input);
-    const bool logical_replicated = string_field(join, "distributionType") == "REPLICATED";
-    // Run156 的代价模型在 LEFT/REPLICATED 下发现 UniqueId 探测侧已按 Join 键分区，
-    // 因而保留分区交换而没有插入广播。这里仍校验逻辑分布和外连接安全性。
-    const std::string_view expected_distribution = replicated ? "REPLICATED" : "PARTITIONED";
-    if ((!partitioned_replicated && string_field(join, "distributionType") != expected_distribution) ||
-        (partitioned_replicated && !logical_replicated) ||
+    const bool physical_replicated = left_broadcast || (local_left && !partitioned_local_input);
+    const std::string_view declared_distribution = string_field(join, "distributionType");
+    const std::string_view expected_distribution = physical_replicated ? "REPLICATED" : "PARTITIONED";
+    const bool distribution_verified = !verified_distribution.empty();
+    if ((distribution_verified ? declared_distribution != verified_distribution
+                                : declared_distribution != expected_distribution) ||
         (left_broadcast && (kind == Kind::right || kind == Kind::full)) ||
-        (!left_broadcast && replicated && !partitioned_replicated && (kind == Kind::right || kind == Kind::full)) ||
+        (!left_broadcast && physical_replicated && !distribution_verified &&
+         (kind == Kind::right || kind == Kind::full)) ||
         present(join, "leftHashSymbol") || present(join, "rightHashSymbol") ||
         !yyjson_is_bool(property(join, "maySkipOutputDuplicates"))) {
         throw std::invalid_argument("Unsupported Trino equi-join distribution or filter");
     }
     const auto criteria = array_field(join, "criteria");
     const auto key_count = yyjson_arr_size(criteria);
-    if (key_count > max_bigint_channels || (key_count == 0 && (!replicated || kind != Kind::inner))) {
+    if (key_count > max_bigint_channels || (key_count == 0 && (!physical_replicated || kind != Kind::inner))) {
         throw std::invalid_argument("Unsupported Trino equi-join key count");
     }
     std::vector<ScanSymbol> left_keys, right_keys;
@@ -146,7 +148,7 @@ BigintJoinPlan decode_join(yyjson_val* join, const std::vector<ScanSymbol>& outp
                                        distinct_keys.empty() ? left_keys : distinct_keys);
     auto right = property(join, "right");
     if (right_input_layout.empty()) {
-        const bool replicate_right = !left_broadcast && replicated && !partitioned_replicated;
+        const bool replicate_right = !left_broadcast && physical_replicated && !distribution_verified;
         right = join_remote(right, replicate_right ? "REPLICATE" : "REPARTITION", false, right_keys);
     }
     const auto left_layout = local_left ? left_input_layout : scan_symbols(left, "outputs");
@@ -166,7 +168,8 @@ BigintJoinPlan decode_join(yyjson_val* join, const std::vector<ScanSymbol>& outp
     BigintJoinPlan result{input(left, left_layout, left_keys, local_left),
         input(right, right_layout, right_keys, !right_input_layout.empty()), {}, kind};
     result.left.broadcast = left_broadcast && left_input != nullptr;
-    result.right.broadcast = !left_broadcast && replicated && !partitioned_replicated && right_input_layout.empty();
+    result.right.broadcast = !left_broadcast && physical_replicated && !distribution_verified &&
+                             right_input_layout.empty();
     if (result.left.node.empty() || result.right.node.empty() || result.left.node == result.right.node ||
         (!local_left && result.left.fragment.empty()) || (right_input_layout.empty() && result.right.fragment.empty())) {
         throw std::invalid_argument("Expected two distinct join source nodes and valid fragments");
@@ -274,7 +277,7 @@ void bind_join(BigintScanPlan& plan, yyjson_val* root, yyjson_val* join,
         }
 
         auto binding = decode_join(join, outputs, left, left_layout, residual, true, right_layout,
-                                   false, true);
+                                   false, "REPLICATED");
         binding.left.node = input->source;
         binding.left.fragment = input->remote_fragment;
         binding.right.node = string_field(right_remote, "id");
@@ -310,43 +313,60 @@ void bind_join(BigintScanPlan& plan, yyjson_val* root, yyjson_val* join,
             const auto symbol = read_symbol(property(child, "idColumn"));
             const auto project = property(child, "source");
             const auto aggregate = property(project, "source");
-            const auto right_layout = scan_symbols(property(right, "partitioningScheme"), "outputLayout");
-            if (depth != 0 || symbol.type != "bigint" || string_field(project, "@type") != "project" ||
-                string_field(aggregate, "@type") != "aggregation" || string_field(aggregate, "step") != "FINAL") {
-                throw std::invalid_argument("Unsupported Trino unique id input to Join");
-            }
-            const auto aggregate_layout = aggregate_outputs(aggregate, false);
-            auto input = decode_grouped_aggregation(root, aggregate, aggregate_layout, catalog_id, false, false, true);
-            if (!input || input->remote_fragment.empty()) {
-                throw std::invalid_argument("Expected a remote aggregation under Trino unique id");
-            }
-            const auto scheme = property(right, "partitioningScheme");
-            const auto partition = property(scheme, "partitioning");
-            const auto handle = property(property(partition, "handle"), "connectorHandle");
-            const auto channels = only_element(right, "inputs");
-            if (string_field(right, "scope") != "LOCAL" || string_field(right, "type") != "REPARTITION" ||
-                string_field(handle, "function") != "HASH" || present(right, "orderingScheme") ||
-                !output_buckets(scheme).empty() || yyjson_arr_size(channels) != right_layout.size()) {
-                throw std::invalid_argument("Expected local HASH above Trino unique id");
+        const auto right_scheme = property(right, "partitioningScheme");
+        const auto right_layout = scan_symbols(right_scheme, "outputLayout");
+        const auto right_partition = property(right_scheme, "partitioning");
+        const auto right_handle = property(property(right_partition, "handle"), "connectorHandle");
+        const auto right_channels = only_element(right, "inputs");
+        const bool physical_repartition = string_field(right, "type") == "REPARTITION" &&
+            string_field(right, "scope") == "LOCAL" &&
+            string_field(right_handle, "function") == "HASH" &&
+            output_buckets(right_scheme).empty();
+        if (depth != 0 || symbol.type != "bigint" || string_field(project, "@type") != "project" ||
+            string_field(aggregate, "@type") != "aggregation" || string_field(aggregate, "step") != "FINAL" ||
+            present(right, "orderingScheme") || yyjson_arr_size(right_channels) != right_layout.size()) {
+            throw std::invalid_argument("Unsupported Trino unique id input to Join");
+        }
+        const auto criteria = array_field(join, "criteria");
+        std::vector<ScanSymbol> join_keys;
+        for (std::size_t index = 0; index < yyjson_arr_size(criteria); ++index) {
+            join_keys.push_back(read_symbol(property(yyjson_arr_get(criteria, index), "right")));
+        }
+        const auto aggregate_layout = aggregate_outputs(aggregate, false);
+        auto input = decode_grouped_aggregation(root, aggregate, aggregate_layout, catalog_id, false, false, true);
+        if (!input || input->remote_fragment.empty()) {
+            throw std::invalid_argument("Expected a remote aggregation under Trino unique id");
+        }
+        if (physical_repartition) {
+            const auto expected_keys = hash_channels(right_partition, right_layout);
+            for (const auto key : expected_keys) {
+                if (std::find(join_keys.begin(), join_keys.end(), right_layout[key]) == join_keys.end()) {
+                    throw std::invalid_argument("Local UniqueId exchange hashes a non-key channel");
+                }
             }
             numeric_channel(right_layout, symbol);
             for (std::size_t index = 0; index < right_layout.size(); ++index) {
-                if (!(read_symbol(yyjson_arr_get(channels, index)) == right_layout[index])) {
+                if (!(read_symbol(yyjson_arr_get(right_channels, index)) == right_layout[index])) {
                     throw std::invalid_argument("Trino local Join exchange changes channels");
                 }
             }
-            auto binding = decode_join(join, outputs, nullptr, {}, residual, false, right_layout, false, true);
-            if (binding.left.node == input->source) {
-                throw std::invalid_argument("Trino join inputs cannot share a split source");
-            }
-            binding.right.node = input->source;
-            binding.right.fragment = input->remote_fragment;
-            plan.upstream_aggregation = std::move(input->grouped_aggregation);
-            plan.aggregate_join_right = true;
-            plan.join_input_projection = bind_projection(property(property(project, "assignments"), "assignments"),
-                                                         right_layout, aggregate_layout, symbol);
-            plan.joins.push_back(std::move(binding));
-            return;
+        } else {
+            throw std::invalid_argument("Expected local HASH REPARTITION above Trino unique id");
+        }
+        auto binding = decode_join(join, outputs, nullptr, {}, residual, false, right_layout,
+                                   false, "PARTITIONED");
+        if (binding.left.node == input->source) {
+            throw std::invalid_argument("Trino join inputs cannot share a split source");
+        }
+        binding.right.node = input->source;
+        binding.right.fragment = input->remote_fragment;
+        binding.right.broadcast = !physical_repartition;
+        plan.upstream_aggregation = std::move(input->grouped_aggregation);
+        plan.aggregate_join_right = true;
+        plan.join_input_projection = bind_projection(property(property(project, "assignments"), "assignments"),
+                                                     right_layout, aggregate_layout, symbol);
+        plan.joins.push_back(std::move(binding));
+        return;
         }
     }
     if (string_field(right, "@type") == "project" || string_field(right, "@type") == "aggregation") {
