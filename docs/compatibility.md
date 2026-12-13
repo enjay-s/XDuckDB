@@ -6,9 +6,24 @@ XDuckDB 在原版 Trino 484 的专用只读集群中替换计算 Worker。客户
 
 本文保存兼容性与 CI/Artifact 时间线。最新已推送身份、提交后的新 Run 和实时状态以 [发布准出清单](release-readiness.md) 与 [供应链审计入口](supply-chain.md) 为准。
 
-## 当前内容闭合基线（R669，Run167，2026-12-13）
+## 当前内容闭合基线（R669，Run168，2026-12-13）
 
-最新已读回并完成四件 Artifact 严格语义闭合的身份是 [`f0aa66437c46c77ca6f1cbc4bdec0a7ac0d9625a`](https://github.com/enjay-s/XDuckDB/commit/f0aa66437c46c77ca6f1cbc4bdec0a7ac0d9625a)，标题为 `docs: Record Run166 artifact closeout`。该提交只更新四个 canonical 文档和 `docs/dependency-manifest.json`，没有 `src/`、workflow、Dockerfile 或构建行为变化。Run167 [`49081725788`](https://github.com/enjay-s/XDuckDB/actions/runs/49081725788) 于 2026-12-13 15:53:42 CST 读回终态成功，五个 Job 均成功，页面总时长 `27m 11s`，Job 耗时为 `supply-chain` 20s、`test` 27m 7s、`native-compose` 17m 32s、`final-image-supply-chain` 21m 13s、`java-reference` 1m 16s。冻结终态页 SHA256 为 `0157093b9ec44bb5850fd3ab1c640e59551898abdf7d82f6543e9bc8497b7ad7`。
+最新已读回并完成四件 Artifact 严格语义闭合的身份是 [`7939ffa334c69c82274e6d1af6ff6c75a5a96a9c`](https://github.com/enjay-s/XDuckDB/commit/7939ffa334c69c82274e6d1af6ff6c75a5a96a9c)，标题为 `docs: Record Run167 artifact closeout`。该提交只更新四个 canonical 文档和 `docs/dependency-manifest.json`，没有 `src/`、workflow、Dockerfile 或构建行为变化。Run168 [`49084682050`](https://github.com/enjay-s/XDuckDB/actions/runs/49084682050) 于 2026-12-13T16:37:15+08:00 读回终态成功，五个 Job 均成功，页面总时长 `36m 29s`，Job 耗时为 `supply-chain` 25s、`test` 36m 27s、`native-compose` 26m 31s、`final-image-supply-chain` 18m 41s、`java-reference` 1m 26s。冻结终态页 SHA256 为 `7b61491a549b40d5f7d46d466f40ea220f86cd93cbe549118c8f964042345fad`。
+
+| Run168 Artifact | ID / 来源 | ZIP SHA256 | 内容闭合 |
+|---|---:|---|---|
+| `trino-484-iceberg-reference` | `16663369078` | `cde73807df17a4ca1301114306f0334d533b05686e5c045cb192c92fdf6b6c05` | QueryId `20261213_080119_00007_zd48e`，2 行多重集相等。 |
+| `trino-484-xduckdb-final-image-supply-chain` | `16664127480` | `ba3264b68f498f5339b0614606d82dbd10cdd5cd45b0c1bbca07f6dc5b0c1837` | `worker_source_commit=7939ffa`、`worker_source_dirty=false`，image ID `sha256:d930ce4aea385a6b25b128f4a019926b94705b2ad9f15f853b0a3f342a3d4352`。Artifact 内 `image-tar.sha256` 与 `identity.json` 记录均为 `ae7fd8435d292fb47969e3a518d19e9561d755c17cc1fbea62a28b06b01b0ece`，包内文件复算一致；Grype Critical `0`、High `0`、Medium `60`、Low `7`、Negligible `2`，唯一漏洞 ID `37`，`not-fixed=52`、`wont-fix=17`。 |
+| `trino-484-xduckdb-iceberg` | `16665052156` | `6913e1ffa624522cd45e7bd93a1aa2380517705427eaa500a49b74a56fa19d42` | `worker_source_commit=7939ffa`、`dirty=false`，Trino `e2d50bb7…1d01`，tiny/SF1 TPC-H 各 `22/22 PASS`，SF1 并发 `32/32 PASS`，JDBC 39 组与 S3 40 组行多重集 `0` mismatch，两个差分场景各 138 个 Task 全部 `FINISHED`。 |
+| `trino-484-xduckdb-native-compose` | `16664289352` | `7a92d3d01761c0c405d922a2f14a541a50bba3ebf584ed187564fe6d7a859301` | TPC-H `22/22 PASS`、8 张 snapshot 表、15 组行多重集比较通过、LIMIT `3/3 PASS`，写操作拒绝为 `PERMISSION_DENIED`，双 Worker 退出码均为 0。 |
+
+R669 复算结果为 `ERROR_COUNT=0`、`PASS_RUN168_ARTIFACT_SEMANTIC_SCOPE`。Run168 是 `7939ffa` 文档提交自身的公开 CI，没有迁移 Run167 的结论。S3 Worker-loss 原查询 `20261213_082832_00040_eaqdf` 失败 `TOO_MANY_REQUESTS_FAILED`，失败耗时 `10.419s`，恢复 QueryId `20261213_082858_00071_eaqdf` 为 `6/6 FINISHED` 且 6 行匹配。四件 Artifact 共扫描 44 个文本文件，脱敏复扫均为 `PASS`。
+
+因此 `7939ffa` / Run168 为 `PASS_LIMITED_SCOPE_RUN168_PUBLIC_CI_FOUR_ARTIFACT_AND_STRICT_SEMANTIC_RECHECK`。它仍只覆盖公开 GitHub Actions 单宿主机、fixture/Compose 拓扑和 Artifact 语义范围；镜像 tar SHA 是 Artifact 内身份与包内文件一致性证据，不等同于本轮在本机重新构建镜像。企业生产替换保持 `PARTIAL_NO_GO`。本轮 Run168 文档回写提交会产生新 SHA 和后续 Run，Run168 结论不能迁移给文档提交后的 Run。
+
+## 相邻内容闭合基线（R669，Run167，2026-12-13）
+
+相邻严格闭合身份是 [`f0aa66437c46c77ca6f1cbc4bdec0a7ac0d9625a`](https://github.com/enjay-s/XDuckDB/commit/f0aa66437c46c77ca6f1cbc4bdec0a7ac0d9625a)，标题为 `docs: Record Run166 artifact closeout`。该提交只更新四个 canonical 文档和 `docs/dependency-manifest.json`，没有 `src/`、workflow、Dockerfile 或构建行为变化。Run167 [`49081725788`](https://github.com/enjay-s/XDuckDB/actions/runs/49081725788) 于 2026-12-13 15:53:42 CST 读回终态成功，五个 Job 均成功，页面总时长 `27m 11s`，Job 耗时为 `supply-chain` 20s、`test` 27m 7s、`native-compose` 17m 32s、`final-image-supply-chain` 21m 13s、`java-reference` 1m 16s。冻结终态页 SHA256 为 `0157093b9ec44bb5850fd3ab1c640e59551898abdf7d82f6543e9bc8497b7ad7`。
 
 | Run167 Artifact | ID / 来源 | ZIP SHA256 | 内容闭合 |
 |---|---:|---|---|
