@@ -6,7 +6,22 @@ XDuckDB 在原版 Trino 484 的专用只读集群中替换计算 Worker。客户
 
 本文保存兼容性与 CI/Artifact 时间线。最新已推送身份、提交后的新 Run 和实时状态以 [发布准出清单](release-readiness.md) 与 [供应链审计入口](supply-chain.md) 为准。
 
-## 当前内容闭合基线（R669，Run166，2026-12-13）
+## 当前内容闭合基线（R669，Run167，2026-12-13）
+
+最新已读回并完成四件 Artifact 严格语义闭合的身份是 [`f0aa66437c46c77ca6f1cbc4bdec0a7ac0d9625a`](https://github.com/enjay-s/XDuckDB/commit/f0aa66437c46c77ca6f1cbc4bdec0a7ac0d9625a)，标题为 `docs: Record Run166 artifact closeout`。该提交只更新四个 canonical 文档和 `docs/dependency-manifest.json`，没有 `src/`、workflow、Dockerfile 或构建行为变化。Run167 [`49081725788`](https://github.com/enjay-s/XDuckDB/actions/runs/49081725788) 于 2026-12-13 15:53:42 CST 读回终态成功，五个 Job 均成功，页面总时长 `27m 11s`，Job 耗时为 `supply-chain` 20s、`test` 27m 7s、`native-compose` 17m 32s、`final-image-supply-chain` 21m 13s、`java-reference` 1m 16s。冻结终态页 SHA256 为 `0157093b9ec44bb5850fd3ab1c640e59551898abdf7d82f6543e9bc8497b7ad7`。
+
+| Run167 Artifact | ID / 来源 | ZIP SHA256 | 内容闭合 |
+|---|---:|---|---|
+| `trino-484-iceberg-reference` | `16662627501` | `6c2af7c08e4c904d257f3b8b48156570677094bf45ec402322e231092424f00a` | QueryId `20261213_072649_00005_5n34h`，2 行多重集相等。 |
+| `trino-484-xduckdb-final-image-supply-chain` | `16662239711` | `acff0efd4d47bf334db2da8590eeda0a9f54cc5009368583e616ebe4f7d17aa3` | `worker_source_commit=f0aa664`、`worker_source_dirty=false`，image ID `sha256:04a01f63e8ce00631ab1c3da0dade122d6d5219bf61ac7e8d37b2903563a0492`。Artifact 内 `image-tar.sha256` 与 `identity.json` 记录均为 `c5289328f34a19262276af2ae8b6fec1f03341e0e3cdb46a8b522c345b3218d4`，包内文件复算一致；Grype Critical `0`、High `0`、Medium `60`、Low `7`、Negligible `2`，唯一漏洞 ID `37`，`not-fixed=52`、`wont-fix=17`。 |
+| `trino-484-xduckdb-iceberg` | `16663302973` | `bcfc078f6477e420fc0b9f94dcb05d552137fa9253ba3d8d1f289cc9229fa32d` | `worker_source_commit=f0aa664`、`dirty=false`，Trino `e2d50bb7…1d01`，tiny/SF1 TPC-H 各 `22/22 PASS`，SF1 并发 `32/32 PASS`，JDBC 39 组与 S3 40 组行多重集 `0` mismatch，两个差分场景各 138 个 Task 全部 `FINISHED`。 |
+| `trino-484-xduckdb-native-compose` | `16662887843` | `8f18095b69a848ddb90d8eb2ca2dfa043e923e652c8426132ae594afee3d6800` | TPC-H `22/22 PASS`、8 张 snapshot、15 组行多重集和 LIMIT `3/3` 通过，双 Worker 退出码均为 0。 |
+
+R669 复算结果为 `ERROR_COUNT=0`、`PASS_RUN167_ARTIFACT_SEMANTIC_SCOPE`。Run167 是 `f0aa664` 文档提交自身的公开 CI，没有迁移 Run166 的结论。S3 Worker-loss 原查询 `20261213_074700_00041_gqqp9` 失败 `TOO_MANY_REQUESTS_FAILED`，失败耗时 `10.406s`，恢复 QueryId `20261213_074726_00073_gqqp9` 为 `6/6 FINISHED` 且 6 行匹配。四件 Artifact 共扫描 44 个文本文件，脱敏复扫均为 `PASS`。
+
+因此 `f0aa664` / Run167 为 `PASS_LIMITED_SCOPE_RUN167_PUBLIC_CI_FOUR_ARTIFACT_AND_STRICT_SEMANTIC_RECHECK`。它仍只覆盖公开 GitHub Actions 单宿主机、fixture/Compose 拓扑和 Artifact 语义范围；镜像 tar SHA 是 Artifact 内身份与包内文件一致性证据，不等同于本轮在本机重新构建镜像。企业生产替换保持 `PARTIAL_NO_GO`。本轮 Run167 文档回写提交会产生新 SHA 和后续 Run，Run167 结论不能迁移给文档提交后的 Run。
+
+## 相邻内容闭合基线（R669，Run166，2026-12-13）
 
 最新已读回并完成四件 Artifact 严格语义闭合的身份是 [`0af2837ea9afdc1915df2da769535aeaf7485cf8`](https://github.com/enjay-s/XDuckDB/commit/0af2837ea9afdc1915df2da769535aeaf7485cf8)，标题为 `docs: Record Run165 artifact closeout`。该提交只更新四个 canonical 文档和 `docs/dependency-manifest.json`，没有 `src/`、workflow、Dockerfile 或构建行为变化。Run166 [`49078802327`](https://github.com/enjay-s/XDuckDB/actions/runs/49078802327) 已读回终态成功，五个 Job 均成功，页面总时长 `27m 48s`，Job 耗时为 `supply-chain` 18s、`test` 27m 44s、`native-compose` 21m 45s、`final-image-supply-chain` 18m 42s、`java-reference` 1m 18s。冻结终态页 SHA256 为 `dd4088fea7630abb4682567ab79bcde4742ef02625d166cc92502326cce99ac5`。
 
@@ -19,7 +34,7 @@ XDuckDB 在原版 Trino 484 的专用只读集群中替换计算 Worker。客户
 
 R669 复算结果为 `ERROR_COUNT=0`、`PASS_RUN166_ARTIFACT_SEMANTIC_SCOPE`。Run166 是 `0af2837` 文档提交自身的公开 CI，没有迁移 Run165 的结论。S3 Worker-loss 原查询 `20261213_071335_00041_imqrw` 失败 `TOO_MANY_REQUESTS_FAILED`，失败耗时 `10.405s`，恢复 QueryId `20261213_071401_00071_imqrw` 为 `6/6 FINISHED` 且 6 行匹配。四件 Artifact 共扫描 44 个文本文件，脱敏复扫均为 `PASS`。
 
-因此 `0af2837` / Run166 为 `PASS_LIMITED_SCOPE_RUN166_PUBLIC_CI_FOUR_ARTIFACT_AND_STRICT_SEMANTIC_RECHECK`。它仍只覆盖公开 GitHub Actions 单宿主机、fixture/Compose 拓扑和 Artifact 语义范围；镜像 tar SHA 是 Artifact 内身份与包内文件一致性证据，不等同于本轮在本机重新构建镜像。企业生产替换保持 `PARTIAL_NO_GO`。本轮 Run166 文档回写提交会产生新 SHA 和后续 Run，Run166 结论不能迁移给文档提交后的 Run。
+因此 `0af2837` / Run166 为相邻严格闭合基线 `PASS_LIMITED_SCOPE_RUN166_PUBLIC_CI_FOUR_ARTIFACT_AND_STRICT_SEMANTIC_RECHECK`。它仍只覆盖公开 GitHub Actions 单宿主机、fixture/Compose 拓扑和 Artifact 语义范围；镜像 tar SHA 是 Artifact 内身份与包内文件一致性证据，不等同于本轮在本机重新构建镜像。企业生产替换保持 `PARTIAL_NO_GO`。Run167 已在 `f0aa664` 上独立复算，Run166 结论不迁移给 Run167 或后续文档提交。
 
 ## 相邻内容闭合基线（R669，Run165，2026-12-13）
 
