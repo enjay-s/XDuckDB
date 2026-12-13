@@ -6,20 +6,24 @@ XDuckDB 在原版 Trino 484 的专用只读集群中替换计算 Worker。客户
 
 本文保存兼容性与 CI/Artifact 时间线。最新已推送身份、提交后的新 Run 和实时状态以 [发布准出清单](release-readiness.md) 与 [供应链审计入口](supply-chain.md) 为准。
 
-## 当前内容闭合基线（R670，Run172，2026-12-13）
+## 当前内容闭合基线（R671，Run173，2026-12-13）
 
-最新已读回并完成四件 Artifact 严格语义闭合的身份是 [`b67c6e899a87510ede8c38c0efe69448b1b8954d`](https://github.com/enjay-s/XDuckDB/commit/b67c6e899a87510ede8c38c0efe69448b1b8954d)，标题为 `docs: Record Run170 artifact closeout`。Run172 [`49096401594`](https://github.com/enjay-s/XDuckDB/actions/runs/49096401594) 于 2026-12-13T18:40:06+08:00 读回终态成功，五个 Job 均成功，`aria_failed=0`、`aria_currently_running=0`，页面总时长 `32m 59s`，Job 耗时为 `supply-chain` 11s、`test` 32m 56s、`native-compose` 23m 17s、`final-image-supply-chain` 25m 3s、`java-reference` 1m 15s。冻结终态页 SHA256 为 `2319d5e7ce9c4e3153e20a298988ccf831ddb1b9cfa42c1a6990ae344e16facd`。
+最新已读回并完成四件 Artifact 严格语义闭合的身份是 [`5bd91626cc053fa98b97e801ee666ca77c58dd46`](https://github.com/enjay-s/XDuckDB/commit/5bd91626cc053fa98b97e801ee666ca77c58dd46)，标题为 `docs: Record Run172 artifact closeout`。Run173 [`49100089127`](https://github.com/enjay-s/XDuckDB/actions/runs/49100089127) 于 2026-12-13T19:27:00+08:00 读回终态成功，五个 Job 均成功，`aria_failed=0`、`aria_currently_running=0`，页面总时长 `40m 8s`，Job 耗时为 `supply-chain` 18s、`test` 40m 4s、`native-compose` 19m 33s、`final-image-supply-chain` 20m 32s、`java-reference` 1m 15s。冻结终态页 SHA256 为 `134ba7d98a03152e40d2326f6e321f0f38db7b64fed41cbe5ec446f46194f1f1`。
 
-| Run172 Artifact | ID / 来源 | ZIP SHA256 | 内容闭合 |
+| Run173 Artifact | ID / 来源 | ZIP SHA256 | 内容闭合 |
 |---|---:|---|---|
-| `trino-484-iceberg-reference` | `16668687812` | `14c85f14e2b10579e3e872b055d132a29df372a5c2749ceb6740a3cffe09735a` | QueryId `20261213_100810_00005_jqut7`，2 行多重集相等。 |
-| `trino-484-xduckdb-final-image-supply-chain` | `16669299919` | `71facffe0fc724b7345e1cf0c9f5e17019afc999817f29d513d0f6c76df54f98` | `worker_source_commit=b67c6e8`、`worker_source_dirty=false`，image ID `sha256:1c1b851f733fc2403fcd075531523a5f4fc16f27c4588539c3e7f0b67590a7d8`。Artifact 内 `image-tar.sha256` 与 `identity.json` 记录均为 `d3a59d2ea9a58c2d8f311555598ee0458e4c7ac05be160082bdacd608a888cf2`，包内文件复算一致；Grype Critical `0`、High `0`、Medium `60`、Low `7`、Negligible `2`，唯一漏洞 ID `37`，`not-fixed=52`、`wont-fix=17`。 |
-| `trino-484-xduckdb-iceberg` | `16669603214` | `7a32ce4a96bb0f226981dd644a30cd0e6fa127dc691afcd3016be8811e6ba03c` | `worker_source_commit=b67c6e8`、`dirty=false`，Trino `e2d50bb7…1d01`，tiny/SF1 TPC-H 各 `22/22 PASS`，SF1 并发 `32/32 PASS`，JDBC 39 组与 S3 40 组行多重集 `0` mismatch，两个差分场景各 138 个 Task 全部 `FINISHED`。 |
-| `trino-484-xduckdb-native-compose` | `16669378964` | `86a2db29fbf6eb694081c556dbd3ac053838749ec0c1350d7453e85431aaf85e` | TPC-H `22/22 PASS`、8 张 snapshot 表、15 组行多重集比较通过、3 个 LIMIT 合同通过，写操作拒绝为 `PERMISSION_DENIED`，双 Worker 退出码均为 0。 |
+| `trino-484-iceberg-reference` | `16669864656` | `1f2e99265af98e50e0928de9be1a3144b38952e5b6cf81b307054d3bad8fdf31` | QueryId `20261213_104800_00007_e4fkk`，2 行多重集相等。 |
+| `trino-484-xduckdb-final-image-supply-chain` | `16670394169` | `3bd7ae7f064c7c936f60f86cf53e605a45b70f1ba456cb584b0095a04821a62c` | `worker_source_commit=5bd9162`、`worker_source_dirty=false`，image ID `sha256:180c16f6e46cf47475874a732b06d9ce018b176a34b8fb908349313ca8216745`。Artifact 内 `image-tar.sha256` 与 `identity.json` 记录均为 `64b4764620c91df4b5342cc6f600ebe12e1017c07416a7299179b3cd017b3f20`，包内文件复算一致；Grype Critical `0`、High `0`、Medium `60`、Low `7`、Negligible `2`，唯一漏洞 ID `37`，`not-fixed=52`、`wont-fix=17`。 |
+| `trino-484-xduckdb-iceberg` | `16672056604` | `f3c5615461e648985a4b709726fe2bf6fb7f27c5745f58217f27d96642e37f26` | `worker_source_commit=5bd9162`、`dirty=false`，Trino `e2d50bb7…1d01`，tiny/SF1 TPC-H 各 `22/22 PASS`，SF1 并发 `32/32 PASS`，JDBC 39 组与 S3 40 组行多重集 `0` mismatch，两个差分场景各 138 个 Task 全部 `FINISHED`。 |
+| `trino-484-xduckdb-native-compose` | `16671151824` | `2d86b5fc1ba160f90ceced75f0443513a302b1727c4a2d4a270326accb022ffa` | TPC-H `22/22 PASS`、8 张 snapshot 表、15 组行多重集比较通过、3 个 LIMIT 合同通过，写操作拒绝为 `PERMISSION_DENIED`，双 Worker 退出码均为 0。 |
 
-R670 复算结果为 `ERROR_COUNT=0`、`PASS_RUN172_ARTIFACT_SEMANTIC_SCOPE`。Run172 是 `b67c6e8` 文档提交自身的公开 CI，没有迁移 Run171 或 Run170 的结论。S3 Worker-loss 原查询 `20261213_103246_00040_sdwtp` 失败 `TOO_MANY_REQUESTS_FAILED`，失败耗时 `10.414s`，恢复 QueryId `20261213_103310_00066_sdwtp` 为 `6/6 FINISHED` 且 6 行匹配。四件 Artifact 共扫描 44 个文本文件，脱敏复扫均为 `PASS`。
+R671 复算结果为 `ERROR_COUNT=0`、`PASS_RUN173_ARTIFACT_SEMANTIC_SCOPE`。Run173 是 `5bd9162` 文档提交自身的公开 CI，没有迁移 Run172 或 Run171 的结论。S3 Worker-loss 原查询 `20261213_111834_00040_46b9z` 失败 `TOO_MANY_REQUESTS_FAILED`，失败耗时 `10.434s`，恢复 QueryId `20261213_111859_00067_46b9z` 为 `6/6 FINISHED` 且 6 行匹配。四件 Artifact 共扫描 44 个文本文件，脱敏复扫均为 `PASS`。
 
-因此 `b67c6e8` / Run172 为 `PASS_LIMITED_SCOPE_RUN172_PUBLIC_CI_FOUR_ARTIFACT_AND_STRICT_SEMANTIC_RECHECK`。它仍只覆盖公开 GitHub Actions 单宿主机、fixture/Compose 拓扑和 Artifact 语义范围；镜像 tar SHA 是 Artifact 内身份与包内文件一致性证据，不等同于本机重新构建镜像。企业生产替换保持 `PARTIAL_NO_GO`。本轮 Run172 文档回写提交会产生新 SHA 和后续 Run，Run172 结论不能迁移给该文档提交或后续 Run。
+因此 `5bd9162` / Run173 为 `PASS_LIMITED_SCOPE_RUN173_PUBLIC_CI_FOUR_ARTIFACT_AND_STRICT_SEMANTIC_RECHECK`。它仍只覆盖公开 GitHub Actions 单宿主机、fixture/Compose 拓扑和 Artifact 语义范围；镜像 tar SHA 是 Artifact 内身份与包内文件一致性证据，不等同于本机重新构建镜像。企业生产替换保持 `PARTIAL_NO_GO`。本轮 Run173 文档回写提交会产生新 SHA 和后续 Run，Run173 结论不能迁移给该文档提交或后续 Run。
+
+## 相邻内容闭合基线（R670，Run172，2026-12-13）
+
+Run172 [`49096401594`](https://github.com/enjay-s/XDuckDB/actions/runs/49096401594) 绑定 [`b67c6e899a87510ede8c38c0efe69448b1b8954d`](https://github.com/enjay-s/XDuckDB/commit/b67c6e899a87510ede8c38c0efe69448b1b8954d)，于 2026-12-13T18:40:06+08:00 读回终态成功，五个 Job 均成功，页面总时长 `32m 59s`，终态页 SHA256 `2319d5e7ce9c4e3153e20a298988ccf831ddb1b9cfa42c1a6990ae344e16facd`。四件 Artifact 均完成 digest、ZIP SHA256、ZIP 完整性、identity、严格语义、final image 和脱敏复算，结构化结果为 `ERROR_COUNT=0`、`PASS_RUN172_ARTIFACT_SEMANTIC_SCOPE`。Reference QueryId `20261213_100810_00005_jqut7` 两行相等；tiny/SF1 TPC-H 各 `22/22 PASS`、SF1 并发 `32/32 PASS`，JDBC 39 组与 S3 40 组零 mismatch，两个场景各 138 个 Task `FINISHED`；Native Compose `22/22 PASS`，双 Worker exit 0。Final image ID `sha256:1c1b851f733fc2403fcd075531523a5f4fc16f27c4588539c3e7f0b67590a7d8`，image tar SHA256 `d3a59d2ea9a58c2d8f311555598ee0458e4c7ac05be160082bdacd608a888cf2`，Critical/High `0`。Worker-loss 原查询 `20261213_103246_00040_sdwtp` 按合同失败，恢复查询 `20261213_103310_00066_sdwtp` 为 `6/6 FINISHED` 且 6 行匹配。Run172 是 `b67c6e8` 自身的公开 CI，结论不迁移给 `5bd9162` 或 Run173。
 
 ## 相邻内容闭合基线（R670，Run171，2026-12-13）
 
