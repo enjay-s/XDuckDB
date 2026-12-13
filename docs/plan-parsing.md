@@ -140,6 +140,27 @@ SINGLE `bool_or` 是 Join 原始行上的单阶段聚合，不是 PARTIAL/INTERM
 
 该形态的机器回归入口是 [q21_fragment_contract_test.cpp](../tests/q21_fragment_contract_test.cpp) 与夹具 `q21_run156_fragment2.json`、`q21_run156_fragment3.json`。前者绑定真实 Fragment 的节点身份、宽度、聚合阶段和 bucket mapping 必需性；后者覆盖 `TRUE/FALSE/NULL`、未匹配 LEFT JOIN 行、residual、`bool_or` 和外层 `count(*)` 语义。
 
+## Run157/Run158 Q21 的 Right Partitioned 形态
+
+Run157 失败后确认，Run156 的特例不能只依据“存在已验证物理布局”放行 Join，还必须显式锁定 Join 节点的逻辑 `distributionType`。Run157 的真实 Fragment 2 是：
+
+```text
+RIGHT JOIN 334 distributionType=PARTITIONED
+  left  = RemoteSource 1334, fragment 3, REPARTITION
+  right = LOCAL REPARTITION/HASH(orderkey_16) 1608
+          -> AssignUniqueId 333
+          -> Project 346
+          -> FINAL aggregation 301
+          -> LOCAL REPARTITION 1748
+          -> RemoteSource 1754, fragment 4
+```
+
+`decode_join()` 因此把布尔放行改成 `verified_distribution` 合同：Run156 分支只接受 `REPLICATED`，Run157/Run158 分支只接受 `PARTITIONED`。PARTITIONED 分支还必须确认本地 Exchange 是 `LOCAL REPARTITION/HASH`，HASH 通道等于 Join 键，`inputs` 与 `outputLayout` 逐通道恒等，`AssignUniqueId` 符号为 BIGINT，并且右侧链是 `Exchange -> AssignUniqueId -> Project -> FINAL`。
+
+该形态的聚合阶段与 Run156 不同。Run157/Run158 断言 `1728 PARTIAL count(*)`、`1737 PARTIAL bool_or(subquerytrue_55)` 和 `291 FINAL bool_or(bool_or)`，不能把它误写成 Join 原始行上的单层 SINGLE `bool_or`。机器回归入口是 [q21_fragment_contract_test.cpp](../tests/q21_fragment_contract_test.cpp) 与夹具 `q21_run157_right_partitioned_fragment2.json`。
+
+夹具中的 `bucketToPartition=[0,1]` 仍是调度映射代表值，不是 Run157 原始 TaskUpdate 逐字节字段。Run158 已用真实 GitHub CI 的 Tiny 与 SF1 Q21 结果验证该合同，但原始请求体逐字节回放仍应作为独立证据边界保留。
+
 ## 表达式解析合同
 
 表达式入口是 `decode_expression(node, declared_type, inputs, depth, scope)`。
