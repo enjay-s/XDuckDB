@@ -2,13 +2,30 @@
 
 XDuckDB 在原版 Trino 484 的专用只读集群中替换计算 Worker。客户端仍连接 Trino Coordinator，SQL 解析、访问控制、计划优化、Iceberg 快照选择和 Task 派发由 Coordinator 负责。
 
-## 当前权威状态（R667 校订，2026-12-13）
+## 当前权威状态（R668 校订，2026-12-13）
 
 本文保存兼容性与 CI/Artifact 时间线。最新已推送身份、提交后的新 Run 和实时状态以 [发布准出清单](release-readiness.md) 与 [供应链审计入口](supply-chain.md) 为准。
 
-## 当前内容闭合基线（R667，Run159，2026-12-13）
+## 当前内容闭合基线（R668，Run160，2026-12-13）
 
-最新已读回并完成四件 Artifact 严格语义闭合的身份是 [`bfc14e77c29b6dd0afcefb4a9e288dd6458fc869`](https://github.com/enjay-s/XDuckDB/commit/bfc14e77c29b6dd0afcefb4a9e288dd6458fc869)，标题为 `docs: Record Run158 artifact closeout`。该提交只更新文档和机器清单，没有 `src/`、workflow、Dockerfile 或构建行为变化。Run159 [`49056565142`](https://github.com/enjay-s/XDuckDB/actions/runs/49056565142) 已读回终态成功，五个 Job 均成功，Run 墙钟 `30m52s`，Job 耗时为 `supply-chain` 21s、`test` 30m48s、`native-compose` 19m59s、`final-image-supply-chain` 18m34s、`java-reference` 1m25s。冻结终态页 SHA256 为 `1aeb147a2c29bb94c9c92fa3d685a4e374d649e24745556b77030c48230c4b3f`，11:06 CST 独立 live readback 页 SHA256 为 `9e4f5e1974ddbf7216877e6e04067af08dd537824eee1c596450e2e5b57da94b`。
+最新已读回并完成四件 Artifact 严格语义闭合的身份是 [`82f1ce95786c3361b21f67da5112bb8f325366b8`](https://github.com/enjay-s/XDuckDB/commit/82f1ce95786c3361b21f67da5112bb8f325366b8)，标题为 `docs: Record Run159 artifact closeout`。该提交只更新文档和机器清单，没有 `src/`、workflow、Dockerfile 或构建行为变化。Run160 [`49060411785`](https://github.com/enjay-s/XDuckDB/actions/runs/49060411785) 已读回终态成功，五个 Job 均成功，页面总时长 `28m15s`，Job 耗时为 `supply-chain` 16s、`test` 26m47s、`native-compose` 28m12s、`final-image-supply-chain` 19m16s、`java-reference` 1m17s。冻结终态页 SHA256 为 `327289f2297734a3303942c1ffaac3ab93c7ff01321f505f3bb9376f6a0bcb9f`。
+
+| Run160 Artifact | ID / 来源 | ZIP SHA256 | 内容闭合 |
+|---|---:|---|---|
+| `trino-484-iceberg-reference` | `16654085071` | `9617fef807fa6ec8dae841613b9b74eea00e2f54593e85cda3bc21c89db9aac3` | QueryId `20261213_031444_00005_mztyv`，2 行多重集相等。 |
+| `trino-484-xduckdb-final-image-supply-chain` | `16654232512` | `1a9a75625106920be4c5c7a75d6fbcad584996055b5ebb0aabb43e01733064d9` | `worker_source_commit=82f1ce9`、`worker_source_dirty=false`，image ID `sha256:cbe65adc5561a5ff9811b497eeba60d9bcbc869106182fc4f11ab87e171cf88e`。Artifact 内 `image-tar.sha256` 与 `identity.json` 记录均为 `bb0a051e0ad2b1ec7bcd93558fbd3c22255b0e67b3e3d93d4692fb3565546859`，包内文件复算一致；Grype Critical `0`、High `0`、Medium `60`、Low `7`、Negligible `2`，唯一漏洞 ID `37`，`not-fixed=52`、`wont-fix=17`。 |
+| `trino-484-xduckdb-iceberg` | `16654407266` | `5e6f2f96247e8b7ffcf68d1c95a4326b81f5a9e22c3ad6f1e72cbb5ef88e4cbe` | `worker_source_commit=82f1ce9`、`dirty=false`，Trino `e2d50bb7…1d01`，tiny/SF1 TPC-H 各 `22/22 PASS`，并发 `32/32 PASS`，JDBC 39 组与 S3 40 组行多重集 `0` mismatch，138 个 Task 全部 `FINISHED`。 |
+| `trino-484-xduckdb-native-compose` | `16654298152` | `0654fdd9832212b4e9c838c8ab2f24a0fc6d3cd0182dd94fdcd0085662da3441` | TPC-H `22/22 PASS`、8 张 snapshot、15 组行多重集和 LIMIT `3/3` 通过，双 Worker 退出码均为 0。 |
+
+R668 复算结果为 `ERROR_COUNT=0`、`PASS_RUN160_ARTIFACT_SEMANTIC_SCOPE`。Run160 在 Run159 已闭合的文档身份之后，继续以 `82f1ce9` 的文档提交身份验证同一份产品源码行为。S3 Worker-loss 原查询 `20261213_033439_00041_bnn8x` 失败 `TOO_MANY_REQUESTS_FAILED`，失败耗时 `10.399s`，恢复 QueryId `20261213_033506_00074_bnn8x` 为 `6/6 FINISHED` 且 6 行匹配。四件 Artifact 共扫描 44 个文本文件，脱敏复扫均为 `PASS`。
+
+因此 `82f1ce9` / Run160 为 `PASS_LIMITED_SCOPE_RUN160_PUBLIC_CI_FOUR_ARTIFACT_AND_STRICT_SEMANTIC_RECHECK`。它仍只覆盖公开 GitHub Actions 单宿主机、fixture/Compose 拓扑和 Artifact 语义范围；镜像 tar SHA 是 Artifact 内身份与包内文件一致性证据，不等同于本轮在本机重新构建镜像。企业生产替换保持 `PARTIAL_NO_GO`。本轮 Run160 文档回写提交会产生新 SHA 和后续 Run，Run160 结论不能迁移给文档提交后的 Run。
+
+## 相邻内容闭合基线（R667，Run159，2026-12-13）
+
+
+
+相邻严格闭合身份是 [`bfc14e77c29b6dd0afcefb4a9e288dd6458fc869`](https://github.com/enjay-s/XDuckDB/commit/bfc14e77c29b6dd0afcefb4a9e288dd6458fc869)，标题为 `docs: Record Run158 artifact closeout`。该提交只更新文档和机器清单，没有 `src/`、workflow、Dockerfile 或构建行为变化。Run159 [`49056565142`](https://github.com/enjay-s/XDuckDB/actions/runs/49056565142) 已读回终态成功，五个 Job 均成功，Run 墙钟 `30m52s`，Job 耗时为 `supply-chain` 21s、`test` 30m48s、`native-compose` 19m59s、`final-image-supply-chain` 18m34s、`java-reference` 1m25s。冻结终态页 SHA256 为 `1aeb147a2c29bb94c9c92fa3d685a4e374d649e24745556b77030c48230c4b3f`，11:06 CST 独立 live readback 页 SHA256 为 `9e4f5e1974ddbf7216877e6e04067af08dd537824eee1c596450e2e5b57da94b`。
 
 | Run159 Artifact | ID / 来源 | ZIP SHA256 | 内容闭合 |
 |---|---:|---|---|
