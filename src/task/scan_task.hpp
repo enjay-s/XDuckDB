@@ -311,6 +311,8 @@ private:
                                                const std::vector<std::size_t>& channels = {});
     // 应用当前 Task 计划中的本地过滤条件；返回值持有新的列和行集合，输入 chunk 视图不需要跨调用保留。
     iceberg::ProjectedRows filter_scan(const iceberg::ProjectedRows& rows) const;
+    // 按投影绑定生成输出列；无表达式绑定时生成 Trino unique row ID。
+    // 直通列和表达式结果可能借用输入视图，调用方必须在当前 chunk 生命周期内完成 Page 编码。
     iceberg::ProjectedRows project_rows(const iceberg::ProjectedRows& rows,
                                         const std::vector<plan::ProjectionBinding>& bindings);
     // 把 BIGINT Page 转为输出 Page 并写入缓冲；调用方持有 Task 状态锁，页内容在函数内复制。
