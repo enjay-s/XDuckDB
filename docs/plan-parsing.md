@@ -111,6 +111,35 @@ DuckWorker 参考 Trino 计划解析中常见的 PlanNode、Expression、Functio
 
 分派顺序不是公开 API 合同。扩展时必须用真实 Fragment 确认节点嵌套，不能只依据 `@type` 名称判断。
 
+## Run156 Q21 的 Left UniqueId 形态
+
+Run156 的 Q21 Fragment 2 不是“右表去重后做 RIGHT JOIN”的旧假设，而是下面这条真实合同链：
+
+```text
+Outer PARTIAL count(*)
+  -> Project/Filter
+  -> SINGLE bool_or(subquerytrue_55)
+       -> LEFT JOIN residual: NOT(suppkey_38 = suppkey_0)
+            -> left: AssignUniqueId(unique)
+                 -> Project references/constants
+                 -> FINAL 九键归并聚合
+                      -> RemoteSource(REPARTITION, fragment 3)
+            -> right: LOCAL GATHER
+                 -> RemoteSource(REPLICATE, fragment 8)
+```
+
+这里必须区分逻辑分布和物理交换。Join 节点的 `distributionType=REPLICATED` 表示 Trino 逻辑计划选择复制侧，但该具体代价形态没有把左侧 UniqueId 子树改成广播；左侧 FINAL 聚合的 RemoteSource 仍是 `REPARTITION`，右侧则通过 `GATHER + REPLICATE` 把三列物理布局送到当前 Task。绑定器因此使用 `partitioned_replicated=true` 接受“逻辑 REPLICATED + 物理左侧分区探测 + 右侧 REPLICATE”的组合，而不是把整个 Join 简单标成右广播或把右侧强制改成 `REPARTITION`。
+
+`preGroupedSymbols` 可以包含全部十个 SINGLE 分组键的排列，只要键集合与 `groupingKeys` 完全相同。`AssignUniqueId` 产生的 `unique` 也参与该 SINGLE 聚合；执行仍按本次复制出的键通道聚合，不依赖 JSON 数组顺序。若 `preGroupedSymbols` 只包含部分键、包含未知符号或出现 `groupIdSymbol`，绑定继续拒绝。
+
+Join residual 的输入布局不能只使用 Join 的 `leftOutputSymbols + rightOutputSymbols`。Run156 的 `rightOutputSymbols` 只声明 `subquerytrue_55`，但 `filter` 还读取物理右侧列 `orderkey_36` 和 `suppkey_38`。绑定器使用右侧 Exchange/RemoteSource 的完整物理布局解析 residual，再把 `suppkey_38` 映射到正确通道。`suppkey_38` 不需要出现在最终 Join 输出中，但必须存在于 residual 可访问的物理输入布局中。
+
+SINGLE `bool_or` 是 Join 原始行上的单阶段聚合，不是 PARTIAL/INTERMEDIATE 状态。解码到外层 PARTIAL `count(*)` 时，内层 SINGLE 计划会移动到 `finalize_local_aggregation`，外层 `grouped_aggregation` 仍负责最终计数和 `NOT coalesce(bool_or, false)` 过滤。执行顺序固定为 C++ Join 输出 -> SINGLE `bool_or` -> 外层 PARTIAL count。该复杂链当前不会强行 lowering 到 DuckDB Join pipeline；`JoinPipelinePlan::bind()` 必须拒绝后回退已有 C++ Join，避免把未经完整 Page 对账的投影链放进快速路径。
+
+`bucketToPartition=[0,1]` 是让 Fragment 通过输出分区合同的调度映射代表值，不是从 Run156 原始 TaskUpdate 请求体逐字节读回的结论。本地捕获的原始 PlanFragment 可能不包含该字段，因为 Trino 调度器会在 `SqlStage` / `PipelinedQueryScheduler` 阶段补充节点到 partition 的映射。回归夹具固定 `[0,1]` 后，还会删除该字段并断言 HASH 输出必须继续拒绝，防止映射缺失时误绑定。
+
+该形态的机器回归入口是 [q21_fragment_contract_test.cpp](../tests/q21_fragment_contract_test.cpp) 与夹具 `q21_run156_fragment2.json`、`q21_run156_fragment3.json`。前者绑定真实 Fragment 的节点身份、宽度、聚合阶段和 bucket mapping 必需性；后者覆盖 `TRUE/FALSE/NULL`、未匹配 LEFT JOIN 行、residual、`bool_or` 和外层 `count(*)` 语义。
+
 ## 表达式解析合同
 
 表达式入口是 `decode_expression(node, declared_type, inputs, depth, scope)`。

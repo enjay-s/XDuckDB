@@ -264,6 +264,16 @@ REQUIREMENTS = (
         ("复制", "field ID", "invalid"),
     ),
     ContractRequirement(
+        "plan/node/join.cpp",
+        "decode_join",
+        ("逻辑分布", "物理输入布局", "residual"),
+    ),
+    ContractRequirement(
+        "plan/node/aggregation.cpp",
+        "decode_grouped_aggregation",
+        ("nullopt", "invalid_argument", "调用期间借用"),
+    ),
+    ContractRequirement(
         "task/resource_limit.hpp",
         "ResourceLimitExceeded",
         ("资源 owner", "脱敏", "错误码"),

@@ -66,7 +66,7 @@ Python 测试与部署脚本使用独立的 docstring 合同 Gate。[`tests/pyth
 “辅助逻辑”“场景的行为合同”“明确输入、输出和资源副作用”等模板占位文本。该 Gate 只证明文档字符串
 不是空壳，不替代 Python 单测、真实 Worker HTTP 回放、Compose 验证或精确 SHA CI。
 
-关键词检查当前维护 49 个高风险入口的最小合同词，覆盖协议解码、JSON 视图所有权、Fragment 绑定、HTTP 入站、注册和
+关键词检查当前维护 51 个高风险入口的最小合同词，覆盖协议解码、JSON 视图所有权、Fragment 绑定、HTTP 入站、注册和
 JWT 校验、Exchange peer 白名单、Direct Exchange、Task 状态机、Split 原子准入与完成口径、
 分区绑定、资源/上游错误分类、输出缓冲、DuckDB pipeline、Remote Page、Parquet 扫描和调度器。
 它不要求简单 getter 或纯访问器堆叠长注释，也不能替代代码审查和精确 SHA CI。
@@ -150,6 +150,9 @@ CI 还运行文档新鲜度审计及其单测，防止能力矩阵和第三方�
 | `plan::detail::decode_decimal_sum()` | `nullopt` 表示不是该专用形态；识别成功但布局非法时必须抛错，不能退回普通聚合产生错误状态。 |
 | `plan::detail::bind_bigint_aggregation()` | 只接受已证明的 BIGINT 全局 SUM、单键分组 SUM 和单键 DISTINCT；通过输出 operation 固定 PARTIAL/FINAL 路径。 |
 | `plan::detail::bind_null_aware_anti_join()` | 同时验证 REPLICATED、NOT(semi marker)、键类型和广播 RemoteSource，不能只按 Join 节点名绑定。 |
+| `plan::detail::decode_join()` 的 `partitioned_replicated` | 区分逻辑 `distributionType=REPLICATED` 与物理分区探测/右侧 REPLICATE；residual 布局必须包含未出现在 `rightOutputSymbols` 中的物理列。 |
+| `plan::detail::decode_grouped_aggregation()` 的 `preGroupedSymbols` | 只接受全部分组键的排列，不按数组顺序改变执行键通道；SINGLE 原始 Join 聚合不能被误当成已合并状态。 |
+| `task::ScanTask` 的 raw SINGLE 聚合分支 | 没有 `intermediate_aggregation_` 时仍允许 `finalize_local_aggregation_` 消费 Join 输出，并把结果交给外层 PARTIAL `grouped_aggregation_`。 |
 | `plan::detail::decode_top_n()` | 嵌套 TopN 必须具有相同 count、排序键和一致 Local Exchange；通道映射到最终输出后才允许执行。 |
 | `plan::detail::decode_limit()` | 拒绝 TIES 和预排序输入；最终 Limit 必须 SINGLE，PARTIAL Limit 只能随 TableScan 下推。 |
 | `server::state_name()` / `response_limit()` / `thread_cpu_time()` | 分别固定 Trino 状态映射、Max-Size 单位与硬上限、线程 CPU 采样失败语义；未知状态必须 fail fast。 |

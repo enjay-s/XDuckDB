@@ -92,7 +92,7 @@
 | `sum(bigint)` | 支持 | `sum(bigint):bigint`。 |
 | `sum(decimal(p,s))` | 条件支持 | DECIMAL 精度 1 至 38；PARTIAL 状态使用 VARBINARY 和独立进位，FINAL 返回 DECIMAL。 |
 | `avg(decimal(p,s))` | 条件支持 | `avg(decimal(p,s)):decimal(p,s)`；PARTIAL 状态包含总和、计数和进位。 |
-| `bool_or(boolean)` | 支持 | `bool_or(boolean):boolean`。 |
+| `bool_or(boolean)` | 条件支持 | `bool_or(boolean):boolean`；Run156 Q21 还验证 Join 原始行上的单阶段 SINGLE 链，TRUE/FALSE/NULL 三值和 LEFT JOIN 未匹配行由语义测试覆盖。 |
 | `min(t)` / `max(t)` | 条件支持 | 固定宽度可排序类型；VARCHAR 当前不走该聚合白名单。 |
 | `DISTINCT`、`FILTER`、mask、`ORDER BY` | 拒绝 | 当前聚合调用不接受这些扩展修饰符；去重由独立分组键路径处理。 |
 | 其他聚合函数 | 拒绝 | 包括 `avg(bigint)`、字符串聚合、方差、协方差、`array_agg` 等，需单独实现状态和合并。 |
@@ -123,14 +123,16 @@
 | Sort / TopN | 条件支持 | 支持 ASC/DESC 与 NULLS FIRST/LAST、无序 GATHER、匹配的本地排序和指定 TopN 链。 |
 | 分区 Join | 条件支持 | 支持 INNER、LEFT、RIGHT、FULL，键类型相同并匹配 HASH 分区；支持指定剩余 `ON` 谓词。 |
 | 广播 Join | 条件支持 | 支持广播 INNER、LEFT 和指定的零等值/标量/CROSS 形态；广播输入需封口。 |
+| 逻辑 REPLICATED 的分区探测 Join | 条件支持 | 仅接受 Run156 Q21 已验证的 `LEFT + AssignUniqueId/Project/FINAL` 左链、右侧 `LOCAL GATHER + RemoteSource(REPLICATE)`、完整物理 residual 布局和深度 0；RIGHT/FULL、深层嵌套和复杂 Project 表达式拒绝。 |
 | Semi/Anti Join | 条件支持 | 覆盖当前识别的广播 SemiJoin、`NOT` 和 `NOT IN` 形态；不做通用相关子查询。 |
-| 分组聚合 | 支持 | 支持 PARTIAL/FINAL、分组键、指定聚合、常量行和多输入状态合并。 |
+| 分组聚合 | 支持 | 支持 PARTIAL/FINAL/SINGLE、分组键、指定聚合、常量行、Join 原始行 SINGLE 聚合和多输入状态合并。 |
+| `preGroupedSymbols` 全键排列 | 条件支持 | 仅接受与 `groupingKeys` 集合相同的全量排列；部分键、未知符号和 grouping ID 拒绝。 |
 | DISTINCT | 条件支持 | 分组键去重和已验证的多级去重链；高基数窗口有固定重置/容量边界。 |
 | Window | 条件支持 | 见窗口函数表。 |
 | `UNION ALL` | 支持 | 多路输入按显式输出列映射合并。 |
 | `UNION DISTINCT`、`INTERSECT DISTINCT`、`EXCEPT DISTINCT` | 条件支持 | 由 Trino 规划为聚合/去重形态，已用样本和 TPC-H 形态对账。 |
 | `INTERSECT ALL`、`EXCEPT ALL` | 条件支持 | 绑定多路 HASH、整分区 `row_number()`、`count(boolean)` 和重数过滤形态。 |
-| `AssignUniqueId` | 条件支持 | 仅绑定当前 Join/去重链需要的唯一 ID 形态。 |
+| `AssignUniqueId` | 条件支持 | 支持当前 Join/去重链需要的 BIGINT 唯一 ID；Run156 形态要求其下为仅含 reference/constant 的 Project 和无聚合函数的九键 FINAL 归并聚合。 |
 | Dynamic Filter | 拒绝/关闭 | 部署配置关闭动态过滤；请求中的 `dynamicFilterDomains` 必须为空。 |
 | Spooling、Exchange compression、HTTP/2 | 关闭/拒绝 | Compose 合同关闭这些特性；交换页按未压缩、未加密 Trino Page 处理。 |
 
