@@ -1,15 +1,90 @@
 {
   "schema": "xduckdb.dependency-manifest/v1",
-  "generated_at": "2026-12-13T16:45:00+08:00",
+  "generated_at": "2026-12-13T17:25:00+08:00",
   "status": "partial_direct_dependency_manifest",
   "scope": "Direct source, container, Compose, and CI/test dependencies visible in the repository at the review baseline. This is not a complete SBOM and does not enumerate all transitive packages.",
   "review_baseline": {
     "xduckdb_commit": "82cec68ecef6d3be9b6b829a154fc31ed6edb197",
-    "review_baseline_note": "当前已读回并通过 Run168 四件 Artifact 严格语义校验的代码身份是 7939ffa334c69c82274e6d1af6ff6c75a5a96a9c；Run167/f0aa664、Run166/0af2837、Run165/5169ec3、Run164/3ec7c03、Run163/90aefb9、Run162/f674f9d 与 Run161/4de6dbe 为相邻严格闭合基线。Run158/9fbaf29 为 Q21 修复身份的相邻严格闭合基线，Run155/e983a7f 为修复 Q21 前的相邻严格闭合基线。Run156/5271dd7 与 Run157/091171e 是当前 Q21 修复链上的失败 SHA，已分别由 85cb5b9、091171e 与 9fbaf29 修复，并由 Run158 至 Run168 连续覆盖。82cec68 是 R56 供应链人工核对和 SPDX namespace 历史基线，不是当前代码身份。更早 Run153 至 Run110 的严格闭合基线继续保留在本清单和 canonical 文档中；不能把 R56 依赖审计、旧 Run 或当前 Run 的证据互相迁移。SeaweedFS 4.57 pin 已由 debdbb36af26c63701809694ecd47d92bb9a8238 落地并包含在当前 HEAD 中。",
+    "review_baseline_note": "当前已读回并通过 Run169 四件 Artifact 严格语义校验的代码身份是 195e5d0b0680d4efe2ed0f3c9b901afe850682b9；Run168/7939ffa、Run167/f0aa664、Run166/0af2837、Run165/5169ec3、Run164/3ec7c03、Run163/90aefb9、Run162/f674f9d 与 Run161/4de6dbe 为相邻严格闭合基线。Run158/9fbaf29 为 Q21 修复身份的相邻严格闭合基线，Run155/e983a7f 为修复 Q21 前的相邻严格闭合基线。Run156/5271dd7 与 Run157/091171e 是当前 Q21 修复链上的失败 SHA，已分别由 85cb5b9、091171e 与 9fbaf29 修复，并由 Run158 至 Run169 连续覆盖。82cec68 是 R56 供应链人工核对和 SPDX namespace 历史基线，不是当前代码身份。更早 Run153 至 Run110 的严格闭合基线继续保留在本清单和 canonical 文档中；不能把 R56 依赖审计、旧 Run 或当前 Run 的证据互相迁移。SeaweedFS 4.57 pin 已由 debdbb36af26c63701809694ecd47d92bb9a8238 落地并包含在当前 HEAD 中。",
     "trino_commit": "e2d50bb733e193607c44be84ad80ce2430ba1d01",
     "duckdb_commit": "d54cbbe3df17e8e5ce68312f483b4155836112aa"
   },
   "current_verified_baseline": {
+    "xduckdb_commit": "195e5d0b0680d4efe2ed0f3c9b901afe850682b9",
+    "run_id": 49088492585,
+    "run_number": 169,
+    "run_conclusion": "success_html_terminal_five_jobs",
+    "terminal_captured_at_cst": "2026-12-13T17:21:30+08:00",
+    "total_duration": "38m 40s",
+    "job_durations": {
+      "supply-chain": "18s",
+      "test": "38m 37s",
+      "native-compose": "22m 24s",
+      "final-image-supply-chain": "23m 57s",
+      "java-reference": "1m 15s"
+    },
+    "terminal_page_sha256": "37d6a8063324c123905347d68deeb7e74c751f99edd52e03644d30c287845851",
+    "artifact_digest_content_verified": true,
+    "semantic_recheck": "R669_ERROR_COUNT_0_PASS_RUN169_ARTIFACT_SEMANTIC_SCOPE",
+    "reference_query_id": "20261213_084316_00005_jwx6v",
+    "artifact_ids": {
+      "trino-484-iceberg-reference": 16664814933,
+      "trino-484-xduckdb-final-image-supply-chain": 16666292720,
+      "trino-484-xduckdb-iceberg": 16666921755,
+      "trino-484-xduckdb-native-compose": 16665982699
+    },
+    "artifact_sha256": {
+      "reference": "c3c6a4bcc2f232c0c1d85166bb227b5d13b8e5ed57cac0236e7fe8eb192edbe2",
+      "final_image_supply_chain": "89c11adff26fd8f094c439d4f424a00f4517a50602841e57e0ce30f444fd9815",
+      "main_test": "32d8258e174f0564d5c75edae7f02fd6b6055ea6919105ea13994aaed2e441c4",
+      "native_compose": "d67fd0f39fe16c1d927c7ad2cdecca6415159f86fe07677e7c85f4a0bc4a29b0"
+    },
+    "final_image_identity": {
+      "image_id": "sha256:08162163895a631cf8491261e05b363f1675fb3d3e44c39cb8a7bade6f090af2",
+      "image_tar_sha256": "0287d1d175aa95683c8a2b166b7abe546190a8ea8a8c5b2c22d65fd02f5db454",
+      "grype_critical": 0,
+      "grype_high": 0,
+      "grype_medium": 60,
+      "grype_low": 7,
+      "grype_negligible": 2,
+      "unique_cves": 37,
+      "fix_state_counts": {
+        "not-fixed": 52,
+        "wont-fix": 17
+      }
+    },
+    "runtime_fingerprints": {
+      "/usr/local/bin/xduckdb-local-worker": "4d0e036d0e4c3fe42204e69caa956dbc98b8b9c90a2cacdd6a2c4453ed8febf3",
+      "/usr/local/lib/libduckdb.so": "04ca90d6aeb04f1705a3e96c13f687a82d601b10e5cfa3272b301d7aeea65aae",
+      "/usr/local/lib/httpfs.duckdb_extension": "77e6c429aa04f25da7962572f12b19113e0ce46080fa1365ad66017aadcdb68d"
+    },
+    "spdx_summary": {
+      "spdx_version": "SPDX-2.3",
+      "packages": 95,
+      "files": 2402,
+      "relationships": 2915,
+      "noassertion_license_packages": 84,
+      "tool": [
+        "Tool: syft-1.54.0"
+      ]
+    },
+    "artifact_payload_scan": "R669_RUN169_FOUR_ARTIFACT_STRICT_SEMANTIC_RECHECK_AND_ALL_ARTIFACT_REDACTION_PASS_LIMITED_SCOPE",
+    "local_gates": "R669_195E5D0_RUN169_PRE_CLOSE_STATIC_GATES_PYTHON_UNIT_68_AND_GCC11_CTEST_6",
+    "final_image_sbom_grype": "RUN169_PASS_LIMITED_SCOPE_CRITICAL_HIGH_GATE_RECHECKED_MEDIUM_LOW_REMAIN_SPDX_84_NOASSERTION_LICENSE_PACKAGES",
+    "enterprise_overall": "PARTIAL_NO_GO",
+    "redaction_text_files_scanned": 44,
+    "worker_loss": {
+      "original_query_id": "20261213_091232_00040_ddt24",
+      "original_error": "TOO_MANY_REQUESTS_FAILED",
+      "failure_seconds": 10.441,
+      "recovered_query_id": "20261213_091258_00070_ddt24",
+      "recovered_task_states": {
+        "FINISHED": 6
+      },
+      "recovered_rows": 6
+    }
+  },
+  "run168_verified_baseline": {
     "xduckdb_commit": "7939ffa334c69c82274e6d1af6ff6c75a5a96a9c",
     "run_id": 49084682050,
     "run_number": 168,
