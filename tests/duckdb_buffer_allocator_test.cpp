@@ -208,6 +208,30 @@ void test_connection_operator_limit()
     require(!control_query->HasError(), "The limited Connection affected a sibling Connection");
 }
 
+void test_connection_operator_limits_are_independent()
+{
+    duckdb::DBConfig config;
+    configure(config, "64MiB");
+    duckdb::DuckDB database(nullptr, &config);
+    duckdb::Connection first(database);
+    duckdb::Connection second(database);
+
+    constexpr duckdb::idx_t limit = 4 * mib;
+    xduckdb::engine::apply_connection_operator_memory_limit(
+        reinterpret_cast<duckdb_connection>(&first), limit);
+    xduckdb::engine::apply_connection_operator_memory_limit(
+        reinterpret_cast<duckdb_connection>(&second), limit);
+
+    // 两个 Connection 各有独立的 4 MiB 算子预算。若实现错误地把额度当成
+    // Database 级共享总额，两个连接的排序会互相挤占并可能提前 OOM。
+    auto first_sort = first.Query(
+        "SELECT COUNT(*) FROM (SELECT i FROM range(400000) t(i) ORDER BY random())");
+    require(!first_sort->HasError(), "The first independent operator budget rejected a valid sort");
+    auto second_sort = second.Query(
+        "SELECT COUNT(*) FROM (SELECT i FROM range(400000) t(i) ORDER BY random())");
+    require(!second_sort->HasError(), "A sibling Connection shared or exhausted the operator budget");
+}
+
 class Buffer {
 public:
     explicit Buffer(duckdb::Allocator& allocator)
@@ -288,7 +312,8 @@ int main()
 {
     int failures = 0;
     for (const auto test : {test_pool_growth, test_allocation_failure, test_resize_failure,
-                            test_worker_budget, test_connection_operator_limit, test_concurrent_pool_growth}) {
+                            test_worker_budget, test_connection_operator_limit,
+                            test_connection_operator_limits_are_independent, test_concurrent_pool_growth}) {
         try {
             test();
         } catch (const std::exception& error) {
