@@ -15,6 +15,7 @@ add_library(xduckdb_worker
     src/engine/decimal.cpp
     src/engine/duckdb_error.cpp
     src/engine/duckdb_memory.cpp
+    src/engine/query_memory.cpp
     src/engine/expression_evaluator.cpp
     src/engine/query_pipeline.cpp
     src/engine/remote_page_stream.cpp

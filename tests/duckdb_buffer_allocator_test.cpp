@@ -1,4 +1,5 @@
 #include "engine/duckdb_memory.hpp"
+#include "engine/query_memory.hpp"
 #include "duckdb.hpp"
 #include "duckdb/common/allocator.hpp"
 #include "duckdb/common/exception.hpp"
@@ -174,6 +175,39 @@ void test_worker_budget()
     require(budget->reserved() == 0, "DuckDB teardown left an allocation reserved");
 }
 
+void test_connection_operator_limit()
+{
+    duckdb::DBConfig config;
+    configure(config, "64MiB");
+    duckdb::DuckDB database(nullptr, &config);
+    duckdb::Connection limited(database);
+    duckdb::Connection control(database);
+
+    xduckdb::engine::apply_connection_operator_memory_limit(
+        reinterpret_cast<duckdb_connection>(&limited), 0);
+    xduckdb::engine::apply_connection_operator_memory_limit(
+        reinterpret_cast<duckdb_connection>(&limited), 2 * mib);
+    auto setting = limited.Query("SELECT current_setting('operator_memory_limit')");
+    require(!setting->HasError(), "Could not read the Connection-local operator limit");
+    require(setting->Collection().GetValue(0, 0).ToString() == "2.0 MiB", "Operator limit was not applied as bytes");
+
+    auto control_setting = control.Query("SELECT current_setting('operator_memory_limit')");
+    require(!control_setting->HasError() && control_setting->Collection().GetValue(0, 0).IsNull(),
+            "A sibling Connection inherited the Query-local operator limit");
+
+    auto overflow = limited.Query("SELECT COUNT(*) FROM (SELECT i FROM range(10000000) t(i) ORDER BY random())");
+    require(overflow->HasError() &&
+                overflow->GetErrorType() == duckdb::ExceptionType::OUT_OF_MEMORY,
+            "Connection operator limit did not reject an oversized sort");
+
+    auto recovery = limited.Query("SELECT 42");
+    require(!recovery->HasError() && recovery->Collection().GetValue(0, 0).GetValue<int64_t>() == 42,
+            "A failed operator limit left the Connection unable to run a control query");
+
+    auto control_query = control.Query("SELECT COUNT(*) FROM range(1000)");
+    require(!control_query->HasError(), "The limited Connection affected a sibling Connection");
+}
+
 class Buffer {
 public:
     explicit Buffer(duckdb::Allocator& allocator)
@@ -254,7 +288,7 @@ int main()
 {
     int failures = 0;
     for (const auto test : {test_pool_growth, test_allocation_failure, test_resize_failure,
-                            test_worker_budget, test_concurrent_pool_growth}) {
+                            test_worker_budget, test_connection_operator_limit, test_concurrent_pool_growth}) {
         try {
             test();
         } catch (const std::exception& error) {

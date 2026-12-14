@@ -291,6 +291,7 @@ Join 用例设置 `join_distribution_type=PARTITIONED`，要求三个 Stage、�
 | `XDUCKDB_EXCHANGE_MEMORY_BYTES` | 默认采用 DuckDB 内存配置的数值。限制整个 Worker 上已计入保留量的 Exchange 页，`/v1/memory` 使用该容量。与 DuckDB 算子池分别配置。 |
 | `XDUCKDB_EXCHANGE_PREFETCH` | 默认 `false`。开启后，无序分区 Join 可以提前读取另一路输入。每个 Task 最多保留一份提前响应，节点有两个独立的提前取页线程。HTTP 返回前预留最多一个响应的容量，返回后按实际页字节结算。空间不足时沿用按需取页。 |
 | `XDUCKDB_QUERY_MAX_MEMORY_PER_NODE_BYTES` | 默认使用 Exchange 节点容量。限制同一 Query 在单台 Worker 上保留的 Exchange 页总量。Trino 会话的 `query_max_memory_per_node` 可以降低这个限额。`resource_overcommit=true` 允许 Query 使用整个 Exchange 节点容量。 |
+| TaskUpdate Query 内存映射 | Session 的 `query_max_memory_per_node` 同时写入该 Query 各 DuckDB Connection 的 `operator_memory_limit`。每个 Connection 独立执行，约束排序和部分 Hash 算子；它不是跨 Connection 总额，也不覆盖全部 DuckDB 分配。 |
 | `XDUCKDB_MAX_ACTIVE_TASKS` | `16`。单进程的活跃 Task 个数，允许 `1` 至 `4096`。Compose 可覆盖，算上等待输入和排空输出的 Task。 |
 | `XDUCKDB_EXCHANGE_REQUEST_BYTES` | `65536`。一次 Direct Exchange 取页请求的目标字节数，允许 `1` 至 `1048576`。一个完整 Page 可超过该目标，响应仍受 1 MiB 页数据上限及固定协议头约束。 |
 | `XDUCKDB_HASH_OUTPUT_BUFFER_BYTES` | `1048576`。每个 HASH Task 的已发布、待确认 Page 容量，允许 1–16 MiB，以字节配置，均分给分区。单页与 HTTP 响应上限沿用既有配置。按活跃 Task 数计入 Worker 进程内存预算。 |

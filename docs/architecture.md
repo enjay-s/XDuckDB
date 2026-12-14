@@ -191,12 +191,13 @@ Coordinator 选择快照和 split。Worker 按 split 中的文件路径、半开
 
 ## 内存和失败合同
 
-资源分为四本账，不能直接相加后视为容器总内存：
+资源需要按不同执行边界分别核算，不能把这些数字直接相加后视为容器总内存：
 
-1. DuckDB `memory_limit` 管理 Buffer Manager 和可驱逐缓存。
-2. 可选的 `XDUCKDB_DUCKDB_ALLOCATION_BYTES` 通过自定义分配器限制物理分配。
-3. Exchange Page 池限制已保留的序列化 Page，`/v1/memory` 只报告这部分。
-4. HTTP 响应临时副本、线程栈、运行库和 RSS 属于进程总占用，需要用 cgroup 或进程指标核对。
+1. DuckDB 实例 `memory_limit` 管理 Buffer Manager 和可驱逐缓存。
+2. TaskUpdate 的 Query 内存份额映射到每个 DuckDB Connection 的 `operator_memory_limit`，约束排序、Hash 聚合、DISTINCT、Window 等读取算子额度的中间状态。多个 Connection 分别记账，不是跨连接共享总额；它也不覆盖全部 DuckDB 分配路径。
+3. 可选的 `XDUCKDB_DUCKDB_ALLOCATION_BYTES` 通过自定义分配器限制 DuckDB 物理分配。
+4. Exchange Page 池限制已保留的序列化 Page，`/v1/memory` 只报告这部分 Query/Node Page 账本。
+5. HTTP 响应临时副本、线程栈、运行库和 RSS 属于进程总占用，需要用 cgroup 或进程指标核对。
 
 资源错误通过 `ResourceLimitExceeded::Kind` 区分 Worker Exchange、DuckDB 内存、DuckDB spill、上游 Exchange 和上游 spill。Task 进入失败状态后仍保留可诊断的状态和计时，HTTP 错误码与 Trino Task 失败头用于 Coordinator 传播。
 

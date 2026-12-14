@@ -47,6 +47,7 @@ xduckdb-local-worker <worker-port> <catalog-id> <warehouse> \
 | 核对的资源 | 当前候选的额度与观测 |
 |---|---|
 | DuckDB 执行与临时数据 | `XDUCKDB_DUCKDB_MEMORY_BYTES` 约束 Worker 内共享 DuckDB 受管内存。`XDUCKDB_DUCKDB_SPILL_BYTES` 和 `XDUCKDB_DUCKDB_SPILL_DIRECTORY` 约束溢写并指定目录。每台 Worker 使用独立可写卷，观察空间、峰值和退出后残留。 |
+| Query/Connection 算子额度 | TaskUpdate 的 `query_max_memory_per_node` 或 Worker 默认 Query 份额会写入各 DuckDB Connection 的 `operator_memory_limit`。它能让超量排序和部分 Hash 算子按 `EXCEEDED_LOCAL_MEMORY_LIMIT` 失败并恢复连接，但各 Connection 独立计量，且不覆盖所有 DuckDB 分配，不能替代 cgroup 硬上限。 |
 | Exchange Page | `XDUCKDB_EXCHANGE_MEMORY_BYTES` 管节点 Page 池，`XDUCKDB_QUERY_MAX_MEMORY_PER_NODE_BYTES` 管该节点上单个 Query 的份额。认证的 `/v1/memory` 返回池容量、保留值及 Query/Task 归属。 |
 | 进程总占用 | 从 cgroup 或进程读取内存和峰值。页预算与 DuckDB 预算之外还有 HTTP 临时副本、线程栈和运行库开销。 |
 

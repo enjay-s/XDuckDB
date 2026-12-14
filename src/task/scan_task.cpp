@@ -1,5 +1,6 @@
 #include "task/scan_task.hpp"
 #include "engine/expression_evaluator.hpp"
+#include "engine/query_memory.hpp"
 
 #include "duckdb.h"
 #include "duckdb/main/capi/capi_internal.hpp"
@@ -193,10 +194,16 @@ void authorize_parquet(std::string& path, std::uint64_t file_size, const std::fi
 }
 
 struct ScanTask::ScanConnection {
-    explicit ScanConnection(duckdb_database database)
+    explicit ScanConnection(duckdb_database database, QueryMemoryLimit memory_limit = {})
     {
         if (!database || duckdb_connect(database, &handle) != DuckDBSuccess) {
             throw std::runtime_error("Could not open a DuckDB operator connection");
+        }
+        try {
+            engine::apply_connection_operator_memory_limit(handle, memory_limit.operator_bytes);
+        } catch (...) {
+            duckdb_disconnect(&handle);
+            throw;
         }
     }
     ~ScanConnection() { duckdb_disconnect(&handle); }
@@ -204,8 +211,9 @@ struct ScanTask::ScanConnection {
 };
 
 struct ScanTask::JoinExecution {
-    JoinExecution(duckdb_connection primary, duckdb_database database, const plan::BigintJoinPlan& plan, bool first)
-        : connection(first ? nullptr : std::make_unique<ScanConnection>(database)),
+    JoinExecution(duckdb_connection primary, duckdb_database database, const plan::BigintJoinPlan& plan, bool first,
+                  QueryMemoryLimit memory_limit)
+        : connection(first ? nullptr : std::make_unique<ScanConnection>(database, memory_limit)),
           join(connection ? connection->handle : primary, plan) {}
 
     std::unique_ptr<ScanConnection> connection;
@@ -213,8 +221,9 @@ struct ScanTask::JoinExecution {
 };
 
 struct ScanTask::GroupedRemoteAggregation {
-    GroupedRemoteAggregation(const plan::GroupedRemoteInput::LocalAggregation& plan, duckdb_database database)
-        : final(plan.final, database), partial(plan.partial, database) {}
+    GroupedRemoteAggregation(const plan::GroupedRemoteInput::LocalAggregation& plan, duckdb_database database,
+                             QueryMemoryLimit memory_limit)
+        : final(plan.final, database, memory_limit), partial(plan.partial, database, memory_limit) {}
 
     GroupedAggregation final;
     GroupedAggregation partial;
@@ -223,8 +232,10 @@ struct ScanTask::GroupedRemoteAggregation {
 ScanTask::ScanTask(_duckdb_connection* connection, std::string catalog_id, std::filesystem::path warehouse,
                    std::string_view first_update, std::size_t buffer_bytes, std::string task_id, FetchRemote fetch,
                    std::string s3_prefix, duckdb_database database, bool scan_aggregation, bool final_aggregation,
-                   bool join_pipeline, std::size_t hash_output_buffer_bytes, bool exchange_prefetch)
-    : connection_(connection), database_(database), catalog_id_(std::move(catalog_id)),
+                   bool join_pipeline, std::size_t hash_output_buffer_bytes, bool exchange_prefetch,
+                   QueryMemoryLimit query_memory_limit)
+    : connection_(connection), database_(database), query_memory_limit_(query_memory_limit),
+      catalog_id_(std::move(catalog_id)),
       warehouse_(std::filesystem::canonical(warehouse)), plan_(read_plan(first_update, catalog_id_, !s3_prefix.empty())),
       splits_(split_sources(plan_)), remaining_rows_(plan_.row_limit),
       task_id_(std::move(task_id)), fetch_(std::move(fetch)), s3_prefix_(std::move(s3_prefix)),
@@ -239,9 +250,9 @@ ScanTask::ScanTask(_duckdb_connection* connection, std::string catalog_id, std::
         throw std::invalid_argument("RemoteSource requires a Trino node and task ID");
     }
     if (plan_.remote_projection && plan_.remote_projection->mode != RemoteMode::pass) {
-        ordered_projection_ = std::make_unique<OrderedProjection>(*plan_.remote_projection, database_);
+        ordered_projection_ = std::make_unique<OrderedProjection>(*plan_.remote_projection, database_, query_memory_limit_);
     } else if (plan_.top_n_after_aggregation) {
-        ordered_projection_ = std::make_unique<OrderedProjection>(*plan_.top_n_after_aggregation);
+        ordered_projection_ = std::make_unique<OrderedProjection>(*plan_.top_n_after_aggregation, nullptr, query_memory_limit_);
     }
     if (scan_aggregation) {
         scan_aggregation_plan_ = ScanAggregationPlan::bind(plan_);
@@ -258,7 +269,7 @@ ScanTask::ScanTask(_duckdb_connection* connection, std::string catalog_id, std::
     }
     if (plan_.grouped_aggregation && !scan_aggregation_plan_ && !final_aggregation_plan_ &&
         (!join_pipeline_plan_ || !join_pipeline_plan_->partial_aggregation)) {
-        grouped_aggregation_ = std::make_unique<GroupedAggregation>(*plan_.grouped_aggregation, database_);
+        grouped_aggregation_ = std::make_unique<GroupedAggregation>(*plan_.grouped_aggregation, database_, query_memory_limit_);
         if (!plan_.constant_rows.empty()) {
             grouped_aggregation_->add_constants(plan_.constant_rows);
             plan_.constant_rows.clear();
@@ -266,17 +277,17 @@ ScanTask::ScanTask(_duckdb_connection* connection, std::string catalog_id, std::
     }
     for (const auto& source : plan_.grouped_remote_inputs) {
         grouped_remote_aggregations_.push_back(source.aggregation
-            ? std::make_unique<GroupedRemoteAggregation>(*source.aggregation, database_) : nullptr);
+            ? std::make_unique<GroupedRemoteAggregation>(*source.aggregation, database_, query_memory_limit_) : nullptr);
     }
     if (plan_.upstream_aggregation && (!join_pipeline_plan_ || !join_pipeline_plan_->aggregate_input)) {
-        upstream_aggregation_ = std::make_unique<GroupedAggregation>(*plan_.upstream_aggregation, database_);
+        upstream_aggregation_ = std::make_unique<GroupedAggregation>(*plan_.upstream_aggregation, database_, query_memory_limit_);
     }
     if (plan_.intermediate_aggregation && (!join_pipeline_plan_ || !join_pipeline_plan_->partial_aggregation)) {
-        intermediate_aggregation_ = std::make_unique<GroupedAggregation>(*plan_.intermediate_aggregation, database_);
+        intermediate_aggregation_ = std::make_unique<GroupedAggregation>(*plan_.intermediate_aggregation, database_, query_memory_limit_);
         if (!plan_.finalize_local_aggregation || !grouped_aggregation_) {
             throw std::invalid_argument("Incomplete local aggregation pipeline");
         }
-        finalize_local_aggregation_ = std::make_unique<GroupedAggregation>(*plan_.finalize_local_aggregation, database_);
+        finalize_local_aggregation_ = std::make_unique<GroupedAggregation>(*plan_.finalize_local_aggregation, database_, query_memory_limit_);
     }
     if (!plan_.intermediate_aggregation && plan_.finalize_local_aggregation &&
         (!join_pipeline_plan_ || !join_pipeline_plan_->partial_aggregation)) {
@@ -285,14 +296,14 @@ ScanTask::ScanTask(_duckdb_connection* connection, std::string catalog_id, std::
         if (!grouped_aggregation_) {
             throw std::invalid_argument("Incomplete raw single aggregation pipeline");
         }
-        finalize_local_aggregation_ = std::make_unique<GroupedAggregation>(*plan_.finalize_local_aggregation, database_);
+        finalize_local_aggregation_ = std::make_unique<GroupedAggregation>(*plan_.finalize_local_aggregation, database_, query_memory_limit_);
     }
     if (plan_.broadcast) {
         broadcast_.emplace(buffer_bytes);
     }
     if (!plan_.joins.empty() && !plan_.columns.empty()) {
         // Parquet 流与 Join 临时表分别使用独立连接，append 不会中断扫描结果。
-        scan_connection_ = std::make_unique<ScanConnection>(database);
+        scan_connection_ = std::make_unique<ScanConnection>(database, query_memory_limit_);
     }
     if (!join_pipeline_plan_) joins_.resize(plan_.joins.size());
     const auto partitions = plan_.buckets.empty() ? 1 : *std::max_element(plan_.buckets.begin(), plan_.buckets.end()) + 1;
@@ -332,7 +343,8 @@ BigintJoin& ScanTask::join_at(std::size_t index)
 {
     auto& execution = joins_.at(index);
     if (!execution) {
-        execution = std::make_unique<JoinExecution>(connection_, database_, plan_.joins[index], index == 0);
+        execution = std::make_unique<JoinExecution>(connection_, database_, plan_.joins[index], index == 0,
+                                                    query_memory_limit_);
     }
     return execution->join;
 }
@@ -1110,7 +1122,7 @@ ScanState ScanTask::step_join_pipeline()
         const auto& plan = *join_pipeline_plan_;
         if (plan.materialize_broadcasts) {
             if (!broadcast_connection_) {
-                broadcast_connection_ = std::make_unique<ScanConnection>(database_);
+                broadcast_connection_ = std::make_unique<ScanConnection>(database_, query_memory_limit_);
                 broadcast_inputs_.resize(plan.sources.size());
                 scalar_broadcast_seen_.resize(plan.sources.size());
                 for (std::size_t channel = 0; channel < plan.sources.size(); ++channel) {

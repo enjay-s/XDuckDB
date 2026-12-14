@@ -2,6 +2,7 @@
 
 #include "task/grouped_aggregation.hpp"
 #include "engine/expression_evaluator.hpp"
+#include "engine/query_memory.hpp"
 
 #include "engine/temporary_table.hpp"
 #include "task/decimal_sum.hpp"
@@ -117,7 +118,8 @@ void append_numeric(ProjectionColumn& column, const std::optional<Int128>& value
 
 struct GroupedAggregation::State {
     // 构造全局聚合或分组状态容器；空分组键表示只维护一个全局组。
-    explicit State(const GroupedAggregationPlan& input, duckdb_database database) : plan(input), database(database)
+    explicit State(const GroupedAggregationPlan& input, duckdb_database database, QueryMemoryLimit query_memory_limit)
+        : plan(input), database(database), query_memory_limit(query_memory_limit)
     {
         if (plan.keys.empty()) {
             groups.try_emplace(std::string{}, plan.aggregates.size());
@@ -128,7 +130,7 @@ struct GroupedAggregation::State {
     using Group = std::pair<std::string, std::vector<AggregateState>>;
 
     struct Spill {
-        explicit Spill(duckdb_database database, const GroupedAggregationPlan& plan)
+        explicit Spill(duckdb_database database, const GroupedAggregationPlan& plan, QueryMemoryLimit query_memory_limit)
             : hashed(can_hash_spill(plan)),
               typed_key(plan.keys.size() == 1 && plan.keys.front() != BlockType::variable_width)
         {
@@ -150,6 +152,7 @@ struct GroupedAggregation::State {
                 throw std::runtime_error("Could not open a DuckDB aggregation spill connection");
             }
             try {
+                engine::apply_connection_operator_memory_limit(connection, query_memory_limit.operator_bytes);
                 table.emplace(connection, "xduckdb_group_input", layout);
             } catch (...) {
                 duckdb_disconnect(&connection);
@@ -315,7 +318,7 @@ struct GroupedAggregation::State {
             throw ResourceLimitExceeded("Trino grouped aggregation reached its in-memory budget without a spill database");
         }
         // 保留有界的首批状态。后续由 DuckDB 管理，最终按键合并。
-        spill = std::make_unique<Spill>(database, plan);
+        spill = std::make_unique<Spill>(database, plan, query_memory_limit);
     }
 
     void append_hash_input(ProjectionPage& batch, const ProjectionPage& keys,
@@ -560,6 +563,7 @@ struct GroupedAggregation::State {
 
     const GroupedAggregationPlan plan;
     duckdb_database database;
+    QueryMemoryLimit query_memory_limit;
     Groups groups;
     std::size_t group_bytes = 0;
     std::unique_ptr<Spill> spill;
@@ -569,8 +573,9 @@ struct GroupedAggregation::State {
 };
 
 // 构造聚合执行器，内部 State 持有分组表、spill 句柄和输出游标。
-GroupedAggregation::GroupedAggregation(const GroupedAggregationPlan& plan, duckdb_database database)
-    : state_(std::make_unique<State>(plan, database)) {}
+GroupedAggregation::GroupedAggregation(const GroupedAggregationPlan& plan, duckdb_database database,
+                                     QueryMemoryLimit memory_limit)
+    : state_(std::make_unique<State>(plan, database, memory_limit)) {}
 GroupedAggregation::~GroupedAggregation() = default;
 
 // 消费一个投影页并更新所有分组状态。

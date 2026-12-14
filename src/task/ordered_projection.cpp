@@ -3,6 +3,7 @@
 
 #include "task/ordered_projection.hpp"
 
+#include "engine/query_memory.hpp"
 #include "engine/temporary_table.hpp"
 #include "task/resource_limit.hpp"
 
@@ -156,17 +157,18 @@ private:
 }
 
 struct OrderedProjection::State {
-    explicit State(const RemoteProjectionPlan& plan, duckdb_database database)
+    explicit State(const RemoteProjectionPlan& plan, duckdb_database database, QueryMemoryLimit memory_limit)
         : mode(plan.mode), layout(plan.layout), keys(plan.ordering), output_channels(plan.output_channels),
-          top_count(plan.top_count), database(database) {}
+          top_count(plan.top_count), database(database), memory_limit(memory_limit) {}
 
     struct Sort {
-        Sort(duckdb_database database, const std::vector<BlockType>& layout)
+        Sort(duckdb_database database, const std::vector<BlockType>& layout, QueryMemoryLimit memory_limit)
         {
             if (!database || duckdb_connect(database, &connection) != DuckDBSuccess) {
                 throw std::runtime_error("Could not open a DuckDB sort connection");
             }
             try {
+                engine::apply_connection_operator_memory_limit(connection, memory_limit.operator_bytes);
                 table.emplace(connection, "xduckdb_sort_input", layout);
             } catch (...) {
                 duckdb_disconnect(&connection);
@@ -325,6 +327,7 @@ struct OrderedProjection::State {
     const std::vector<std::size_t> output_channels;
     const std::size_t top_count;
     const duckdb_database database;
+    QueryMemoryLimit memory_limit;
     std::unordered_map<std::string, Stream> streams;
     std::unique_ptr<Sort> sort;
     std::vector<std::unique_ptr<Page>> pages;
@@ -335,8 +338,9 @@ struct OrderedProjection::State {
 };
 
 // 构造排序状态；TopN 和 merge 模式使用有界内存，普通排序可走 DuckDB 外部排序。
-OrderedProjection::OrderedProjection(const RemoteProjectionPlan& plan, duckdb_database database)
-    : state_(std::make_unique<State>(plan, database)) {}
+OrderedProjection::OrderedProjection(const RemoteProjectionPlan& plan, duckdb_database database,
+                                      QueryMemoryLimit memory_limit)
+    : state_(std::make_unique<State>(plan, database, memory_limit)) {}
 OrderedProjection::~OrderedProjection() = default;
 
 // 注册一个合并排序生产者，来源数量和重复生产者均受限制。
@@ -373,7 +377,7 @@ void OrderedProjection::append(const std::string& producer, std::string_view byt
         throw std::logic_error("Cannot add input after the Trino local sort started output");
     }
     if (!state_->sort) {
-        state_->sort = std::make_unique<State::Sort>(state_->database, state_->layout);
+        state_->sort = std::make_unique<State::Sort>(state_->database, state_->layout, state_->memory_limit);
     }
     state_->sort->table->append(page->columns);
 }

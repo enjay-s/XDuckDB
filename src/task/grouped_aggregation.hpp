@@ -2,6 +2,7 @@
 
 #include "iceberg/parquet_scan.hpp"
 #include "plan/fragment.hpp"
+#include "task/resource_limit.hpp"
 
 struct _duckdb_database;
 
@@ -11,7 +12,8 @@ namespace xduckdb::task {
 class GroupedAggregation {
 public:
     // 根据已绑定的分组聚合计划创建本地聚合状态；database 用于需要共享 DuckDB 资源的路径。
-    explicit GroupedAggregation(const plan::GroupedAggregationPlan& plan, _duckdb_database* database = nullptr);
+    explicit GroupedAggregation(const plan::GroupedAggregationPlan& plan, _duckdb_database* database = nullptr,
+                               QueryMemoryLimit memory_limit = {});
     // 释放聚合状态和可能创建的 DuckDB 临时表；调用方必须先消费完最后一个 next() 批次，
     // 且不能仍有引用 ProjectedRows 中变长视图的调用栈。
     ~GroupedAggregation();

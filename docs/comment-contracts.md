@@ -124,6 +124,8 @@ CI 还运行文档新鲜度审计及其单测，防止能力矩阵和第三方�
 | `protocol::decode_iceberg_task_update()` | 输入 `string_view` 只在调用内使用；返回的 `TaskUpdate` 拥有 Fragment 和 split 字符串；不发起网络或文件访问；畸形请求抛 `invalid_argument`。 |
 | `protocol::decode_output_buffers()` | 只解析 `outputIds` 合同；非广播消费者必须连续、封口且从 0 开始；广播消费者可独立编号但初始 token 为 0。 |
 | `protocol::decode_query_memory_limit()` | 无 Session 覆盖时返回节点默认额度；非法内存量不回退为无限额度；`resource_overcommit=true` 才允许使用节点容量。 |
+| `engine::apply_connection_operator_memory_limit()` | `bytes=0` 表示不设置 Connection-local 限额；正整数只通过无符号整数 SQL 写入固定 DuckDB 设置；设置失败由调用方断开已建立的 C API 句柄。 |
+| `task::QueryMemoryLimit` | 保存单个 Connection 的算子额度；同一 Task 的多个 Connection 不共享、不累计该额度，零值表示沿用 DuckDB 实例全局配置。 |
 | `plan::decode_bigint_scan_plan()` | 输入 Fragment 是已复制字符串；返回计划复制符号、常量、精度和字符串；JSON 合同错误与 `UnsupportedFragment` 分开。 |
 | `plan::detail::decode_expression()` | `yyjson_val*` 和类型视图只在绑定调用内有效；`ScalarExpression` 只保存通道、枚举和常量副本。 |
 | `plan::detail::aggregate_call()` | `AggregateCall` 是绑定中间态，`input_type`、`result_type` 和 `argument` 不得逃逸到长期计划。 |

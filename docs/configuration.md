@@ -42,8 +42,11 @@ TLS 三项必须同时为空或同时非空。启用后入站服务使用证书�
 | `XDUCKDB_DUCKDB_SPILL_BYTES` | `2147483648` | 正整数，通过 `max_temp_directory_size` 设置溢写额度。 |
 | `XDUCKDB_DUCKDB_SPILL_DIRECTORY` | DuckDB 默认临时目录 | 非空时必须是已存在的绝对目录。 |
 | `XDUCKDB_DUCKDB_ASYNC_THREADS` | `4` | 1 到 64。DuckDB 单连接执行线程固定为 `1`，异步线程用于 DuckDB 内部并行能力。 |
+| TaskUpdate `session.systemProperties.query_max_memory_per_node` | 无 Session 覆盖时使用 `XDUCKDB_QUERY_MAX_MEMORY_PER_NODE_BYTES` | 同时作为该 Query 各 DuckDB Connection 的 `operator_memory_limit` 输入。每个 Connection 独立执行该限额，不把多个 Connection 的额度相加为 Query 总物理内存。 |
 
 `XDUCKDB_DUCKDB_MEMORY_BYTES` 与 `XDUCKDB_DUCKDB_ALLOCATION_BYTES` 不是同一个分母。前者是 DuckDB 受管内存和驱逐阈值，后者是额外的物理分配限制。容器容量还必须覆盖 HTTP 临时副本、线程栈、运行库和 RSS。
+
+TaskUpdate 中的 Query 内存合同先用于 Exchange Page 份额；当前实现把同一数值写入 Task 主连接、Scan/Join 子连接、Broadcast 物化连接、聚合溢写连接和排序连接的 `operator_memory_limit`。该设置只约束读取算子内存额度的排序、Hash 聚合、DISTINCT、Window 等路径，不覆盖所有 DuckDB 分配，也不能据此宣称完整 Query 物理内存硬隔离。`resource_overcommit=true` 会按既有合同提升 Page 份额，并同样映射到 Connection 算子额度。
 
 ## Exchange、Task 和 HTTP
 

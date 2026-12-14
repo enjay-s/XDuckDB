@@ -4,6 +4,7 @@
 #include "duckdb.h"
 #include "httplib.hpp"
 #include "engine/duckdb_memory.hpp"
+#include "engine/query_memory.hpp"
 #include "exchange/direct_exchange_client.hpp"
 #include "exchange/upstream_task_failure.hpp"
 #include "protocol/bigint_page.hpp"
@@ -287,10 +288,16 @@ struct TaskReadback {
 class Connection {
 public:
     Connection() = default;
-    explicit Connection(duckdb_database database)
+    explicit Connection(duckdb_database database, std::uint64_t operator_memory_bytes = 0)
     {
         if (duckdb_connect(database, &handle) != DuckDBSuccess) {
             throw std::runtime_error("Could not open a DuckDB Task connection");
+        }
+        try {
+            engine::apply_connection_operator_memory_limit(handle, operator_memory_bytes);
+        } catch (...) {
+            duckdb_disconnect(&handle);
+            throw;
         }
     }
     ~Connection() { close(); }
@@ -304,6 +311,10 @@ public:
 struct QueryPageMemory {
     explicit QueryPageMemory(std::uint64_t bytes) : limit(bytes) {}
     const std::uint64_t limit;
+    // 每个 DuckDB Connection 分别设置的 operator_memory_limit。
+    // 当前与 Query Page 份额使用同一 Session 数值，但它不是跨 Connection 的
+    // 共享算子总额，也不替代进程级内存核算。
+    const std::uint64_t operator_limit = limit;
     std::uint64_t reserved = 0;
     std::uint64_t receiving = 0;
 };
@@ -323,9 +334,11 @@ struct TaskEntry {
               task::FetchRemote fetch, const std::string& s3_prefix, bool scan_aggregation, bool final_aggregation,
               bool join_pipeline, const TrinoNode* node, int port, std::size_t hash_output_buffer_bytes,
               NodePageMemory& node_memory, std::shared_ptr<QueryPageMemory> query_memory, bool exchange_prefetch)
-        : connection(database), scan(connection.handle, catalog_id, warehouse, request, protocol::result_buffer_bytes,
-                                     id, std::move(fetch), s3_prefix, database, scan_aggregation, final_aggregation,
-                                     join_pipeline, hash_output_buffer_bytes, exchange_prefetch),
+        : connection(database, query_memory ? query_memory->operator_limit : 0),
+          scan(connection.handle, catalog_id, warehouse, request, protocol::result_buffer_bytes, id,
+               std::move(fetch), s3_prefix, database, scan_aggregation, final_aggregation, join_pipeline,
+               hash_output_buffer_bytes, exchange_prefetch,
+               task::QueryMemoryLimit{query_memory ? query_memory->operator_limit : 0}),
           wire{std::move(id), 1, buffer_version}, instance_id(std::to_string(instance)),
           node_id(node ? std::string_view(node->id()) : std::string_view{}),
           worker_uri(node ? node->uri(port) : std::string{}), query_memory(std::move(query_memory)),

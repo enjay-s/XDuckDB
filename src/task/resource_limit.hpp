@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstdint>
 #include <stdexcept>
 #include <string>
 
@@ -21,6 +22,13 @@ public:
 
 private:
     Kind kind_ = Kind::worker_memory;
+};
+
+// 保存每个 DuckDB Connection 独立使用的算子中间状态额度。
+// 多个 Connection 不会共享或累计这个额度；0 表示不设置 Connection-local 限制，
+// 继续使用 DuckDB 实例全局 memory_limit。
+struct QueryMemoryLimit {
+    std::uint64_t operator_bytes = 0;
 };
 
 }
