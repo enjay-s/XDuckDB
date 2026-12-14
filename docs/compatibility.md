@@ -6,7 +6,20 @@ XDuckDB 在原版 Trino 484 的专用只读集群中替换计算 Worker。客户
 
 本文保存兼容性与 CI/Artifact 时间线。最新已推送身份、提交后的新 Run 和实时状态以 [发布准出清单](release-readiness.md) 与 [供应链审计入口](supply-chain.md) 为准。
 
-## 当前内容闭合基线（R757，Run182，2026-12-14 回写）
+## 当前内容闭合基线（R815，Run190，2026-12-14 回写）
+
+当前最新已读回并完成四件 Artifact 严格语义闭合的身份是 [`e78510c96663a97a55226816f92d137a17c74f90`](https://github.com/enjay-s/XDuckDB/commit/e78510c96663a97a55226816f92d137a17c74f90)，标题为 `docs: Refresh Run189 artifact readiness identity`。Run190 [`49300989219`](https://github.com/enjay-s/XDuckDB/actions/runs/49300989219) 五个 Job 均成功，Job 耗时为 `supply-chain 30s`、`test 27m 20s`、`native-compose 21m 42s`、`final-image-supply-chain 26m 47s`、`java-reference 1m 23s`。R815 完成四件 Artifact ID、ZIP SHA256、ZIP 完整性、identity 和语义复算，结果为 `PASS_RUN190_ARTIFACT_SEMANTIC_SCOPE`、`error_count=0`。
+
+| Run190 Artifact | ID / 来源 | ZIP SHA256 | 内容闭合 |
+|---|---:|---|---|
+| `trino-484-iceberg-reference` | `16757972565` | `3ae81aa3b227ba6dabc2fe89f949fe49441b37e6bd508cc0409f79048dfaf60a` | QueryId `20261214_134847_00005_6u5h5`，2 行多重集相等。 |
+| `trino-484-xduckdb-iceberg` | `16761687666` | `aca9d11ec2b780efa4b00f8227d71861bd67bed6fa237ad25f85a0bc976b3b81` | `worker_source_commit=e78510c`、`dirty=false`，Trino `e2d50bb7…1d01`，Tiny/SF1 TPC-H 各 `22/22 PASS`，SF1 并发 `32/32 PASS`，JDBC 39 组与 S3 40 组行多重集 `0 mismatch`，各 138 Task `FINISHED`。 |
+| `trino-484-xduckdb-native-compose` | `16760746416` | `6453762f83a4247acf5d91cea79fbf859ab9351cfa1eb4f469adf8766990391e` | TPC-H `22/22 PASS`、15 组行多重集通过、3 个 LIMIT 合同通过、写操作 `PERMISSION_DENIED`，双 Worker 退出码 0。 |
+| `trino-484-xduckdb-final-image-supply-chain` | `16761057780` | `77c5362b8cf524c9c7208bccdfff7dbb427ca7ac212b502ccfa53d2bd0826e4c` | Image ID `sha256:d4b240aa7f8f7fc1ee4ac4d98b039c92ba71d78a2466a3d1a4c12331eddce267`；Grype Critical/High `0/0`，Medium `60`、Low `7`、Negligible `2`，37 个唯一 CVE；SPDX 95 packages、2402 files、2915 relationships、84 个 `NOASSERTION` licenseConcluded package。 |
+
+S3 Worker-loss 原查询 `20261214_140910_00041_hgugf` 按合同失败 `TOO_MANY_REQUESTS_FAILED`，恢复查询 `20261214_140937_00073_hgugf` 为 `6/6 FINISHED` 且 6 行匹配。Run190 结论只绑定 `e78510c`，不能迁移给本轮文档提交、Run191 或后续身份。它仍只覆盖公开 GitHub Actions 单宿主机、fixture/Compose 拓扑和 Artifact 语义范围，企业生产替换保持 `PARTIAL_NO_GO`。
+
+## 历史内容闭合基线（R757，Run182，2026-12-14）
 
 最新已读回并完成四件 Artifact 严格语义闭合、同时包含新增源码隐私 Gate 的身份是 [`769db7bd8030a4c24ba2b9fc5449b07952551b63`](https://github.com/enjay-s/XDuckDB/commit/769db7bd8030a4c24ba2b9fc5449b07952551b63)，标题为 `Add source privacy gate to supply chain CI`。Run182 [`49219825537`](https://github.com/enjay-s/XDuckDB/actions/runs/49219825537) 于 2026-12-14T13:58:13+08:00 读回终态成功，五个 Job 均成功。冻结页面直接展示总时长 `27m 59s`，Job 耗时为 `supply-chain` 24s、`test` 30m 40s、`native-compose` 20m 32s、`final-image-supply-chain` 20m 59s、`java-reference` 1m 18s。冻结终态页 SHA256 为 `f649d7197508a2b05e550ff5455705c99933f68c5fd19765cf4f1696e056a6bd`。
 
