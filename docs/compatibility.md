@@ -6,18 +6,20 @@ XDuckDB 在原版 Trino 484 的专用只读集群中替换计算 Worker。客户
 
 本文保存兼容性与 CI/Artifact 时间线。最新已推送身份、提交后的新 Run 和实时状态以 [发布准出清单](release-readiness.md) 与 [供应链审计入口](supply-chain.md) 为准。
 
-## 当前内容闭合基线（R815，Run190，2026-12-14 回写）
+## 当前内容闭合基线（R817，Run191，2026-12-15 回写）
 
-当前最新已读回并完成四件 Artifact 严格语义闭合的身份是 [`e78510c96663a97a55226816f92d137a17c74f90`](https://github.com/enjay-s/XDuckDB/commit/e78510c96663a97a55226816f92d137a17c74f90)，标题为 `docs: Refresh Run189 artifact readiness identity`。Run190 [`49300989219`](https://github.com/enjay-s/XDuckDB/actions/runs/49300989219) 五个 Job 均成功，Job 耗时为 `supply-chain 30s`、`test 27m 20s`、`native-compose 21m 42s`、`final-image-supply-chain 26m 47s`、`java-reference 1m 23s`。R815 完成四件 Artifact ID、ZIP SHA256、ZIP 完整性、identity 和语义复算，结果为 `PASS_RUN190_ARTIFACT_SEMANTIC_SCOPE`、`error_count=0`。
+当前最新已读回并完成四件 Artifact 严格语义闭合的身份是 [`aeb20acb1df534446b4b6c3667d0c3ab8de40494`](https://github.com/enjay-s/XDuckDB/commit/aeb20acb1df534446b4b6c3667d0c3ab8de40494)，标题为 `docs: Refresh Run190 readiness baseline`。Run191 [`49322269116`](https://github.com/enjay-s/XDuckDB/actions/runs/49322269116) 五个 Job 均成功，Job 耗时为 `supply-chain 21s`、`test 27m 28s`、`native-compose 29m 58s`、`final-image-supply-chain 30m 23s`、`java-reference 1m 18s`。R817 完成四件 Artifact ID、ZIP SHA256、ZIP 完整性、identity 和语义复算，结果为 `PASS_RUN191_ARTIFACT_SEMANTIC_SCOPE`、`error_count=0`。
 
-| Run190 Artifact | ID / 来源 | ZIP SHA256 | 内容闭合 |
+| Run191 Artifact | ID / 来源 | ZIP SHA256 | 内容闭合 |
 |---|---:|---|---|
-| `trino-484-iceberg-reference` | `16757972565` | `3ae81aa3b227ba6dabc2fe89f949fe49441b37e6bd508cc0409f79048dfaf60a` | QueryId `20261214_134847_00005_6u5h5`，2 行多重集相等。 |
-| `trino-484-xduckdb-iceberg` | `16761687666` | `aca9d11ec2b780efa4b00f8227d71861bd67bed6fa237ad25f85a0bc976b3b81` | `worker_source_commit=e78510c`、`dirty=false`，Trino `e2d50bb7…1d01`，Tiny/SF1 TPC-H 各 `22/22 PASS`，SF1 并发 `32/32 PASS`，JDBC 39 组与 S3 40 组行多重集 `0 mismatch`，各 138 Task `FINISHED`。 |
-| `trino-484-xduckdb-native-compose` | `16760746416` | `6453762f83a4247acf5d91cea79fbf859ab9351cfa1eb4f469adf8766990391e` | TPC-H `22/22 PASS`、15 组行多重集通过、3 个 LIMIT 合同通过、写操作 `PERMISSION_DENIED`，双 Worker 退出码 0。 |
-| `trino-484-xduckdb-final-image-supply-chain` | `16761057780` | `77c5362b8cf524c9c7208bccdfff7dbb427ca7ac212b502ccfa53d2bd0826e4c` | Image ID `sha256:d4b240aa7f8f7fc1ee4ac4d98b039c92ba71d78a2466a3d1a4c12331eddce267`；Grype Critical/High `0/0`，Medium `60`、Low `7`、Negligible `2`，37 个唯一 CVE；SPDX 95 packages、2402 files、2915 relationships、84 个 `NOASSERTION` licenseConcluded package。 |
+| `trino-484-iceberg-reference` | `16774171439` | `a221fc8ec40c94fe4899508fc774dff480cdb576acc5ba15336728665e8eccfa` | QueryId `20261214_153034_00007_233in`，2 行多重集相等。 |
+| `trino-484-xduckdb-iceberg` | `16776670879` | `97489e1d3139cbd3b120d72a2be93fd55c93a98560b5d80c8d9160785ec2a4e0` | `worker_source_commit=aeb20ac`、`dirty=false`，Trino `e2d50bb7…1d01`，Tiny/SF1 TPC-H 各 `22/22 PASS`，SF1 并发 `32/32 PASS`，JDBC 39 组与 S3 40 组行多重集 `0 mismatch`，各 138 Task `FINISHED`。 |
+| `trino-484-xduckdb-native-compose` | `16775067915` | `285329b9203cfa8fc63522eb623d37680644395b71e694c40cc23c9d7f7c0eec` | TPC-H `22/22 PASS`、15 组行多重集通过、3 个 LIMIT 合同通过、写操作 `PERMISSION_DENIED`，双 Worker 退出码 0。 |
+| `trino-484-xduckdb-final-image-supply-chain` | `16776146903` | `d8f4ae183c75a04599107d3aa34325bfd17c469b537da58d7679ad38100954bb` | Image ID `sha256:f7eda29ca1f21b19ba4ffb3c82613195de8dc2bb6be56a9b3d14394eaec87de2`；image tar SHA256 `312350832040113c93b6211312db7714ffcbfc1c68ae97dfa38e68dd8c4772b2`；Grype Critical/High `0/0`，Medium `60`、Low `7`、Negligible `2`，37 个唯一 CVE；SPDX 95 packages、2402 files、2915 relationships、84 个 `NOASSERTION` licenseConcluded package。 |
 
-S3 Worker-loss 原查询 `20261214_140910_00041_hgugf` 按合同失败 `TOO_MANY_REQUESTS_FAILED`，恢复查询 `20261214_140937_00073_hgugf` 为 `6/6 FINISHED` 且 6 行匹配。Run190 结论只绑定 `e78510c`，不能迁移给本轮文档提交、Run191 或后续身份。它仍只覆盖公开 GitHub Actions 单宿主机、fixture/Compose 拓扑和 Artifact 语义范围，企业生产替换保持 `PARTIAL_NO_GO`。
+S3 Worker-loss 原查询 `20261214_155104_00041_gh3hp` 按合同失败 `TOO_MANY_REQUESTS_FAILED`，恢复查询 `20261214_155130_00072_gh3hp` 为 `6/6 FINISHED` 且 6 行匹配。Run191 结论只绑定 `aeb20ac`，不能迁移给本轮文档提交、Run192 或后续身份。它仍只覆盖公开 GitHub Actions 单宿主机、fixture/Compose 拓扑和 Artifact 语义范围，企业生产替换保持 `PARTIAL_NO_GO`。
+
+Run190 / `e78510c96663a97a55226816f92d137a17c74f90` 是相邻完整 Artifact 闭合基线，R815 已完成同一范围严格复算。Run190 结论只绑定 `e78510c`，不能迁移给 Run191。
 
 ## 历史内容闭合基线（R757，Run182，2026-12-14）
 
