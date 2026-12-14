@@ -242,6 +242,94 @@ class FinalImageLicenseEnrichTest(unittest.TestCase):
                         ]["sources"]}
         self.assertIn(target_path, source_paths)
 
+    def test_duplicate_alias_records_are_rejected_by_standalone_enrich(self) -> None:
+        """同一归一化别名存在两条记录时，增强入口不能用字典末值消除歧义。"""
+        alias_path = "usr/share/common-licenses/GPL"
+        target_path = "usr/share/common-licenses/GPL-3"
+        common_text = "Synthetic GPL versioned license body.\n"
+        copyright_text = "License: GPL-3\n"
+        value = spdx()
+        value["packages"][1]["licenseDeclared"] = "LicenseRef-GPL-3"
+        value["hasExtractedLicensingInfos"] = [{
+            "licenseId": "LicenseRef-GPL-3",
+            "name": "GPL-3",
+            "extractedText": "NOASSERTION",
+        }]
+        bundle_value = bundle(value, copyright_text, common_text)
+        target_record = bundle_value["files"].pop(COMMON_PATH)
+        bundle_value["files"][target_path] = target_record
+        bundle_value["files"][alias_path] = dict(target_record)
+        value["files"][1]["fileName"] = "/" + target_path
+        value["files"][1]["checksums"][0]["checksumValue"] = sha256_text(common_text)
+        value["files"].append({
+            "SPDXID": "SPDXRef-file-gpl-alias",
+            "fileName": "/" + alias_path,
+            "checksums": [{"algorithm": "SHA1", "checksumValue": "0" * 40}],
+        })
+        duplicate = {
+            "SPDXID": "SPDXRef-file-gpl-alias-duplicate",
+            "fileName": alias_path,
+            "checksums": [{"algorithm": "SHA256", "checksumValue": sha256_text(common_text)}],
+        }
+        value["files"].append(duplicate)
+        bundle_value["input_sha256"]["spdx"] = hashlib.sha256(spdx_bytes(value)).hexdigest()
+
+        with self.assertRaises(self.enrich.gate.GateError):
+            self.enrich.enrich(value, bundle_value)
+
+    def test_nonplaceholder_alias_sha1_is_rejected_by_standalone_enrich(self) -> None:
+        """非全零 SHA1 不属于符号链接占位合同，增强入口必须失败关闭。"""
+        alias_path = "usr/share/common-licenses/GPL"
+        target_path = "usr/share/common-licenses/GPL-3"
+        common_text = "Synthetic GPL versioned license body.\n"
+        copyright_text = "License: GPL-3\n"
+        value = spdx()
+        value["packages"][1]["licenseDeclared"] = "LicenseRef-GPL-3"
+        value["hasExtractedLicensingInfos"] = [{
+            "licenseId": "LicenseRef-GPL-3",
+            "name": "GPL-3",
+            "extractedText": "NOASSERTION",
+        }]
+        bundle_value = bundle(value, copyright_text, common_text)
+        target_record = bundle_value["files"].pop(COMMON_PATH)
+        bundle_value["files"][target_path] = target_record
+        bundle_value["files"][alias_path] = dict(target_record)
+        value["files"][1]["fileName"] = "/" + target_path
+        value["files"][1]["checksums"][0]["checksumValue"] = sha256_text(common_text)
+        value["files"].append({
+            "SPDXID": "SPDXRef-file-gpl-alias",
+            "fileName": "/" + alias_path,
+            "checksums": [{"algorithm": "SHA1", "checksumValue": "1" * 40}],
+        })
+        bundle_value["input_sha256"]["spdx"] = hashlib.sha256(spdx_bytes(value)).hexdigest()
+
+        with self.assertRaises(self.enrich.gate.GateError):
+            self.enrich.enrich(value, bundle_value)
+
+    def test_bundle_alias_without_spdx_record_is_rejected(self) -> None:
+        """Bundle 保留别名正文但 SPDX 已删除记录时，不能合成不存在的来源绑定。"""
+        alias_path = "usr/share/common-licenses/GPL"
+        target_path = "usr/share/common-licenses/GPL-3"
+        common_text = "Synthetic GPL versioned license body.\n"
+        copyright_text = "License: GPL-3\n"
+        value = spdx()
+        value["packages"][1]["licenseDeclared"] = "LicenseRef-GPL-3"
+        value["hasExtractedLicensingInfos"] = [{
+            "licenseId": "LicenseRef-GPL-3",
+            "name": "GPL-3",
+            "extractedText": "NOASSERTION",
+        }]
+        bundle_value = bundle(value, copyright_text, common_text)
+        target_record = bundle_value["files"].pop(COMMON_PATH)
+        bundle_value["files"][target_path] = target_record
+        bundle_value["files"][alias_path] = dict(target_record)
+        value["files"][1]["fileName"] = "/" + target_path
+        value["files"][1]["checksums"][0]["checksumValue"] = sha256_text(common_text)
+        bundle_value["input_sha256"]["spdx"] = hashlib.sha256(spdx_bytes(value)).hexdigest()
+
+        with self.assertRaises(self.enrich.gate.GateError):
+            self.enrich.enrich(value, bundle_value)
+
     def test_common_reference_preserves_additional_terms_and_follows_chain(self) -> None:
         final_text = "Synthetic final license body.\n"
         pointer_text = "See /usr/share/common-licenses/FinalFixture for the complete license.\n"

@@ -25,6 +25,13 @@ TOKEN = re.compile(r"[A-Za-z0-9][A-Za-z0-9.+-]*|[()]")
 LICENSE_REF = re.compile(r"LicenseRef-[A-Za-z0-9.-]+")
 ELEMENT_ID = re.compile(r"SPDXRef-[A-Za-z0-9.-]+")
 PLACEHOLDERS = {"", "NONE", "NOASSERTION"}
+ZERO_SHA1_DIGEST = "0" * 40
+SOURCE_SHA256 = re.compile(r"[0-9a-f]{64}\Z")
+VERSION_ALIAS_TARGETS = {
+    "usr/share/common-licenses/GPL": "usr/share/common-licenses/GPL-3",
+    "usr/share/common-licenses/LGPL": "usr/share/common-licenses/LGPL-3",
+    "usr/share/common-licenses/GFDL": "usr/share/common-licenses/GFDL-1.3",
+}
 
 
 class GateError(ValueError):
@@ -45,6 +52,92 @@ def identifier(value: object, pattern: re.Pattern) -> str:
     if not isinstance(value, str) or len(value) > 512 or not pattern.fullmatch(value):
         raise GateError("invalid_identifier")
     return value
+
+
+def normalize_source_path(value: object, *, strict: bool = True) -> str:
+    """归一化 SPDX 与来源 bundle 共用的文件路径。"""
+    if not isinstance(value, str):
+        raise GateError("invalid_source_path")
+    if value.startswith("./"):
+        value = value[2:]
+    if value.startswith("/"):
+        value = value[1:]
+    if strict and (not value or len(value) > 1024 or value.startswith("/")):
+        raise GateError("invalid_source_path")
+    return value
+
+
+def checksum_values(checksums: object, algorithm: str) -> list[str]:
+    """提取指定算法的校验值，并拒绝损坏的 checksum 数组。"""
+    if not isinstance(checksums, list) or len(checksums) > MAX_ITEMS:
+        raise GateError("invalid_checksum_array")
+    values: list[str] = []
+    for entry in checksums:
+        if not isinstance(entry, dict):
+            raise GateError("invalid_checksum_entry")
+        if entry.get("algorithm") == algorithm:
+            value = entry.get("checksumValue")
+            if not isinstance(value, str):
+                raise GateError("invalid_checksum_value")
+            values.append(value)
+    return values
+
+
+def bind_spdx_source_checksums(spdx: dict, copyright_paths: set[str]) -> dict[str, str]:
+    """建立 SPDX 来源路径到唯一 SHA256 的绑定。
+
+    公共许可证别名只接受“唯一全零 SHA1 占位”或“唯一合法 SHA256”两种记录。
+    占位别名延后绑定到固定版本目标；同一归一化路径出现多条记录时拒绝歧义。
+    """
+    if not isinstance(copyright_paths, set) or any(
+        not isinstance(path, str) for path in copyright_paths
+    ):
+        raise GateError("invalid_copyright_paths")
+
+    expected: dict[str, str] = {}
+    placeholder_aliases: set[str] = set()
+    seen_paths: set[str] = set()
+    files = array(spdx.get("files", []))
+    for item in files:
+        raw_name = item.get("fileName")
+        if not isinstance(raw_name, str):
+            raise GateError("invalid_spdx_file_path")
+        name = normalize_source_path(raw_name, strict=False)
+        if name not in copyright_paths and not name.startswith("usr/share/common-licenses/"):
+            continue
+        name = normalize_source_path(raw_name)
+        if name in seen_paths:
+            raise GateError("duplicate_source_checksum")
+        seen_paths.add(name)
+
+        checksums = item.get("checksums", [])
+        if name in VERSION_ALIAS_TARGETS:
+            sha1_digests = checksum_values(checksums, "SHA1")
+            sha256_digests = checksum_values(checksums, "SHA256")
+            if len(checksums) == 1 and sha1_digests == [ZERO_SHA1_DIGEST]:
+                placeholder_aliases.add(name)
+                continue
+            if (len(sha256_digests) == 1
+                    and SOURCE_SHA256.fullmatch(sha256_digests[0])):
+                expected[name] = sha256_digests[0]
+                continue
+            raise GateError("invalid_version_alias_checksum")
+
+        digests = checksum_values(checksums, "SHA256")
+        if len(digests) != 1 or not SOURCE_SHA256.fullmatch(digests[0]):
+            raise GateError("missing_or_ambiguous_source_checksum")
+        expected[name] = digests[0]
+
+    for alias, target in VERSION_ALIAS_TARGETS.items():
+        if alias in expected or alias not in placeholder_aliases:
+            continue
+        if target not in expected:
+            raise GateError("missing_or_ambiguous_source_checksum")
+        expected[alias] = expected[target]
+
+    if not copyright_paths.issubset(expected):
+        raise GateError("copyright_source_not_in_spdx")
+    return expected
 
 
 def license_refs(expression: object) -> set[str]:

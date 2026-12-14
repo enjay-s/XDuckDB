@@ -490,37 +490,18 @@ def validate_bundle_identity(
         if package.get("copyright_path") != authoritative_copyright_paths[package_id]:
             raise gate.GateError("bundle_copyright_path_mismatch")
 
+    expected_checksums = gate.bind_spdx_source_checksums(spdx, set(copyright_paths.values()))
     spdx_files = {}
     for item in spdx.get("files", []):
         if isinstance(item, dict) and isinstance(item.get("fileName"), str):
             spdx_files[normalized_spdx_path(item["fileName"])] = item
-    source_aliases = {
-        "usr/share/common-licenses/GPL": "usr/share/common-licenses/GPL-3",
-        "usr/share/common-licenses/LGPL": "usr/share/common-licenses/LGPL-3",
-        "usr/share/common-licenses/GFDL": "usr/share/common-licenses/GFDL-1.3",
-    }
     for path, record in sources.items():
         normalized_path = normalized_spdx_path(path)
         spdx_file = spdx_files.get(normalized_path)
-        alias_target = source_aliases.get(normalized_path)
-        if alias_target is not None and spdx_file is not None:
-            alias_digests = [
-                entry.get("checksumValue")
-                for entry in spdx_file.get("checksums", [])
-                if isinstance(entry, dict) and entry.get("algorithm") == "SHA256"
-            ]
-            if len(alias_digests) != 1:
-                spdx_file = spdx_files.get(alias_target)
-        elif spdx_file is None and alias_target is not None:
-            spdx_file = spdx_files.get(alias_target)
         if spdx_file is None:
             raise gate.GateError("bundle_file_not_in_spdx")
-        digests = [
-            entry.get("checksumValue")
-            for entry in spdx_file.get("checksums", [])
-            if isinstance(entry, dict) and entry.get("algorithm") == "SHA256"
-        ]
-        if len(digests) != 1 or digests[0] != record["sha256"]:
+        expected_digest = expected_checksums.get(normalized_path)
+        if expected_digest is None or expected_digest != record["sha256"]:
             raise gate.GateError("bundle_file_checksum_mismatch")
 
 
