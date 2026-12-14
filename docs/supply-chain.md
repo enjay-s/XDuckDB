@@ -33,6 +33,14 @@ CI 使用固定 Syft `v1.54.0` 和仓内 [`.syft.yaml`](../.syft.yaml)。该配�
 `runtime-sbom-gate.json`，并生成 `runtime-sbom-gate.sha256`，两个文件均进入最终镜像
 Artifact。
 
+SPDX 读取预算为 32 MiB，指纹为 64 KiB。两个入口统一使用
+`read_limited_bytes`：以 `O_NOFOLLOW | O_NONBLOCK` 打开末级路径，先在同一描述符上
+确认普通文件与大小，再以无缓冲流最多读取 `limit + 1` 字节。超限、短读、大小、
+inode 或修改时间漂移均拒绝；所有分支释放描述符。父目录由 CI 工作目录控制，本门禁
+不承诺拒绝父目录符号链接，也不以这些检查证明文件来自可信发布方。
+输入错误继续返回脱敏类别与 exit `2`，不打印输入路径或底层异常正文。
+该约束属于当前本地读取预算修复候选；提交、CI 和新镜像身份须单独验收，不能沿用旧 Run。
+
 ```bash
 PYTHONDONTWRITEBYTECODE=1 python3 -m unittest \
   tests.final_image_runtime_sbom_gate_test \

@@ -10,7 +10,9 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import re
+import stat
 import sys
 from pathlib import Path
 from typing import Any
@@ -37,19 +39,46 @@ def sha256_bytes(raw: bytes) -> str:
     return hashlib.sha256(raw).hexdigest()
 
 
-def read_limited_json(path: Path, limit: int) -> Any:
-    """有界读取并解析 JSON，拒绝超限和重复键。"""
-    if path.is_symlink() or not path.is_file():
-        raise GateError("invalid_input_file")
+def read_limited_bytes(
+    path: Path, limit: int, budget_category: str = "input_budget_exceeded"
+) -> bytes:
+    """打开普通文件并最多读取limit+1字节，拒绝末级链接与读取期间身份漂移。
+
+    使用非阻塞打开避免FIFO等待；父目录须由调用环境控制，不承诺拒绝父目录链接。
+    预算在读取前和读取后均检查，同一描述符上的元数据前后必须一致。
+    """
+    if type(limit) is not int or limit <= 0:
+        raise GateError("invalid_input_budget")
     try:
-        size = path.stat().st_size
-    except OSError as error:
-        raise GateError("invalid_input_file") from error
-    if size > limit:
-        raise GateError("input_budget_exceeded")
-    raw = path.read_bytes()
-    if len(raw) > limit:
-        raise GateError("input_budget_exceeded")
+        descriptor = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+    except OSError:
+        raise GateError("invalid_input_file") from None
+    try:
+        before = os.fstat(descriptor)
+        if not stat.S_ISREG(before.st_mode):
+            raise GateError("invalid_input_file")
+        if before.st_size < 0 or before.st_size > limit:
+            raise GateError(budget_category)
+        stream = os.fdopen(descriptor, "rb", buffering=0)
+    except BaseException:
+        os.close(descriptor)
+        raise
+    with stream:
+        raw = stream.read(limit + 1)
+        if len(raw) > limit:
+            raise GateError(budget_category)
+        after = os.fstat(stream.fileno())
+        fields = ("st_dev", "st_ino", "st_size", "st_mtime_ns", "st_ctime_ns")
+        if len(raw) != before.st_size or any(
+            getattr(before, field) != getattr(after, field) for field in fields
+        ):
+            raise GateError("input_changed_during_read")
+    return raw
+
+
+def read_limited_json(path: Path, limit: int) -> Any:
+    """通过统一有界入口读取JSON，拒绝重复键和非标准常量。"""
+    raw = read_limited_bytes(path, limit)
 
     def reject_duplicate_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
         """在 JSON 对象解析阶段发现重复键时拒绝该 SBOM 输入。"""
@@ -213,7 +242,9 @@ def main() -> int:
 
     try:
         spdx = read_limited_json(args.spdx, MAX_SPDX_BYTES)
-        fingerprints = parse_fingerprints(args.fingerprints.read_bytes())
+        fingerprints = parse_fingerprints(read_limited_bytes(
+            args.fingerprints, MAX_FINGERPRINT_BYTES, "fingerprint_budget_exceeded"
+        ))
         summary = audit(spdx, fingerprints)
         code = 0 if summary["gate"] == "PASS_RUNTIME_SBOM_IDENTITY" else 1
     except GateError as error:
