@@ -31,7 +31,7 @@ GATE = load_gate()
 
 
 def fingerprint(name: str, digest: str) -> str:
-    """构造镜像指纹行。"""
+    """构造一条与运行文件路径和摘要绑定的镜像指纹记录。"""
     return f"{digest}  /usr/local/{name}\n"
 
 

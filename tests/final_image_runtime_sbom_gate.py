@@ -46,6 +46,7 @@ def read_limited_json(path: Path, limit: int) -> Any:
         raise GateError("input_budget_exceeded")
 
     def reject_duplicate_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+        """在 JSON 对象解析阶段发现重复键时拒绝该 SBOM 输入。"""
         result: dict[str, Any] = {}
         for key, value in pairs:
             if key in result:
