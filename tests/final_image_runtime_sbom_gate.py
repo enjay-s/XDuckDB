@@ -41,6 +41,12 @@ def read_limited_json(path: Path, limit: int) -> Any:
     """有界读取并解析 JSON，拒绝超限和重复键。"""
     if path.is_symlink() or not path.is_file():
         raise GateError("invalid_input_file")
+    try:
+        size = path.stat().st_size
+    except OSError as error:
+        raise GateError("invalid_input_file") from error
+    if size > limit:
+        raise GateError("input_budget_exceeded")
     raw = path.read_bytes()
     if len(raw) > limit:
         raise GateError("input_budget_exceeded")
@@ -54,8 +60,16 @@ def read_limited_json(path: Path, limit: int) -> Any:
             result[key] = value
         return result
 
+    def reject_constant(value: str) -> None:
+        """拒绝 JSON 标准之外的 NaN 和 Infinity 常量。"""
+        raise GateError("invalid_json_constant")
+
     try:
-        return json.loads(raw.decode("utf-8"), object_pairs_hook=reject_duplicate_keys)
+        return json.loads(
+            raw.decode("utf-8"),
+            object_pairs_hook=reject_duplicate_keys,
+            parse_constant=reject_constant,
+        )
     except (UnicodeDecodeError, json.JSONDecodeError) as error:
         raise GateError("invalid_json") from error
 
@@ -70,9 +84,13 @@ def parse_fingerprints(raw: bytes) -> dict[str, str]:
         raise GateError("invalid_fingerprint") from error
 
     fingerprints: dict[str, str] = {}
+    target_paths = {"/" + name for name in RUNTIME_FILES}
     for line in text.splitlines():
         match = FINGERPRINT_PATTERN.fullmatch(line.strip())
         if match is None:
+            fields = line.split()
+            if len(fields) >= 2 and fields[-1] in target_paths:
+                raise GateError("invalid_runtime_fingerprint")
             continue
         digest, absolute_path = match.groups()
         name = absolute_path.lstrip("/")
@@ -198,11 +216,18 @@ def main() -> int:
         fingerprints = parse_fingerprints(args.fingerprints.read_bytes())
         summary = audit(spdx, fingerprints)
         code = 0 if summary["gate"] == "PASS_RUNTIME_SBOM_IDENTITY" else 1
-    except (GateError, OSError) as error:
+    except GateError as error:
         summary = {
             "schema": "xduckdb.final-image-runtime-sbom-gate/v1",
             "gate": "ERROR",
             "error_category": str(error),
+        }
+        code = 2
+    except OSError:
+        summary = {
+            "schema": "xduckdb.final-image-runtime-sbom-gate/v1",
+            "gate": "ERROR",
+            "error_category": "input_read_error",
         }
         code = 2
 

@@ -10,6 +10,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 
 TESTS_DIR = Path(__file__).resolve().parent
@@ -127,6 +128,36 @@ class RuntimeSbomGateTest(unittest.TestCase):
         with self.assertRaises(GATE.GateError):
             GATE.normalize_file_name("../../etc/passwd")
 
+    def test_rejects_malformed_target_fingerprint(self) -> None:
+        """目标文件路径上的损坏摘要不能被当作无关系统记录忽略。"""
+        raw = (
+            "a" * 64 + "  /usr/local/bin/xduckdb-local-worker\n"
+            "b" * 64 + "  /usr/local/lib/libduckdb.so\n"
+            "c" * 64 + "  /usr/local/lib/httpfs.duckdb_extension\n"
+            "broken  /usr/local/bin/xduckdb-local-worker\n"
+        ).encode()
+        with self.assertRaises(GATE.GateError):
+            GATE.parse_fingerprints(raw)
+
+    def test_rejects_nonstandard_json_constant(self) -> None:
+        """NaN 等非标准 JSON 常量不能进入 SBOM 验收。"""
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "spdx.json"
+            path.write_text('{"extra": NaN}', encoding="utf-8")
+            with self.assertRaises(GATE.GateError):
+                GATE.read_limited_json(path, GATE.MAX_SPDX_BYTES)
+
+    def test_size_is_checked_before_reading_oversize_json(self) -> None:
+        """声明超过预算的文件必须在读取正文前拒绝。"""
+        path = mock.Mock(spec=Path)
+        path.is_symlink.return_value = False
+        path.is_file.return_value = True
+        path.stat.return_value = mock.Mock(st_size=GATE.MAX_SPDX_BYTES + 1)
+        path.read_bytes.return_value = b"{}"
+        with self.assertRaises(GATE.GateError):
+            GATE.read_limited_json(path, GATE.MAX_SPDX_BYTES)
+        path.read_bytes.assert_not_called()
+
     def test_cli_uses_exit_codes_and_does_not_print_paths(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             directory = Path(temporary)
@@ -170,6 +201,29 @@ class RuntimeSbomGateTest(unittest.TestCase):
                 check=False,
             )
             self.assertEqual(invalid.returncode, 2)
+
+    def test_cli_oserror_uses_redacted_category(self) -> None:
+        """读取失败的 CLI 报告不能携带底层路径或异常正文。"""
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            spdx_path = directory / "missing.json"
+            fingerprint_path = directory / "fingerprints.txt"
+            fingerprint_path.write_text("unused\n", encoding="utf-8")
+            result = subprocess.run(
+                [
+                    sys.executable,
+                    str(TESTS_DIR / "final_image_runtime_sbom_gate.py"),
+                    "--spdx", str(spdx_path),
+                    "--fingerprints", str(fingerprint_path),
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(result.returncode, 2)
+            report = json.loads(result.stdout)
+            self.assertEqual(report["error_category"], "invalid_input_file")
+            self.assertNotIn(str(directory), result.stdout + result.stderr)
 
 
 class RuntimeSbomWorkflowTest(unittest.TestCase):
