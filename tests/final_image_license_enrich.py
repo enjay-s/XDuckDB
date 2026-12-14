@@ -20,12 +20,15 @@ else:
 HASH_REF = re.compile(r"LicenseRef-([0-9a-f]{64})\Z")
 LICENSE_REF = re.compile(r"LicenseRef-[A-Za-z0-9.-]+")
 COMMON_LICENSE_PATH = re.compile(r"/?(usr/share/common-licenses/[A-Za-z0-9._+-]+)")
+COPYRIGHT_SOURCE_PATH = re.compile(r"/usr/share/doc/[a-zA-Z0-9+._:-]+/copyright")
 MAX_BUNDLE_BYTES = 64 * 1024 * 1024
 MAX_TEXT_BYTES = 32 * 1024 * 1024
+MAX_REFERENCE_DEPTH = 8
 SHA256 = re.compile(r"[0-9a-f]{64}\Z")
 
-# 仅收录 Debian/Ubuntu 冻结镜像中真实存在的公共许可证文件别名。
-# 这里不做法律版本解释；找不到精确正文时宁可失败，也不按名称补写。
+# 仅收录冻结镜像中路径和标识可以逐项核对的公共许可证文件。
+# 加号、版本号和条款数不同的标签不做模糊等价；GFDL-3 是 SPDX 短名到
+# GFDL-1.3 公共文件的显式固定映射，仍要求该文件真实存在并通过校验。
 COMMON_LICENSE_ALIASES = {
     "GPL-1": "usr/share/common-licenses/GPL-1",
     "GPL-1+": "usr/share/common-licenses/GPL-1",
@@ -43,21 +46,16 @@ COMMON_LICENSE_ALIASES = {
     "GFDL-1.2+": "usr/share/common-licenses/GFDL-1.2",
     "GFDL-1.3": "usr/share/common-licenses/GFDL-1.3",
     "GFDL-1.3+": "usr/share/common-licenses/GFDL-1.3",
+    "GFDL-3": "usr/share/common-licenses/GFDL-1.3",
+    "GPL": "usr/share/common-licenses/GPL",
+    "LGPL": "usr/share/common-licenses/LGPL",
+    "GFDL": "usr/share/common-licenses/GFDL",
     "Apache-2.0": "usr/share/common-licenses/Apache-2.0",
     "Artistic": "usr/share/common-licenses/Artistic",
-    "BSD-2-clause": "usr/share/common-licenses/BSD",
     "BSD-3-clause": "usr/share/common-licenses/BSD",
     "CC0-1.0": "usr/share/common-licenses/CC0-1.0",
     "MPL-1.1": "usr/share/common-licenses/MPL-1.1",
     "MPL-2.0": "usr/share/common-licenses/MPL-2.0",
-}
-
-FAMILY_TOKENS = {
-    "GPL": {"gpl"},
-    "LGPL": {"lgpl"},
-    "GFDL": {"gfdl"},
-    "public-domain": {"public", "domain"},
-    "PD": {"pd"},
 }
 
 
@@ -111,11 +109,35 @@ def package_source_paths(bundle: dict) -> dict[str, str]:
     return result
 
 
+def spdx_copyright_paths(spdx: dict) -> dict[str, str]:
+    """从 SPDX sourceInfo 提取权威 copyright 路径，避免 bundle 替换来源。"""
+    result: dict[str, str] = {}
+    for package in spdx.get("packages", []):
+        if not isinstance(package, dict):
+            continue
+        package_id = package.get("SPDXID")
+        source_info = package.get("sourceInfo")
+        if not isinstance(package_id, str) or not isinstance(source_info, str):
+            continue
+        matches = COPYRIGHT_SOURCE_PATH.findall(source_info)
+        if len(matches) == 1:
+            result[package_id] = matches[0][1:]
+    return result
+
+
 def normalize_label(value: str) -> set[str]:
     """把 Debian/Syft 许可证名称归一为 token 集合，仅用于保守段落匹配。"""
     value = value.lower().replace("+", " ").replace("-", " ").replace("_", " ")
     value = re.sub(r"[^a-z0-9 ]", " ", value)
     return {token for token in value.split() if token}
+
+
+def canonical_label(value: str) -> str:
+    """保留版本、加号和条款差异，只统一空白、下划线和连字符。"""
+    normalized = value.strip().lower().replace("_", "-")
+    normalized = re.sub(r"[^a-z0-9.+-]+", "-", normalized)
+    normalized = re.sub(r"-+", "-", normalized)
+    return normalized.strip("-")
 
 
 def dedent_debian_text(lines: list[str]) -> str:
@@ -150,13 +172,12 @@ def parse_license_sections(text: str) -> list[dict]:
                 inline = parts[1] if len(parts) > 1 else ""
                 current = {
                     "label": label.strip(),
+                    "license_value": value.strip(),
                     "body_lines": [],
                     "comment_lines": [],
                     "copyright_lines": list(pending_copyright),
                 }
                 pending_copyright = []
-                if inline:
-                    current["body_lines"].append(inline)
                 field = "license"
             elif current is not None and name == "Comment":
                 field = "comment"
@@ -202,42 +223,72 @@ def common_license_path(comment: str) -> str | None:
     match = COMMON_LICENSE_PATH.search(comment)
     if not match:
         return None
-    return match.group(1)
+    return match.group(1).rstrip(".,;:)]}")
+
+
+def common_license_paths(text: str) -> list[str]:
+    """按出现顺序提取正文中的精确 common-licenses 路径。"""
+    paths: list[str] = []
+    for match in COMMON_LICENSE_PATH.finditer(text):
+        path = match.group(1).rstrip(".,;:)]}")
+        if path not in paths:
+            paths.append(path)
+    return paths
 
 
 def matching_sections(raw_name: str, text: str) -> list[dict]:
     """选择与 SPDX 原始许可证名称对应的 DEP-5 段落；匹配不到时返回空列表。"""
-    target = normalize_label(raw_name)
+    target = canonical_label(raw_name)
     matches = []
     for section in parse_license_sections(text):
-        label = normalize_label(section["label"])
-        if not target or not label:
+        if target and target == canonical_label(section["label"]):
+            matches.append(section)
+    return matches
+
+
+def inline_license_text(body: str, referenced_paths: list[str]) -> str:
+    """保留同段独立授权条件，排除路径和纯指路句。"""
+    pointer_pattern = re.compile(
+        r"(?:complete\s+(?:text|license)|full\s+text|can\s+be\s+found|"
+        r"see\s+(?:the\s+)?(?:file|license|/usr)|copy\s+of\s+the|"
+        r"available\s+in|located\s+in)",
+        re.IGNORECASE,
+    )
+    lines: list[str] = []
+    for line in body.splitlines():
+        stripped = line.strip()
+        if not stripped:
             continue
-        if target == label:
-            matches.append(section)
-    return matches
+        line_without_reference = stripped
+        for path in referenced_paths:
+            if path in line_without_reference:
+                line_without_reference = line_without_reference.split(path, 1)[0]
+        line_without_reference = re.sub(
+            r"\s+(?:see|refer\s+to|available\s+at|located\s+at|found\s+at)$",
+            "", line_without_reference, flags=re.IGNORECASE,
+        ).strip(" .;:,")
+        if any(path in stripped for path in referenced_paths):
+            if line_without_reference and not pointer_pattern.search(line_without_reference):
+                lines.append(line_without_reference)
+            continue
+        if pointer_pattern.search(stripped):
+            continue
+        lines.append(stripped)
+    return "\n".join(lines).strip()
 
 
-def family_sections(raw_name: str, text: str) -> list[dict]:
-    """仅为 Syft 宽标签选择同一许可证族的 DEP-5 段落。"""
-    family = license_family(raw_name)
-    if family is None:
-        return []
-    matches = []
-    for section in parse_license_sections(text):
-        label = normalize_label(section["label"])
-        if family.issubset(label):
-            matches.append(section)
-    return matches
-
-
-def license_family(raw_name: str) -> set[str] | None:
-    """识别 GPL/LGPL/GFDL 等已知许可证族，不推断未知名称的版本等价关系。"""
-    target = normalize_label(raw_name)
-    for family_name, tokens in FAMILY_TOKENS.items():
-        if target == normalize_label(family_name) or target & tokens:
-            return tokens
-    return None
+def public_domain_statement(section: dict) -> str:
+    """只提取精确 public-domain 段中的公共领域声明，不把普通版权行扩成正文。"""
+    if canonical_label(section["label"]) != "public-domain":
+        return ""
+    statement_lines: list[str] = []
+    for line in section.get("copyright_lines", []):
+        restored = line[1:] if line.startswith(" ") else line
+        stripped = restored.strip()
+        if re.search(r"(?<![A-Za-z0-9])(?:PD|PUBLIC[- ]DOMAIN)(?![A-Za-z0-9])",
+                     stripped, re.IGNORECASE):
+            statement_lines.append(stripped)
+    return "\n".join(statement_lines).strip()
 
 
 def source_record(text: str, source_path: str, sources: dict[str, dict], binding: str,
@@ -256,20 +307,75 @@ def source_record(text: str, source_path: str, sources: dict[str, dict], binding
 def section_source(section: dict, copyright_path: str, sources: dict[str, dict]) -> list[dict]:
     """优先解析真正的许可证正文；版权行不冒充许可证正文。"""
     body = dedent_debian_text(section["body_lines"])
+    comment = "\n".join(section["comment_lines"])
+    section_text = body + "\n" + comment
+    referenced_paths = common_license_paths(section_text)
+    if referenced_paths:
+        records: list[dict] = []
+        extra_text = inline_license_text(body, referenced_paths)
+        if extra_text:
+            records.append(source_record(
+                extra_text, copyright_path, sources, "dep5-license-section", extra_text
+            ))
+        for common_path in referenced_paths:
+            records.extend(resolve_common_reference(common_path, sources))
+        return records
+
     if body.strip():
         return [source_record(body, copyright_path, sources, "dep5-license-section", body)]
 
-    comment = "\n".join(section["comment_lines"])
-    common_path = common_license_path(comment)
-    if common_path is not None and common_path in sources:
-        return [source_record(sources[common_path]["text"], common_path, sources,
-                              "deb-common-license")]
+    pd_statement = public_domain_statement(section)
+    if pd_statement:
+        return [source_record(
+            pd_statement, copyright_path, sources,
+            "dep5-public-domain-statement", pd_statement,
+        )]
 
     alias_path = COMMON_LICENSE_ALIASES.get(section["label"])
     if alias_path is not None and alias_path in sources:
         return [source_record(sources[alias_path]["text"], alias_path, sources,
                               "deb-common-license-alias")]
     raise gate.GateError("named_license_text_without_source")
+
+
+def resolve_common_reference(
+    path: str,
+    sources: dict[str, dict],
+    depth: int = 0,
+    visited: set[str] | None = None,
+) -> list[dict]:
+    """有界跟踪公共许可证文件中的精确引用链，并保留最终正文。"""
+    if depth >= MAX_REFERENCE_DEPTH:
+        raise gate.GateError("license_reference_depth_exceeded")
+    if visited is None:
+        visited = set()
+    if path in visited:
+        raise gate.GateError("license_reference_cycle")
+    source_path = path
+    if source_path not in sources:
+        alias_path = COMMON_LICENSE_ALIASES.get(Path(path).name)
+        if alias_path is not None and alias_path in sources:
+            source_path = alias_path
+        else:
+            raise gate.GateError("explicit_license_source_missing")
+
+    visited = visited | {path}
+    text = sources[source_path]["text"]
+    referenced_paths = common_license_paths(text)
+    if not referenced_paths:
+        return [source_record(text, source_path, sources, "deb-common-license")]
+
+    records: list[dict] = []
+    inline_text = inline_license_text(text, referenced_paths)
+    if inline_text:
+        records.append(source_record(
+            inline_text, source_path, sources, "deb-common-license-inline", inline_text
+        ))
+    for referenced_path in referenced_paths:
+        records.extend(resolve_common_reference(
+            referenced_path, sources, depth + 1, visited
+        ))
+    return records
 
 
 def resolve_named_text(
@@ -281,54 +387,29 @@ def resolve_named_text(
 ) -> list[dict]:
     """收集一个包内某个命名引用的确定性来源正文。"""
     sections = matching_sections(raw_name, copyright_text)
-    if not sections:
-        sections = family_sections(raw_name, copyright_text)
-        if sections:
-            binding = "dep5-family-aggregate"
-        else:
-            alias_path = COMMON_LICENSE_ALIASES.get(raw_name)
-            if alias_path is not None and alias_path in sources:
-                return [source_record(sources[alias_path]["text"], alias_path, sources,
-                                     "deb-common-license-alias")]
-            if license_family(raw_name) is not None:
-                # Syft 名称可能比 Debian copyright 声明更宽或使用不同版本表达。
-                # 只对已识别许可证族保留该精确版本包 copyright 全文作为可审计兜底。
-                full_text = sources[copyright_path]["text"]
-                return [source_record(
-                    full_text, copyright_path, sources,
-                    "package-copyright-fulltext-fallback", full_text
-                )]
-            raise gate.GateError("named_license_section_not_found")
-    else:
-        binding = "dep5-license-section"
+    if sections:
+        texts: list[dict] = []
+        seen = set()
+        for section in sections:
+            try:
+                section_items = section_source(section, copyright_path, sources)
+            except gate.GateError as error:
+                if error.args and error.args[0] == "named_license_text_without_source":
+                    continue
+                raise
+            for item in section_items:
+                key = (item["source_path"], item["block_sha256"], item["binding"])
+                if key not in seen:
+                    seen.add(key)
+                    texts.append(item)
+        if texts:
+            return texts
 
-    texts: list[dict] = []
-    seen = set()
-    for section in sections:
-        try:
-            section_items = section_source(section, copyright_path, sources)
-        except gate.GateError:
-            continue
-        for item in section_items:
-            item["binding"] = binding if binding == "dep5-family-aggregate" else item["binding"]
-            key = (item["source_path"], item["block_sha256"], item["binding"])
-            if key not in seen:
-                seen.add(key)
-                texts.append(item)
-    if not texts:
-        alias_path = COMMON_LICENSE_ALIASES.get(raw_name)
-        if alias_path is not None and alias_path in sources:
-            return [source_record(sources[alias_path]["text"], alias_path, sources,
-                                  "deb-common-license-alias")]
-    if not texts:
-        # DEP-5 允许只声明短标签而把完整许可证放在其他段或公共文件。
-        # 若所有精确段都没有独立正文，保留该精确版本 copyright 全文作为可审计来源，
-        # 但映射状态明确标记为包级来源兜底，不宣称已完成法律语义归类。
-        full_text = sources[copyright_path]["text"]
-        return [source_record(
-            full_text, copyright_path, sources, "package-copyright-fulltext-fallback", full_text
-        )]
-    return texts
+    alias_path = COMMON_LICENSE_ALIASES.get(raw_name)
+    if alias_path is not None and alias_path in sources:
+        return [source_record(sources[alias_path]["text"], alias_path, sources,
+                             "deb-common-license-alias")]
+    raise gate.GateError("named_license_section_not_found")
 
 
 def new_package_ref(package_id: str, old_ref: str, sources: list[dict]) -> str:
@@ -336,6 +417,102 @@ def new_package_ref(package_id: str, old_ref: str, sources: list[dict]) -> str:
     source_key = "|".join(item["source_path"] + ":" + item["block_sha256"] for item in sources)
     digest = hashlib.sha256((package_id + "\0" + old_ref + "\0" + source_key).encode("utf-8")).hexdigest()
     return "LicenseRef-XD-" + digest
+
+
+def normalized_spdx_path(value: str) -> str:
+    """统一 SPDX 与来源 bundle 中常见的绝对路径和 ./ 前缀。"""
+    if value.startswith("./"):
+        value = value[2:]
+    if value.startswith("/"):
+        value = value[1:]
+    return value
+
+
+def canonical_spdx_bytes(spdx: dict) -> bytes:
+    """生成纯 dict 验收使用的规范化 SPDX 字节表示。"""
+    return (json.dumps(spdx, sort_keys=True, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+
+
+def validate_bundle_identity(
+    spdx: dict,
+    bundle: dict,
+    sources: dict[str, dict],
+    copyright_paths: dict[str, str],
+    spdx_sha256: str | None = None,
+) -> None:
+    """交叉校验 bundle 的 SPDX 摘要、包版本身份和文件摘要。"""
+    input_hashes = bundle.get("input_sha256")
+    if not isinstance(input_hashes, dict):
+        raise gate.GateError("missing_bundle_input_hashes")
+    spdx_hash = input_hashes.get("spdx")
+    if not isinstance(spdx_hash, str) or not SHA256.fullmatch(spdx_hash):
+        raise gate.GateError("invalid_bundle_spdx_hash")
+    expected_spdx_hash = spdx_sha256 or hashlib.sha256(canonical_spdx_bytes(spdx)).hexdigest()
+    if spdx_hash != expected_spdx_hash:
+        raise gate.GateError("bundle_spdx_checksum_mismatch")
+    authoritative_copyright_paths = spdx_copyright_paths(spdx)
+    if set(authoritative_copyright_paths) != set(copyright_paths):
+        raise gate.GateError("spdx_copyright_source_not_unique")
+
+    spdx_packages = {
+        item.get("SPDXID"): item for item in spdx.get("packages", []) if isinstance(item, dict)
+    }
+    bundle_packages = bundle.get("packages")
+    if not isinstance(bundle_packages, list):
+        raise gate.GateError("missing_bundle_packages")
+    seen = set()
+    for package in bundle_packages:
+        if not isinstance(package, dict):
+            raise gate.GateError("invalid_bundle_package")
+        package_id = package.get("spdx_id")
+        if not isinstance(package_id, str) or package_id in seen:
+            raise gate.GateError("invalid_bundle_package_identity")
+        seen.add(package_id)
+        spdx_package = spdx_packages.get(package_id)
+        if spdx_package is None:
+            raise gate.GateError("bundle_package_not_in_spdx")
+        name = package.get("name")
+        version = package.get("version")
+        architecture = package.get("architecture")
+        purl = package.get("purl")
+        if (spdx_package.get("name") != name
+                or spdx_package.get("versionInfo") != version
+                or not isinstance(architecture, str) or not architecture
+                or not isinstance(purl, str) or not purl):
+            raise gate.GateError("bundle_package_identity_mismatch")
+        expected_purl = next(
+            (ref.get("referenceLocator") for ref in spdx_package.get("externalRefs", [])
+             if isinstance(ref, dict) and ref.get("referenceType") == "purl"),
+            None,
+        )
+        if expected_purl != purl or f"arch={architecture}" not in purl:
+            raise gate.GateError("bundle_package_purl_mismatch")
+        if package.get("copyright_path") != authoritative_copyright_paths[package_id]:
+            raise gate.GateError("bundle_copyright_path_mismatch")
+
+    spdx_files = {}
+    for item in spdx.get("files", []):
+        if isinstance(item, dict) and isinstance(item.get("fileName"), str):
+            spdx_files[normalized_spdx_path(item["fileName"])] = item
+    source_aliases = {
+        "usr/share/common-licenses/GPL": "usr/share/common-licenses/GPL-3",
+        "usr/share/common-licenses/LGPL": "usr/share/common-licenses/LGPL-3",
+        "usr/share/common-licenses/GFDL": "usr/share/common-licenses/GFDL-1.3",
+    }
+    for path, record in sources.items():
+        normalized_path = normalized_spdx_path(path)
+        spdx_file = spdx_files.get(normalized_path)
+        if spdx_file is None and normalized_path in source_aliases:
+            spdx_file = spdx_files.get(source_aliases[normalized_path])
+        if spdx_file is None:
+            raise gate.GateError("bundle_file_not_in_spdx")
+        digests = [
+            entry.get("checksumValue")
+            for entry in spdx_file.get("checksums", [])
+            if isinstance(entry, dict) and entry.get("algorithm") == "SHA256"
+        ]
+        if len(digests) != 1 or digests[0] != record["sha256"]:
+            raise gate.GateError("bundle_file_checksum_mismatch")
 
 
 def replace_refs(value: object, replacements: dict[str, str]) -> object:
@@ -372,7 +549,7 @@ def file_owner_map(spdx: dict) -> dict[str, str]:
     return owners
 
 
-def enrich(spdx: dict, bundle: dict) -> tuple[dict, dict]:
+def enrich(spdx: dict, bundle: dict, spdx_sha256: str | None = None) -> tuple[dict, dict]:
     """生成增强 SPDX 和映射摘要；映射不代表法律语义裁决。"""
     gate.audit_document(spdx)
     if bundle.get("status") != "SOURCES_COLLECTED_NOT_LICENSE_CLEARED":
@@ -381,7 +558,11 @@ def enrich(spdx: dict, bundle: dict) -> tuple[dict, dict]:
     if root is None or bundle.get("worker_source_commit") != root.get("versionInfo"):
         raise gate.GateError("source_bundle_commit_mismatch")
     sources = source_index(bundle)
-    copyright_paths = package_source_paths(bundle)
+    bundle_copyright_paths = package_source_paths(bundle)
+    validate_bundle_identity(
+        spdx, bundle, sources, bundle_copyright_paths, spdx_sha256
+    )
+    copyright_paths = spdx_copyright_paths(spdx)
     owners = file_owner_map(spdx)
 
     records = spdx.get("hasExtractedLicensingInfos")
@@ -520,7 +701,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         spdx, spdx_digest = load_json_file(args.spdx)
         bundle, bundle_digest = load_json_file(args.sources)
-        enriched, summary = enrich(spdx, bundle)
+        enriched, summary = enrich(spdx, bundle, spdx_digest)
         encoded_spdx = (json.dumps(enriched, sort_keys=True, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
         encoded_mapping = (json.dumps(summary, sort_keys=True, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
         if len(encoded_spdx) > MAX_TEXT_BYTES * 2:

@@ -129,6 +129,19 @@ def inventory(spdx: dict, identity: dict) -> tuple[list[dict], dict[str, str]]:
                 or name in expected):
             raise gate.GateError("missing_or_ambiguous_source_checksum")
         expected[name] = digests[0]
+
+    # Ubuntu 的无版本公共许可证名是指向具体版本文件的符号链接。workflow 使用
+    # --dereference 归档，因此 tar 中是目标文件正文；这里把同一内容摘要的无版本
+    # 路径也纳入强校验来源，避免增强器把未归集路径误判为缺失。
+    version_aliases = {
+        "usr/share/common-licenses/GPL": "usr/share/common-licenses/GPL-3",
+        "usr/share/common-licenses/LGPL": "usr/share/common-licenses/LGPL-3",
+        "usr/share/common-licenses/GFDL": "usr/share/common-licenses/GFDL-1.3",
+    }
+    for alias, target in version_aliases.items():
+        if target in expected and alias not in expected:
+            expected[alias] = expected[target]
+
     if not copyright_paths.issubset(expected):
         raise gate.GateError("copyright_source_not_in_spdx")
     return packages, expected

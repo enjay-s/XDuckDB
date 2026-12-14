@@ -25,14 +25,23 @@ python3 tests/final_image_license_gate.py \
 `package SPDXID + original ref + source block digest` 生成稳定 ID，映射写入独立
 `license-enrichment.json`。
 
-映射顺序是先匹配 DEP-5 中标签完全一致的 `License:` 段并使用段内正文。精确标签不存在时，
-仅对 GPL、LGPL、GFDL、Public Domain 等已识别许可证族选择同族 DEP-5 段，标记为
-`dep5-family-aggregate`，不推断未知许可证的版本等价关系。段内没有正文时，再使用
-`Comment` 中精确给出的 `common-licenses` 路径或冻结镜像内真实存在的标准许可证别名。
-hash 型 `LicenseRef-<sha256>` 直接绑定对应 `copyright` 原始字节。精确段或同族段都没有
-可用正文时，才把该精确版本包的完整 copyright 作为
-`package-copyright-fulltext-fallback` 来源；该来源只提供可审计上下文，不宣称已经完成
-法律语义归类。未知许可证名称找不到精确段、同族段或真实公共文件时 fail closed。
+增强器先交叉校验 bundle 中记录的原始 SPDX SHA256、包名、版本、架构、purl、
+copyright 路径和每个来源文件的 SHA256。任何一项与 SPDX 或归集结果不一致都会
+fail closed，避免增强输入在归集后被替换为另一个包版本或另一组正文。
+
+映射只接受精确标签、显式路径和代码中固定且文件真实存在的标准别名。标签比较保留
+版本号、加号和条款数，`GPL-2`、`GPL-2+`、`GPL-3`、`BSD-2-clause` 与
+`BSD-3-clause` 不做模糊等价。DEP-5 段内的独立授权条件会与它引用的公共许可证正文
+同时保留；只含指路句且目标缺失时拒绝。正文或 `Comment` 给出的
+`common-licenses` 路径会被递归跟踪，最大深度为 8，并检测引用环。中间文件仍是
+指路句时必须继续找到最终正文，不能把指路句当成完整许可证。
+
+`GFDL-3` 到 `usr/share/common-licenses/GFDL-1.3` 是显式固定映射，仍要求该文件
+存在且 checksum 匹配。`GPL`、`LGPL`、`GFDL` 无版本路径按冻结镜像中的 Ubuntu
+符号链接摘要归集；workflow 使用 `tar --dereference`，bundle 保存目标文件正文和摘要。
+hash 型 `LicenseRef-<sha256>` 直接绑定对应 `copyright` 原始字节。版权声明、copyright
+全文或未知同族名称不能替代缺失的许可证正文。未知许可证名称找不到精确段、显式引用
+或真实公共文件时 fail closed。
 
 门禁只读输入，输出 JSON 计数和输入 SHA256：exit `0` 表示 `PASS_LIMITED_SCOPE`，
 exit `1` 表示正文完整性 `FAIL`，exit `2` 表示结构、读取或资源边界 `ERROR`。
@@ -54,14 +63,20 @@ Run193 原始报告 `final-image.spdx.json` 的输入 SHA256 为
 `fcfb993c0d0497ef62a5536aa5bf455b25fe20bb829afb8d7b0865c638f2952b`，严格门禁
 复算结果为 `FAIL`，包含 65 条 `missing_license_text`，影响 67 个包。为验证增强链路，
 已在本机临时 Docker daemon 中按 Run193 SPDX 的 94 个 Debian 包、版本和架构重建只读
-来源集合；`dpkg/status` 与 SPDX inventory 完全一致，104 个来源文件摘要全部匹配。
-该本地验证生成的增强报告为 141 个自定义许可证引用全部有正文，门禁结果
-`PASS_LIMITED_SCOPE`。当前别名收紧和同族匹配修正后的最终复算输出 SHA256 为
-`874bdf50edae5ed88298afe03437b932d31fb256338a2a99f9a2b653ed0b1fa1`，映射摘要
-SHA256 为 `1773d546c7de2e094f14e875297deada037e9649e40b3f6fee5bca4f79060115`；
-来源绑定包括 139 条精确 DEP-5 段、31 条同族聚合、8 条 hash 原文、1 条标准别名和
-1 条包级 copyright 兜底。这只是 Run193 Artifact 与受控重建来源的本地复算，不替代新
-提交后的 GitHub Run；新 workflow 必须在自己的冻结镜像中完成同样闭环并读回
+来源集合；`dpkg/status` 与 SPDX inventory 完全一致，当前归集器输出 107 个来源文件，
+其中包括 3 个 Ubuntu 无版本公共许可证符号链接别名，全部摘要匹配。最终严格映射复算
+生成 141 个自定义许可证正文引用，`license-content-gate.json` 为
+`PASS_LIMITED_SCOPE`，`packages_checked=94`、`files_checked=2402`、
+`packages_with_unavailable_custom_text=0`。
+
+该复算的增强 SPDX SHA256 为
+`f425d65503aafaf0f43236e366538f3494679321ab863928ad016d4c76b23100`，映射摘要
+SHA256 为 `990fe89f47b460eff02b4bf2e9818a2a5376534cdfddd69dd7c1e3b1e85b8cec`，
+门禁摘要 SHA256 为 `a03f7d727d6b95a49fd0cb6398b9602ac43852136d06411371ba48a49b494667`。
+来源绑定计数为 130 条精确 DEP-5 段、28 条显式公共许可证正文、19 条固定别名、
+8 条 hash 原文和 1 条精确 `public-domain` 公共领域声明。早期同族聚合和 copyright
+全文兜底已撤销，不能迁移到当前合同。该结果只绑定 Run193 Artifact 与受控重建来源，
+不替代新提交后的 GitHub Run；新 workflow 必须在自己的冻结镜像中完成同样闭环并读回
 `license-content-gate.json`。
 
 ## 当前基线

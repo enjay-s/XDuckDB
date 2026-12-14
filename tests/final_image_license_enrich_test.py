@@ -26,21 +26,54 @@ def sha256_text(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
-def bundle(copyright_text: str, common_text: str = "") -> dict:
+def spdx_bytes(value: dict) -> bytes:
+    """返回与增强器规范化合同一致的 SPDX 字节。"""
+    return (json.dumps(value, sort_keys=True, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+
+
+def bundle(spdx_value: dict, copyright_text: str, common_text: str = "") -> dict:
     """构造最小来源包；正文只用于单元测试，不代表真实许可证。"""
-    files = {COPYRIGHT_PATH: {"text": copyright_text, "sha256": sha256_text(copyright_text)}}
+    copyright_digest = sha256_text(copyright_text)
+    files = {COPYRIGHT_PATH: {"text": copyright_text, "sha256": copyright_digest}}
     if common_text:
         files[COMMON_PATH] = {"text": common_text, "sha256": sha256_text(common_text)}
+    spdx_value["files"] = [
+        {
+            "SPDXID": "SPDXRef-file-copyright",
+            "fileName": "/" + COPYRIGHT_PATH,
+            "checksums": [{"algorithm": "SHA256", "checksumValue": copyright_digest}],
+        }
+    ]
+    if common_text:
+        spdx_value["files"].append({
+            "SPDXID": "SPDXRef-file-common",
+            "fileName": "/" + COMMON_PATH,
+            "checksums": [{
+                "algorithm": "SHA256",
+                "checksumValue": sha256_text(common_text),
+            }],
+        })
+    package = spdx_value["packages"][1]
+    package["externalRefs"] = [{
+        "referenceCategory": "PACKAGE-MANAGER",
+        "referenceType": "purl",
+        "referenceLocator": "pkg:deb/ubuntu/fixture@1.0?arch=amd64",
+    }]
+    package["sourceInfo"] = (
+        "acquired package info from DPKG DB: /var/lib/dpkg/status, /" + COPYRIGHT_PATH
+    )
     return {
         "schema": "xduckdb.final-image-license-sources/v1",
         "status": "SOURCES_COLLECTED_NOT_LICENSE_CLEARED",
         "worker_source_commit": COMMIT,
         "image_id": "sha256:" + "b" * 64,
+        "input_sha256": {"spdx": hashlib.sha256(spdx_bytes(spdx_value)).hexdigest()},
         "packages": [{
             "spdx_id": "SPDXRef-package",
             "name": "fixture",
             "version": "1.0",
             "architecture": "amd64",
+            "purl": "pkg:deb/ubuntu/fixture@1.0?arch=amd64",
             "copyright_path": COPYRIGHT_PATH,
         }],
         "files": files,
@@ -53,6 +86,8 @@ def spdx() -> dict:
     value["packages"][0]["versionInfo"] = COMMIT
     package = value["packages"][1]
     package["SPDXID"] = "SPDXRef-package"
+    package["name"] = "fixture"
+    package["versionInfo"] = "1.0"
     package["licenseDeclared"] = "LicenseRef-fixture"
     package["licenseConcluded"] = "NOASSERTION"
     value["hasExtractedLicensingInfos"] = [{
@@ -81,7 +116,9 @@ class FinalImageLicenseEnrichTest(unittest.TestCase):
             "License: Fixture\n"
             " Synthetic fixture license text.\n"
         )
-        enriched, mapping = self.enrich.enrich(spdx(), bundle(copyright_text))
+        value = spdx()
+        value = spdx()
+        enriched, mapping = self.enrich.enrich(value, bundle(value, copyright_text))
         gate = self.enrich.gate.audit_document(enriched)
         self.assertEqual(gate["gate"], "PASS_LIMITED_SCOPE")
         record = enriched["hasExtractedLicensingInfos"][-1]
@@ -98,8 +135,9 @@ class FinalImageLicenseEnrichTest(unittest.TestCase):
             "License: Fixture\n"
             "Comment: see /usr/share/common-licenses/Fixture-2.0 for details.\n"
         )
+        value = spdx()
         enriched, mapping = self.enrich.enrich(
-            spdx(), bundle(copyright_text, common_text)
+            value, bundle(value, copyright_text, common_text)
         )
         record = enriched["hasExtractedLicensingInfos"][-1]
         self.assertIn("Synthetic common license full text.", record["extractedText"])
@@ -117,7 +155,7 @@ class FinalImageLicenseEnrichTest(unittest.TestCase):
             "name": f"sha256:{digest}",
             "extractedText": "NOASSERTION",
         }]
-        enriched, mapping = self.enrich.enrich(value, bundle(copyright_text))
+        enriched, mapping = self.enrich.enrich(value, bundle(value, copyright_text))
         record = next(item for item in enriched["hasExtractedLicensingInfos"]
                       if item["licenseId"] == f"LicenseRef-{digest}")
         self.assertEqual(record["extractedText"], copyright_text)
@@ -126,9 +164,10 @@ class FinalImageLicenseEnrichTest(unittest.TestCase):
 
     def test_missing_source_fails_closed(self) -> None:
         with self.assertRaises(self.enrich.gate.GateError):
-            self.enrich.enrich(spdx(), bundle("License: Other\n Other text.\n"))
+            value = spdx()
+            self.enrich.enrich(value, bundle(value, "License: Other\n Other text.\n"))
 
-    def test_wider_syft_name_uses_same_family_dep5_section(self) -> None:
+    def test_distinct_version_label_does_not_use_family_fallback(self) -> None:
         copyright_text = (
             "License: GFDL-1.3+-no-invariant\n"
             " GFDL 1.3 section text.\n"
@@ -141,14 +180,60 @@ class FinalImageLicenseEnrichTest(unittest.TestCase):
             "extractedText": "NOASSERTION",
         }]
 
-        enriched, mapping = self.enrich.enrich(value, bundle(copyright_text))
-        record = enriched["hasExtractedLicensingInfos"][-1]
-        source = mapping["mappings"][record["licenseId"]]["sources"][0]
-        self.assertEqual(source["binding"], "dep5-family-aggregate")
-        self.assertEqual(source["source_path"], COPYRIGHT_PATH)
-        self.assertIn("GFDL 1.3 section text.", record["extractedText"])
+        with self.assertRaises(self.enrich.gate.GateError):
+            self.enrich.enrich(value, bundle(value, copyright_text))
 
-    def test_known_family_without_section_uses_copyright_fallback(self) -> None:
+    def test_exact_gfdl_short_name_uses_explicit_fixed_file(self) -> None:
+        common_text = "Synthetic GFDL 1.3 common text.\n"
+        copyright_text = "License: GFDL-3\n"
+        value = spdx()
+        value["packages"][1]["licenseDeclared"] = "LicenseRef-GFDL-3"
+        value["hasExtractedLicensingInfos"] = [{
+            "licenseId": "LicenseRef-GFDL-3",
+            "name": "GFDL-3",
+            "extractedText": "NOASSERTION",
+        }]
+        bundle_value = bundle(value, copyright_text, common_text)
+        bundle_value["files"]["usr/share/common-licenses/GFDL-1.3"] = bundle_value["files"].pop(COMMON_PATH)
+        bundle_value["files"]["usr/share/common-licenses/GFDL-1.3"]["sha256"] = sha256_text(common_text)
+        value["files"][1]["fileName"] = "usr/share/common-licenses/GFDL-1.3"
+        value["files"][1]["checksums"][0]["checksumValue"] = sha256_text(common_text)
+        bundle_value["input_sha256"]["spdx"] = hashlib.sha256(spdx_bytes(value)).hexdigest()
+        enriched, mapping = self.enrich.enrich(value, bundle_value)
+        record = enriched["hasExtractedLicensingInfos"][-1]
+        self.assertIn("Synthetic GFDL 1.3 common text.", record["extractedText"])
+        source = mapping["mappings"][record["licenseId"]]["sources"][0]
+        self.assertEqual(source["source_path"], "usr/share/common-licenses/GFDL-1.3")
+
+    def test_common_reference_preserves_additional_terms_and_follows_chain(self) -> None:
+        final_text = "Synthetic final license body.\n"
+        pointer_text = "See /usr/share/common-licenses/FinalFixture for the complete license.\n"
+        copyright_text = (
+            "License: Fixture\n"
+            " Additional attribution condition.\n"
+            " See /" + COMMON_PATH + " for details.\n"
+        )
+        value = spdx()
+        bundle_value = bundle(value, copyright_text, pointer_text)
+        final_path = "usr/share/common-licenses/FinalFixture"
+        bundle_value["files"][final_path] = {
+            "text": final_text, "sha256": sha256_text(final_text),
+        }
+        value["files"].append({
+            "SPDXID": "SPDXRef-file-final",
+            "fileName": "/" + final_path,
+            "checksums": [{"algorithm": "SHA256", "checksumValue": sha256_text(final_text)}],
+        })
+        bundle_value["input_sha256"]["spdx"] = hashlib.sha256(spdx_bytes(value)).hexdigest()
+        enriched, mapping = self.enrich.enrich(value, bundle_value)
+        record = enriched["hasExtractedLicensingInfos"][-1]
+        self.assertIn("Additional attribution condition.", record["extractedText"])
+        self.assertIn(final_text.strip(), record["extractedText"])
+        source_paths = {item["source_path"] for item in mapping["mappings"][record["licenseId"]]["sources"]}
+        self.assertIn(COPYRIGHT_PATH, source_paths)
+        self.assertIn(final_path, source_paths)
+
+    def test_copyright_notice_without_license_body_fails_closed(self) -> None:
         copyright_text = "License: Other\n GPL-family package copyright context.\n"
         value = spdx()
         value["packages"][1]["licenseDeclared"] = "LicenseRef-GPL-9"
@@ -157,25 +242,107 @@ class FinalImageLicenseEnrichTest(unittest.TestCase):
             "name": "GPL-9",
             "extractedText": "NOASSERTION",
         }]
+        with self.assertRaises(self.enrich.gate.GateError):
+            self.enrich.enrich(value, bundle(value, copyright_text))
 
-        enriched, mapping = self.enrich.enrich(value, bundle(copyright_text))
+    def test_explicit_public_domain_statement_is_bound_with_limited_scope(self) -> None:
+        copyright_text = (
+            "Files:\n passwd.master group.master\n"
+            "License: public-domain\n"
+            "Copyright: PD; Originally written by Ian Murdock.\n"
+        )
+        value = spdx()
+        value["packages"][1]["licenseDeclared"] = "LicenseRef-public-domain"
+        value["hasExtractedLicensingInfos"] = [{
+            "licenseId": "LicenseRef-public-domain",
+            "name": "public-domain",
+            "extractedText": "NOASSERTION",
+        }]
+        enriched, mapping = self.enrich.enrich(value, bundle(value, copyright_text))
         record = enriched["hasExtractedLicensingInfos"][-1]
+        self.assertIn("PD; Originally written by Ian Murdock.", record["extractedText"])
         source = mapping["mappings"][record["licenseId"]]["sources"][0]
-        self.assertEqual(source["binding"], "package-copyright-fulltext-fallback")
-        self.assertEqual(source["source_path"], COPYRIGHT_PATH)
-        self.assertIn("GPL-family package copyright context.", record["extractedText"])
+        self.assertEqual(source["binding"], "dep5-public-domain-statement")
+
+    def test_ordinary_copyright_line_is_not_public_domain_statement(self) -> None:
+        copyright_text = (
+            "License: public-domain\n"
+            "Copyright: 2026 Synthetic Fixture Authors\n"
+        )
+        value = spdx()
+        value["packages"][1]["licenseDeclared"] = "LicenseRef-public-domain"
+        value["hasExtractedLicensingInfos"] = [{
+            "licenseId": "LicenseRef-public-domain",
+            "name": "public-domain",
+            "extractedText": "NOASSERTION",
+        }]
+        with self.assertRaises(self.enrich.gate.GateError):
+            self.enrich.enrich(value, bundle(value, copyright_text))
+
+    def test_terms_on_same_line_as_reference_are_preserved(self) -> None:
+        common_text = "Synthetic common license full text.\n"
+        condition = "This grant requires preserving the special fixture attribution notice."
+        copyright_text = (
+            "License: Fixture\n"
+            " " + condition + " See /" + COMMON_PATH + " for base terms.\n"
+        )
+        value = spdx()
+        enriched, mapping = self.enrich.enrich(
+            value, bundle(value, copyright_text, common_text)
+        )
+        record = enriched["hasExtractedLicensingInfos"][-1]
+        self.assertIn(condition, record["extractedText"])
+        self.assertIn("Synthetic common license full text.", record["extractedText"])
+
+    def test_spdx_sourceinfo_cannot_be_replaced_by_bundle_path(self) -> None:
+        copyright_text = "License: Fixture\n Synthetic fixture license text.\n"
+        other_text = "License: Example\n Different complete synthetic permission text.\n"
+        value = spdx()
+        source_bundle = bundle(value, copyright_text)
+        other_path = "usr/share/doc/unrelated/copyright"
+        source_bundle["files"][other_path] = {
+            "text": other_text, "sha256": sha256_text(other_text),
+        }
+        value["files"].append({
+            "SPDXID": "SPDXRef-file-unrelated",
+            "fileName": "/" + other_path,
+            "checksums": [{"algorithm": "SHA256", "checksumValue": sha256_text(other_text)}],
+        })
+        source_bundle["packages"][0]["copyright_path"] = other_path
+        source_bundle["input_sha256"]["spdx"] = hashlib.sha256(spdx_bytes(value)).hexdigest()
+        with self.assertRaises(self.enrich.gate.GateError):
+            self.enrich.enrich(value, source_bundle)
 
     def test_identity_mismatch_fails_closed(self) -> None:
-        source_bundle = bundle("License: Fixture\n Text.\n")
+        value = spdx()
+        source_bundle = bundle(value, "License: Fixture\n Text.\n")
         source_bundle["worker_source_commit"] = "b" * 40
         with self.assertRaises(self.enrich.gate.GateError):
-            self.enrich.enrich(spdx(), source_bundle)
+            self.enrich.enrich(value, source_bundle)
+
+    def test_bundle_file_checksum_and_package_version_mismatch_fail_closed(self) -> None:
+        copyright_text = "License: Fixture\n Stable text.\n"
+        value = spdx()
+        source_bundle = bundle(value, copyright_text)
+        source_bundle["files"][COPYRIGHT_PATH]["text"] += " Changed."
+        source_bundle["files"][COPYRIGHT_PATH]["sha256"] = sha256_text(
+            source_bundle["files"][COPYRIGHT_PATH]["text"]
+        )
+        with self.assertRaises(self.enrich.gate.GateError):
+            self.enrich.enrich(value, source_bundle)
+
+        source_bundle = bundle(value, copyright_text)
+        source_bundle["packages"][0]["version"] = "2.0"
+        source_bundle["packages"][0]["purl"] = "pkg:deb/ubuntu/fixture@2.0?arch=amd64"
+        with self.assertRaises(self.enrich.gate.GateError):
+            self.enrich.enrich(value, source_bundle)
 
     def test_output_ids_are_stable_and_original_bytes_are_not_rewritten(self) -> None:
         copyright_text = "License: Fixture\n Stable text.\n"
-        original = json.dumps(spdx(), sort_keys=True).encode("utf-8")
-        first, first_mapping = self.enrich.enrich(spdx(), bundle(copyright_text))
-        second, second_mapping = self.enrich.enrich(spdx(), bundle(copyright_text))
+        value = spdx()
+        original = json.dumps(value, sort_keys=True).encode("utf-8")
+        first, first_mapping = self.enrich.enrich(value, bundle(value, copyright_text))
+        second, second_mapping = self.enrich.enrich(value, bundle(value, copyright_text))
         self.assertEqual(json.dumps(first, sort_keys=True), json.dumps(second, sort_keys=True))
         self.assertEqual(first_mapping, second_mapping)
         self.assertEqual(json.dumps(spdx(), sort_keys=True).encode("utf-8"), original)
@@ -188,8 +355,11 @@ class FinalImageLicenseEnrichTest(unittest.TestCase):
             sources_path = directory / "sources.json"
             output_spdx = directory / "enriched.json"
             output_mapping = directory / "mapping.json"
-            spdx_path.write_text(json.dumps(spdx()))
-            sources_path.write_text(json.dumps(bundle(copyright_text)))
+            value = spdx()
+            source_bundle = bundle(value, copyright_text)
+            spdx_path.write_text(json.dumps(value))
+            source_bundle["input_sha256"]["spdx"] = hashlib.sha256(spdx_path.read_bytes()).hexdigest()
+            sources_path.write_text(json.dumps(source_bundle))
             output = io.StringIO()
             with contextlib.redirect_stdout(output):
                 code = self.enrich.main([
