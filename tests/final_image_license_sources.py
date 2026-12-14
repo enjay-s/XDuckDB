@@ -31,10 +31,16 @@ MAX_MEMBER_BYTES = 8 * 1024 * 1024
 MAX_TOTAL_TEXT_BYTES = 32 * 1024 * 1024
 MAX_MEMBERS = 20000
 SHA256 = re.compile(r"[0-9a-f]{64}")
+ZERO_SHA1 = "0" * 40
 COMMIT = re.compile(r"[0-9a-f]{40}")
 PACKAGE = re.compile(r"[a-z0-9][a-z0-9+.-]+")
 COPYRIGHT = re.compile(r"/usr/share/doc/[a-zA-Z0-9+._:-]+/copyright")
 STATUS_PATH = "var/lib/dpkg/status"
+VERSION_ALIASES = {
+    "usr/share/common-licenses/GPL": "usr/share/common-licenses/GPL-3",
+    "usr/share/common-licenses/LGPL": "usr/share/common-licenses/LGPL-3",
+    "usr/share/common-licenses/GFDL": "usr/share/common-licenses/GFDL-1.3",
+}
 
 
 def load_json(path: Path) -> tuple[dict, str]:
@@ -111,7 +117,8 @@ def inventory(spdx: dict, identity: dict) -> tuple[list[dict], dict[str, str]]:
                 item, ("licenseDeclared", "licenseConcluded"), "licenseInfoFromFiles")),
         })
     copyright_paths = {item["copyright_path"] for item in packages}
-    expected = {}
+    expected: dict[str, str] = {}
+    placeholder_aliases: set[str] = set()
     for item in spdx.get("files", []):
         name = item.get("fileName")
         if not isinstance(name, str):
@@ -123,7 +130,16 @@ def inventory(spdx: dict, identity: dict) -> tuple[list[dict], dict[str, str]]:
         if name not in copyright_paths and not name.startswith("usr/share/common-licenses/"):
             continue
         safe_path(name)
-        digests = [entry.get("checksumValue") for entry in gate.array(item.get("checksums", []))
+        checksums = gate.array(item.get("checksums", []))
+        if name in VERSION_ALIASES and len(checksums) == 1:
+            sha1_digests = [entry.get("checksumValue") for entry in checksums
+                            if entry.get("algorithm") == "SHA1"]
+            if len(sha1_digests) == 1 and sha1_digests[0] == ZERO_SHA1:
+                if name in placeholder_aliases:
+                    raise gate.GateError("missing_or_ambiguous_source_checksum")
+                placeholder_aliases.add(name)
+                continue
+        digests = [entry.get("checksumValue") for entry in checksums
                    if entry.get("algorithm") == "SHA256"]
         if (len(digests) != 1 or not isinstance(digests[0], str) or not SHA256.fullmatch(digests[0])
                 or name in expected):
@@ -131,16 +147,14 @@ def inventory(spdx: dict, identity: dict) -> tuple[list[dict], dict[str, str]]:
         expected[name] = digests[0]
 
     # Ubuntu 的无版本公共许可证名是指向具体版本文件的符号链接。workflow 使用
-    # --dereference 归档，因此 tar 中是目标文件正文；这里把同一内容摘要的无版本
-    # 路径也纳入强校验来源，避免增强器把未归集路径误判为缺失。
-    version_aliases = {
-        "usr/share/common-licenses/GPL": "usr/share/common-licenses/GPL-3",
-        "usr/share/common-licenses/LGPL": "usr/share/common-licenses/LGPL-3",
-        "usr/share/common-licenses/GFDL": "usr/share/common-licenses/GFDL-1.3",
-    }
-    for alias, target in version_aliases.items():
-        if target in expected and alias not in expected:
-            expected[alias] = expected[target]
+    # --dereference 归档，因此 tar 中是目标文件正文；目标文件必须先有合法 SHA256，
+    # 别名再继承同一摘要，read_archive 会对别名和目标正文分别做强校验。
+    for alias, target in VERSION_ALIASES.items():
+        if alias in expected or alias not in placeholder_aliases:
+            continue
+        if target not in expected:
+            raise gate.GateError("missing_or_ambiguous_source_checksum")
+        expected[alias] = expected[target]
 
     if not copyright_paths.issubset(expected):
         raise gate.GateError("copyright_source_not_in_spdx")

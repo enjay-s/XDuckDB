@@ -502,8 +502,17 @@ def validate_bundle_identity(
     for path, record in sources.items():
         normalized_path = normalized_spdx_path(path)
         spdx_file = spdx_files.get(normalized_path)
-        if spdx_file is None and normalized_path in source_aliases:
-            spdx_file = spdx_files.get(source_aliases[normalized_path])
+        alias_target = source_aliases.get(normalized_path)
+        if alias_target is not None and spdx_file is not None:
+            alias_digests = [
+                entry.get("checksumValue")
+                for entry in spdx_file.get("checksums", [])
+                if isinstance(entry, dict) and entry.get("algorithm") == "SHA256"
+            ]
+            if len(alias_digests) != 1:
+                spdx_file = spdx_files.get(alias_target)
+        elif spdx_file is None and alias_target is not None:
+            spdx_file = spdx_files.get(alias_target)
         if spdx_file is None:
             raise gate.GateError("bundle_file_not_in_spdx")
         digests = [

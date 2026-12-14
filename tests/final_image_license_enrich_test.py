@@ -205,6 +205,43 @@ class FinalImageLicenseEnrichTest(unittest.TestCase):
         source = mapping["mappings"][record["licenseId"]]["sources"][0]
         self.assertEqual(source["source_path"], "usr/share/common-licenses/GFDL-1.3")
 
+    def test_zero_sha1_version_alias_is_validated_against_target_digest(self) -> None:
+        """Syft 占位别名记录没有 SHA256 时，增强器必须使用版本化目标摘要。"""
+        alias_path = "usr/share/common-licenses/GPL"
+        target_path = "usr/share/common-licenses/GPL-3"
+        common_text = "Synthetic GPL versioned license body.\n"
+        copyright_text = "License: GPL-3\n"
+        value = spdx()
+        value["packages"][1]["licenseDeclared"] = "LicenseRef-GPL-3"
+        value["hasExtractedLicensingInfos"] = [{
+            "licenseId": "LicenseRef-GPL-3",
+            "name": "GPL-3",
+            "extractedText": "NOASSERTION",
+        }]
+        bundle_value = bundle(value, copyright_text, common_text)
+        target_record = bundle_value["files"].pop(COMMON_PATH)
+        bundle_value["files"][target_path] = target_record
+        bundle_value["files"][alias_path] = dict(target_record)
+        value["files"][1]["fileName"] = "/" + target_path
+        value["files"][1]["checksums"][0]["checksumValue"] = sha256_text(common_text)
+        value["files"].append({
+            "SPDXID": "SPDXRef-file-gpl-alias",
+            "fileName": "/" + alias_path,
+            "checksums": [{"algorithm": "SHA1", "checksumValue": "0" * 40}],
+        })
+        bundle_value["input_sha256"]["spdx"] = hashlib.sha256(spdx_bytes(value)).hexdigest()
+
+        enriched, mapping = self.enrich.enrich(value, bundle_value)
+        self.assertEqual(self.enrich.gate.audit_document(enriched)["gate"],
+                         "PASS_LIMITED_SCOPE")
+        self.assertIn(common_text.strip(),
+                      enriched["hasExtractedLicensingInfos"][-1]["extractedText"])
+        source_paths = {item["source_path"]
+                        for item in mapping["mappings"][
+                            enriched["packages"][1]["licenseDeclared"]
+                        ]["sources"]}
+        self.assertIn(target_path, source_paths)
+
     def test_common_reference_preserves_additional_terms_and_follows_chain(self) -> None:
         final_text = "Synthetic final license body.\n"
         pointer_text = "See /usr/share/common-licenses/FinalFixture for the complete license.\n"

@@ -24,6 +24,10 @@ COMMON = b"Synthetic shared license for unit tests only.\n"
 STATUS = b"Package: fixture-package\nStatus: install ok installed\nArchitecture: amd64\nVersion: 1.0\n\n"
 COPYRIGHT_PATH = "usr/share/doc/fixture-package/copyright"
 COMMON_PATH = "usr/share/common-licenses/Fixture"
+ALIAS_PATH = "usr/share/common-licenses/GPL"
+ALIAS_TARGET_PATH = "usr/share/common-licenses/GPL-3"
+ALIAS_TEXT = b"Synthetic GPL alias text for unit tests only.\n"
+ZERO_SHA1 = "0" * 40
 
 
 def inputs() -> tuple[dict, dict, dict[str, bytes]]:
@@ -181,6 +185,92 @@ class LicenseSourcesTest(unittest.TestCase):
                         job.index("python3 tests/final_image_license_enrich.py"))
         self.assertLess(job.index("python3 tests/final_image_license_enrich.py"),
                         job.index("python3 tests/final_image_license_gate.py"))
+
+    def test_accepts_zero_sha1_version_alias_when_dereferenced_archive_matches_target(self) -> None:
+        def mutate(spdx, identity, contents):
+            """加入 Syft 符号链接别名记录和版本化目标，模拟 Ubuntu 公共许可证布局。"""
+            contents[ALIAS_PATH] = ALIAS_TEXT
+            contents[ALIAS_TARGET_PATH] = ALIAS_TEXT
+            spdx["files"].extend([
+                {
+                    "SPDXID": "SPDXRef-file-alias",
+                    "fileName": ALIAS_PATH,
+                    "checksums": [{"algorithm": "SHA1", "checksumValue": ZERO_SHA1}],
+                },
+                {
+                    "SPDXID": "SPDXRef-file-alias-target",
+                    "fileName": ALIAS_TARGET_PATH,
+                    "checksums": [
+                        {"algorithm": "SHA1", "checksumValue": "a" * 40},
+                        {"algorithm": "SHA256",
+                         "checksumValue": hashlib.sha256(ALIAS_TEXT).hexdigest()},
+                    ],
+                },
+            ])
+
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            self.setup_inputs(directory, mutate)
+            code, summary = self.invoke(directory, "--dry-run")
+            self.assertEqual(code, 0, summary)
+            code, summary = self.invoke(directory, "--apply")
+            self.assertEqual(code, 0, summary)
+            bundle = json.loads((directory / "bundle.json").read_text())
+            self.assertEqual(bundle["files"][ALIAS_PATH]["sha256"],
+                             bundle["files"][ALIAS_TARGET_PATH]["sha256"])
+            self.assertEqual(bundle["files"][ALIAS_PATH]["bytes"], len(ALIAS_TEXT))
+
+    def test_rejects_alias_without_target_or_matching_archive_content(self) -> None:
+        missing_target = lambda s, i, c: (
+            c.update({ALIAS_PATH: ALIAS_TEXT}),
+            s["files"].append({
+                "SPDXID": "SPDXRef-file-alias",
+                "fileName": ALIAS_PATH,
+                "checksums": [{"algorithm": "SHA1", "checksumValue": ZERO_SHA1}],
+            }),
+        )
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            self.setup_inputs(directory, missing_target)
+            self.assertEqual(self.invoke(directory, "--dry-run")[0], 2)
+
+        def altered_archive(spdx, identity, contents):
+            """目标摘要与归档别名正文不一致时必须继续失败关闭。"""
+            contents[ALIAS_PATH] = ALIAS_TEXT
+            contents[ALIAS_TARGET_PATH] = b"Different target text.\n"
+            spdx["files"].extend([
+                {
+                    "SPDXID": "SPDXRef-file-alias",
+                    "fileName": ALIAS_PATH,
+                    "checksums": [{"algorithm": "SHA1", "checksumValue": ZERO_SHA1}],
+                },
+                {
+                    "SPDXID": "SPDXRef-file-alias-target",
+                    "fileName": ALIAS_TARGET_PATH,
+                    "checksums": [{"algorithm": "SHA256",
+                                   "checksumValue": hashlib.sha256(ALIAS_TEXT).hexdigest()}],
+                },
+            ])
+
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            self.setup_inputs(directory, altered_archive)
+            self.assertEqual(self.invoke(directory, "--dry-run")[0], 2)
+
+    def test_rejects_unknown_common_license_without_sha256(self) -> None:
+        def mutate(spdx, identity, contents):
+            """非合同别名即使只有占位摘要也不能获得映射豁免。"""
+            contents["usr/share/common-licenses/Mystery"] = COMMON
+            spdx["files"].append({
+                "SPDXID": "SPDXRef-file-mystery",
+                "fileName": "usr/share/common-licenses/Mystery",
+                "checksums": [{"algorithm": "SHA1", "checksumValue": ZERO_SHA1}],
+            })
+
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            self.setup_inputs(directory, mutate)
+            self.assertEqual(self.invoke(directory, "--dry-run")[0], 2)
 
 
 if __name__ == "__main__":
