@@ -6,9 +6,24 @@ XDuckDB 在原版 Trino 484 的专用只读集群中替换计算 Worker。客户
 
 本文保存兼容性与 CI/Artifact 时间线。最新已推送身份、提交后的新 Run 和实时状态以 [发布准出清单](release-readiness.md) 与 [供应链审计入口](supply-chain.md) 为准。
 
-## 当前内容闭合基线（R675，Run177，2026-12-13）
+## 当前内容闭合基线（R753，Run178，2026-12-14 回写）
 
-最新已读回并完成四件 Artifact 严格语义闭合的身份是 [`781f09ab065638496a1e734d1fe14d9eda76cc37`](https://github.com/enjay-s/XDuckDB/commit/781f09ab065638496a1e734d1fe14d9eda76cc37)，标题为 `docs: Record Run176 artifact closeout`。Run177 [`49115475214`](https://github.com/enjay-s/XDuckDB/actions/runs/49115475214) 于 2026-12-13T21:56:36+08:00 读回终态成功，五个 Job 均成功，`aria_failed=0`、`aria_currently_running=0`，页面总时长 `28m 2s`。已提取 Job 耗时为 `supply-chain` 14s、`test` 27m 59s、`native-compose` 20m 6s、`final-image-supply-chain` 20m 1s、`java-reference` 1m 20s。冻结终态页 SHA256 为 `d4f9620b37d84da84fee4c9f2e8cbcf1b12f253faf1403f2b2bec00a184f525d`。
+最新已读回并完成四件 Artifact 严格语义闭合的身份是 [`20d80d083827700d7ed92f9a403806721ac8eaf5`](https://github.com/enjay-s/XDuckDB/commit/20d80d083827700d7ed92f9a403806721ac8eaf5)，标题为 `docs: Record Run177 artifact closeout`。Run178 [`49118871841`](https://github.com/enjay-s/XDuckDB/actions/runs/49118871841) 于 2026-12-13T22:34:26+08:00 读回终态成功，五个 Job 均成功。冻结页面直接展示总时长 `31m 43s`，Job 耗时为 `supply-chain` 16s、`test` 31m 40s、`native-compose` 29m 29s、`final-image-supply-chain` 24m 25s、`java-reference` 1m 30s。冻结终态页 SHA256 为 `16c48e0da767e04160d6c8f8366d046338b7eabb80232a27bafa602b0414e53d`。
+
+| Run178 Artifact | ID / 来源 | ZIP SHA256 | 内容闭合 |
+|---|---:|---|---|
+| `trino-484-iceberg-reference` | `16677829314` | `04b9874491d0952c5e79b5b9e63898fe7faa5c3019f75ebae0d7913f994a06e0` | QueryId `20261213_140322_00005_wi3jz`，2 行多重集相等。 |
+| `trino-484-xduckdb-final-image-supply-chain` | `16678789474` | `cde201c07b77bcd5f62a6d0545ff4c6ff135656a658ba8820aaf20bdd8d962dd` | `worker_source_commit=20d80d0`、`worker_source_dirty=false`，image ID `sha256:240b6b2226f3cdcd9f446d634b3379065b961415747108d8272d9b0c67fd2861`。Artifact 内 `image-tar.sha256` 与 `identity.json` 记录均为 `1518262af9deabc4f552d9c2d2dee4cae23c87d4fe8136b8296b08e2d89a715d`，包内文件复算一致。Grype Critical `0`、High `0`、Medium `60`、Low `7`、Negligible `2`，唯一漏洞 ID `37`，`not-fixed=52`、`wont-fix=17`。 |
+| `trino-484-xduckdb-iceberg` | `16680020296` | `098604b741f6851090d11f405a4c5aa78b0123c112a424007e547e15c641c106` | `worker_source_commit=20d80d0`、`dirty=false`，Trino `e2d50bb7…1d01`，tiny/SF1 TPC-H 各 `22/22 PASS`，SF1 并发 `32/32 PASS`，JDBC 39 组与 S3 40 组行多重集 `0` mismatch，两个差分场景各 138 个 Task 全部 `FINISHED`。 |
+| `trino-484-xduckdb-native-compose` | `16679506410` | `b5cd3c0ccdc7a522e7a465c030485d41e0e10c0769aa7da8b59dc805175e1796` | TPC-H `22/22 PASS`、8 张 snapshot 表、15 组行多重集比较通过、3 个 LIMIT 合同通过，写操作拒绝为 `PERMISSION_DENIED`，双 Worker 退出码均为 0。 |
+
+R753 引用的 Run178 复算结果为 `ERROR_COUNT=0`、`PASS_RUN178_ARTIFACT_SEMANTIC_SCOPE`。Run178 是 `20d80d0` 文档提交自身的公开 CI，没有迁移 Run177 或 Run176 的结论。S3 Worker-loss 原查询 `20261213_142708_00041_dmab4` 失败 `TOO_MANY_REQUESTS_FAILED`，失败耗时 `10.408s`，恢复 QueryId `20261213_142732_00066_dmab4` 为 `6/6 FINISHED` 且 6 行匹配。四件 Artifact 共扫描 44 个文本文件，脱敏复扫均为 `PASS`。
+
+因此 `20d80d0` / Run178 为 `PASS_LIMITED_SCOPE_RUN178_PUBLIC_CI_FOUR_ARTIFACT_AND_STRICT_SEMANTIC_RECHECK`。它仍只覆盖公开 GitHub Actions 单宿主机、fixture/Compose 拓扑和 Artifact 语义范围。镜像 tar SHA 是 Artifact 内身份与包内文件一致性证据，不等同于本机重新构建镜像。企业生产替换保持 `PARTIAL_NO_GO`。本轮 Run178 canonical 文档回写提交会产生新 SHA 和后续 Run，Run178 结论不能迁移给该文档提交或后续 Run。
+
+## 相邻内容闭合基线（R675，Run177，2026-12-13）
+
+该相邻基线已读回并完成四件 Artifact 严格语义闭合，身份是 [`781f09ab065638496a1e734d1fe14d9eda76cc37`](https://github.com/enjay-s/XDuckDB/commit/781f09ab065638496a1e734d1fe14d9eda76cc37)，标题为 `docs: Record Run176 artifact closeout`。Run177 [`49115475214`](https://github.com/enjay-s/XDuckDB/actions/runs/49115475214) 于 2026-12-13T21:56:36+08:00 读回终态成功，五个 Job 均成功，`aria_failed=0`、`aria_currently_running=0`，页面总时长 `28m 2s`。已提取 Job 耗时为 `supply-chain` 14s、`test` 27m 59s、`native-compose` 20m 6s、`final-image-supply-chain` 20m 1s、`java-reference` 1m 20s。冻结终态页 SHA256 为 `d4f9620b37d84da84fee4c9f2e8cbcf1b12f253faf1403f2b2bec00a184f525d`。
 
 | Run177 Artifact | ID / 来源 | ZIP SHA256 | 内容闭合 |
 |---|---:|---|---|
