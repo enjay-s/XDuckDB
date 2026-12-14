@@ -272,6 +272,34 @@ class LicenseSourcesTest(unittest.TestCase):
             self.setup_inputs(directory, mutate)
             self.assertEqual(self.invoke(directory, "--dry-run")[0], 2)
 
+    def test_rejects_duplicate_placeholder_alias_records(self) -> None:
+        def mutate(spdx, identity, contents):
+            """同一别名出现两条歧义记录时，不能靠集合去重放行。"""
+            contents[ALIAS_PATH] = ALIAS_TEXT
+            contents[ALIAS_TARGET_PATH] = ALIAS_TEXT
+            alias_record = {
+                "SPDXID": "SPDXRef-file-alias",
+                "fileName": ALIAS_PATH,
+                "checksums": [{"algorithm": "SHA1", "checksumValue": ZERO_SHA1}],
+            }
+            spdx["files"].extend([
+                alias_record,
+                dict(alias_record, SPDXID="SPDXRef-file-alias-duplicate"),
+                {
+                    "SPDXID": "SPDXRef-file-alias-target",
+                    "fileName": ALIAS_TARGET_PATH,
+                    "checksums": [{
+                        "algorithm": "SHA256",
+                        "checksumValue": hashlib.sha256(ALIAS_TEXT).hexdigest(),
+                    }],
+                },
+            ])
+
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            self.setup_inputs(directory, mutate)
+            self.assertEqual(self.invoke(directory, "--dry-run")[0], 2)
+
 
 if __name__ == "__main__":
     unittest.main()

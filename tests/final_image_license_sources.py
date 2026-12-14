@@ -119,6 +119,7 @@ def inventory(spdx: dict, identity: dict) -> tuple[list[dict], dict[str, str]]:
     copyright_paths = {item["copyright_path"] for item in packages}
     expected: dict[str, str] = {}
     placeholder_aliases: set[str] = set()
+    seen_paths: set[str] = set()
     for item in spdx.get("files", []):
         name = item.get("fileName")
         if not isinstance(name, str):
@@ -130,13 +131,14 @@ def inventory(spdx: dict, identity: dict) -> tuple[list[dict], dict[str, str]]:
         if name not in copyright_paths and not name.startswith("usr/share/common-licenses/"):
             continue
         safe_path(name)
+        if name in seen_paths:
+            raise gate.GateError("missing_or_ambiguous_source_checksum")
+        seen_paths.add(name)
         checksums = gate.array(item.get("checksums", []))
         if name in VERSION_ALIASES and len(checksums) == 1:
             sha1_digests = [entry.get("checksumValue") for entry in checksums
                             if entry.get("algorithm") == "SHA1"]
             if len(sha1_digests) == 1 and sha1_digests[0] == ZERO_SHA1:
-                if name in placeholder_aliases:
-                    raise gate.GateError("missing_or_ambiguous_source_checksum")
                 placeholder_aliases.add(name)
                 continue
         digests = [entry.get("checksumValue") for entry in checksums
