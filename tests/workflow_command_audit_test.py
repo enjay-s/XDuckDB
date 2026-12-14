@@ -161,6 +161,38 @@ class WorkflowCommandAuditTest(unittest.TestCase):
         self.assertIn("python3 tests/final_image_grype_gate.py", workflow_text)
         self.assertIn("test/localrun/ci-final-image-supply-chain/final-image-grype.json", workflow_text)
 
+    def test_workflow_installs_pinned_grype_and_keeps_python_gate_ownership(self) -> None:
+        """验证 Grype 安装可复现，且阻断判定仍归自定义 Python Gate。"""
+        workflow_text = WORKFLOW_PATH.read_text(encoding="utf-8")
+        job = workflow_text.split("  final-image-supply-chain:", 1)[1].split(
+            "\n  java-reference:", 1
+        )[0]
+        self.assertNotIn("anchore/scan-action", job)
+        self.assertIn("GRYPE_VERSION: v0.97.1", job)
+        self.assertIn(
+            "GRYPE_SHA256: 6215a5900dff667751503f68e4f475390e122938d15f1e4a1dc2eb044c57ff7b",
+            job,
+        )
+        self.assertIn(
+            "https://github.com/anchore/grype/releases/download/$GRYPE_VERSION/"
+            "grype_${GRYPE_VERSION#v}_linux_amd64.tar.gz",
+            job,
+        )
+        self.assertIn("sha256sum --check --strict", job)
+        self.assertIn('tar -xzf "$archive" -C "$OUT_DIR/grype-bin" grype', job)
+        self.assertIn('"$OUT_DIR/grype-bin/grype" version', job)
+        scan_command = job.split("- name: 扫描最终镜像漏洞", 1)[1].split(
+            "- name: 汇总供应链产物校验和", 1
+        )[0]
+        self.assertIn("--output json", scan_command)
+        self.assertIn("--file \"$OUT_DIR/final-image-grype.json\"", scan_command)
+        self.assertIn("--scope squashed", scan_command)
+        self.assertNotIn("--fail-on", scan_command)
+        self.assertLess(
+            job.index("扫描最终镜像漏洞"),
+            job.index("阻断最终镜像 Critical/High 漏洞"),
+        )
+
     def test_native_compose_wires_runtime_secret_handshake_to_stream_filter(self) -> None:
         """验证 Compose Runner 的脱敏握手已接入日志过滤器。"""
         workflow_text = WORKFLOW_PATH.read_text(encoding="utf-8")
