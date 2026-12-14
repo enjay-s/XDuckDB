@@ -1,0 +1,11 @@
+# Syft v1.54.0 最终镜像扫描配置。
+# 三份自带运行文件不是 Debian 包归属文件，默认 owned-by-package 会遗漏摘要。
+# 显式采集全部文件元数据和 SHA256，确保运行二进制、动态库和扩展进入 SBOM 身份。
+file:
+  metadata:
+    selection: all
+    digests:
+      - sha1
+      - sha256
+license:
+  content: all

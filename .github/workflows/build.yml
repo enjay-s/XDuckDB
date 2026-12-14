@@ -323,10 +323,23 @@ jobs:
         with:
           image: xduckdb-final:${{ github.sha }}
           syft-version: v1.54.0
+          config: .syft.yaml
           format: spdx-json
           output-file: test/localrun/ci-final-image-supply-chain/final-image.spdx.json
           upload-artifact: false
           dependency-snapshot: false
+      - name: 阻断运行文件 SBOM 身份缺口
+        shell: bash
+        env:
+          OUT_DIR: test/localrun/ci-final-image-supply-chain
+        run: |
+          set -euo pipefail
+          PYTHONDONTWRITEBYTECODE=1 python3 tests/final_image_runtime_sbom_gate.py \
+            --spdx "$OUT_DIR/final-image.spdx.json" \
+            --fingerprints "$OUT_DIR/runtime-fingerprints.txt" \
+            | tee "$OUT_DIR/runtime-sbom-gate.json"
+          cd "$OUT_DIR"
+          sha256sum runtime-sbom-gate.json > runtime-sbom-gate.sha256
       - name: 归集同镜像 Debian 许可证来源
         shell: bash
         env:
@@ -441,6 +454,8 @@ jobs:
             test/localrun/ci-final-image-supply-chain/image-id.txt
             test/localrun/ci-final-image-supply-chain/image-tar.sha256
             test/localrun/ci-final-image-supply-chain/runtime-fingerprints.txt
+            test/localrun/ci-final-image-supply-chain/runtime-sbom-gate.json
+            test/localrun/ci-final-image-supply-chain/runtime-sbom-gate.sha256
             test/localrun/ci-final-image-supply-chain/final-image.spdx.json
             test/localrun/ci-final-image-supply-chain/final-image.enriched.spdx.json
             test/localrun/ci-final-image-supply-chain/license-enrichment.json

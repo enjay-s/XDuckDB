@@ -3,6 +3,53 @@
 本页给维护者和部署者提供一个固定入口，用来核对 XDuckDB 当前直接依赖、下载完整性、第三方声明和
 未闭合的企业级供应链门禁。它不替代完整镜像 SBOM、漏洞修复分诊、许可证扫描或法律审查。
 
+## 运行文件 SBOM 身份门禁
+
+最终镜像包含三份不由 Debian 包管理的自带运行文件：
+
+| 运行文件 | 身份来源 |
+|---|---|
+| `usr/local/bin/xduckdb-local-worker` | 本仓 CMake Release 产物 |
+| `usr/local/lib/libduckdb.so` | 固定 DuckDB `d54cbbe3df17e8e5ce68312f483b4155836112aa` 产物 |
+| `usr/local/lib/httpfs.duckdb_extension` | DuckDB `v2.0.0` linux-amd64 扩展，Dockerfile 固定 gzip SHA256 |
+
+CI 使用固定 Syft `v1.54.0` 和仓内 [`.syft.yaml`](../.syft.yaml)。该配置把
+`file.metadata.selection` 固定为 `all`，同时保留 SHA1 与 SHA256 摘要，避免默认
+`owned-by-package` 范围漏掉手工 `COPY` 到 `/usr/local` 的运行文件。
+`SYFT_LICENSE_CONTENT=all` 仍由最终镜像 Job 的环境变量提供。
+
+生成原始 SPDX 后，[`final_image_runtime_sbom_gate.py`](../tests/final_image_runtime_sbom_gate.py)
+会在同一 Job 内阻断以下情况：
+
+- 三份运行文件在 SPDX 中缺失或出现多条同名记录；
+- 缺少算法为 `SHA256` 的非占位摘要；
+- 任一摘要为全零占位值；
+- SPDX SHA256 与同一镜像 `docker run sha256sum` 生成的 `runtime-fingerprints.txt` 不一致；
+- SPDX 或指纹输入超过有界预算、JSON 重复键或路径不合法。
+
+门禁输出 `xduckdb.final-image-runtime-sbom-gate/v1`，通过时为
+`PASS_RUNTIME_SBOM_IDENTITY`，失败时为 `FAIL_RUNTIME_SBOM_IDENTITY`。CLI 退出码约定为
+`0` 通过、`1` 身份门禁失败、`2` 输入或结构错误。Workflow 将 JSON 输出到
+`runtime-sbom-gate.json`，并生成 `runtime-sbom-gate.sha256`，两个文件均进入最终镜像
+Artifact。
+
+```bash
+PYTHONDONTWRITEBYTECODE=1 python3 -m unittest \
+  tests.final_image_runtime_sbom_gate_test \
+  tests.workflow_command_audit_test
+
+PYTHONDONTWRITEBYTECODE=1 python3 tests/final_image_runtime_sbom_gate.py \
+  --spdx test/localrun/ci-final-image-supply-chain/final-image.spdx.json \
+  --fingerprints test/localrun/ci-final-image-supply-chain/runtime-fingerprints.txt
+```
+
+该门禁只证明三份运行文件在 SPDX、镜像指纹和 Artifact 之间具有一致的非占位 SHA256。
+它不证明这些文件已经获得 Debian 包归属、完整 package-to-file relationship、依赖关系、
+许可证正文接受、漏洞风险接受或 VEX。Run196 的真实最终镜像 SPDX 中，三份文件均只有全零
+SHA1 且 relationship 数量为零；新增门禁对该证据复跑返回 `exit 1`，证明门禁不是空转。
+本机没有可用 Docker daemon，已完成固定 Syft `v1.54.0` 下载摘要校验、配置解析和 Action
+参数传递核对，但真实最终镜像的配置前后 A/B 仍必须由 GitHub CI 重建镜像验证。
+
 ## 许可证正文完整性门禁
 
 最终镜像扫描固定使用 Syft `v1.54.0` 并显式设置 `SYFT_LICENSE_CONTENT=all`。
