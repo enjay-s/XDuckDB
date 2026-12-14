@@ -25,6 +25,11 @@ jobs:
           python3 -m json.tool docs/dependency-manifest.json >/dev/null
           python3 -m json.tool docs/direct-dependencies.spdx.json >/dev/null
           python3 tests/supply_chain_manifest.py
+      - name: 核对最终镜像许可证正文门禁
+        run: |
+          PYTHONDONTWRITEBYTECODE=1 python3 -m unittest tests.final_image_license_gate_test
+          PYTHONDONTWRITEBYTECODE=1 python3 -m unittest tests.final_image_license_sources_test
+          PYTHONDONTWRITEBYTECODE=1 python3 -m unittest tests.final_image_license_enrich_test
       - name: 核对注释 token 审计工具
         run: |
           PYTHONDONTWRITEBYTECODE=1 python3 -m unittest tests.comment_token_audit_test
@@ -313,12 +318,59 @@ jobs:
           } > "$OUT_DIR/identity.json"
       - name: 生成最终镜像 SBOM
         uses: anchore/sbom-action@66cbf4bc1f1c0d2edc94016e65bc221b6bb0ad6c # v0.24.3
+        env:
+          SYFT_LICENSE_CONTENT: all
         with:
           image: xduckdb-final:${{ github.sha }}
+          syft-version: v1.54.0
           format: spdx-json
           output-file: test/localrun/ci-final-image-supply-chain/final-image.spdx.json
           upload-artifact: false
           dependency-snapshot: false
+      - name: 归集同镜像 Debian 许可证来源
+        shell: bash
+        env:
+          OUT_DIR: test/localrun/ci-final-image-supply-chain
+        run: |
+          set -euo pipefail
+          IMAGE_ID=$(cat "$OUT_DIR/image-id.txt")
+          [[ "$IMAGE_ID" =~ ^sha256:[0-9a-f]{64}$ ]]
+          test ! -e "$OUT_DIR/license-sources.tar"
+          # 只读、无网络地读取已冻结镜像；只归档常规 copyright 文件，避免悬空文档符号链接中断 tar。
+          (
+            ulimit -f 262144
+            docker run --rm --network none --read-only --cap-drop ALL \
+              --security-opt no-new-privileges --memory 128m --cpus 1 --pids-limit 32 \
+              --entrypoint /usr/bin/timeout "$IMAGE_ID" 60 /bin/bash -lc '
+                set -euo pipefail
+                mapfile -t COPYRIGHTS < <(find /usr/share/doc -path "*/copyright" -type f | sed "s#^/##")
+                test "${#COPYRIGHTS[@]}" -gt 0
+                tar --dereference --hard-dereference -C / -cf - \
+                  var/lib/dpkg/status usr/share/common-licenses "${COPYRIGHTS[@]}"
+              ' \
+              > "$OUT_DIR/license-sources.tar"
+          )
+          for mode in --dry-run --apply; do
+            python3 tests/final_image_license_sources.py \
+              --spdx "$OUT_DIR/final-image.spdx.json" --identity "$OUT_DIR/identity.json" \
+              --archive "$OUT_DIR/license-sources.tar" --output "$OUT_DIR/license-sources.json" "$mode"
+          done
+          cd "$OUT_DIR"
+          sha256sum license-sources.json > license-sources.sha256
+      - name: 生成增强 SPDX 许可证正文
+        shell: bash
+        env:
+          OUT_DIR: test/localrun/ci-final-image-supply-chain
+        run: |
+          set -euo pipefail
+          python3 tests/final_image_license_enrich.py \
+            --spdx "$OUT_DIR/final-image.spdx.json" \
+            --sources "$OUT_DIR/license-sources.json" \
+            --output-spdx "$OUT_DIR/final-image.enriched.spdx.json" \
+            --output-mapping "$OUT_DIR/license-enrichment.json"
+          cd "$OUT_DIR"
+          sha256sum final-image.enriched.spdx.json license-enrichment.json \
+            > license-enrichment.sha256
       - name: 扫描最终镜像漏洞
         uses: anchore/scan-action@1638637db639e0ade3258b51db49a9a137574c3e # v6.5.1
         with:
@@ -332,13 +384,29 @@ jobs:
           set -euo pipefail
           cd test/localrun/ci-final-image-supply-chain
           sha256sum image-inspect.json image-id.txt image-tar.sha256 runtime-fingerprints.txt \
-            identity.json final-image.spdx.json final-image-grype.json > SHA256SUMS
+            identity.json final-image.spdx.json final-image.enriched.spdx.json \
+            license-sources.json license-enrichment.json final-image-grype.json > SHA256SUMS
           python3 -m json.tool identity.json >/dev/null
           python3 -m json.tool image-inspect.json >/dev/null
           python3 -m json.tool final-image.spdx.json >/dev/null
           python3 -m json.tool final-image-grype.json >/dev/null
       - name: 阻断最终镜像 Critical/High 漏洞
         run: python3 tests/final_image_grype_gate.py test/localrun/ci-final-image-supply-chain/final-image-grype.json
+      - name: 阻断最终镜像许可证缺失正文
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 tests/final_image_license_gate.py \
+            test/localrun/ci-final-image-supply-chain/final-image.enriched.spdx.json \
+            | tee test/localrun/ci-final-image-supply-chain/license-content-gate.json
+      - name: 记录许可证正文门禁摘要校验和
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd test/localrun/ci-final-image-supply-chain
+          sha256sum license-content-gate.json > license-content-gate.sha256
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
         with:
@@ -350,8 +418,16 @@ jobs:
             test/localrun/ci-final-image-supply-chain/image-tar.sha256
             test/localrun/ci-final-image-supply-chain/runtime-fingerprints.txt
             test/localrun/ci-final-image-supply-chain/final-image.spdx.json
+            test/localrun/ci-final-image-supply-chain/final-image.enriched.spdx.json
+            test/localrun/ci-final-image-supply-chain/license-enrichment.json
+            test/localrun/ci-final-image-supply-chain/license-enrichment.sha256
             test/localrun/ci-final-image-supply-chain/final-image-grype.json
             test/localrun/ci-final-image-supply-chain/SHA256SUMS
+            test/localrun/ci-final-image-supply-chain/license-content-gate.json
+            test/localrun/ci-final-image-supply-chain/license-content-gate.sha256
+            test/localrun/ci-final-image-supply-chain/license-sources.json
+            test/localrun/ci-final-image-supply-chain/license-sources.sha256
+            test/localrun/ci-final-image-supply-chain/license-sources.tar
 
   java-reference:
     runs-on: ubuntu-24.04

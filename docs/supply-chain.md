@@ -3,6 +3,67 @@
 本页给维护者和部署者提供一个固定入口，用来核对 XDuckDB 当前直接依赖、下载完整性、第三方声明和
 未闭合的企业级供应链门禁。它不替代完整镜像 SBOM、漏洞修复分诊、许可证扫描或法律审查。
 
+## 许可证正文完整性门禁
+
+最终镜像扫描固定使用 Syft `v1.54.0` 并显式设置 `SYFT_LICENSE_CONTENT=all`。
+原始 Syft SPDX 只作为不可变扫描证据，[来源归集脚本](../tests/final_image_license_sources.py)
+从同一冻结镜像只读提取 dpkg 清单、每个包的 `copyright` 和 `common-licenses`；
+[增强脚本](../tests/final_image_license_enrich.py) 生成独立的增强 SPDX 与映射 JSON；
+[正文门禁](../tests/final_image_license_gate.py) 只检查增强后的 SPDX。
+
+```bash
+PYTHONDONTWRITEBYTECODE=1 python3 -m unittest tests.final_image_license_gate_test
+PYTHONDONTWRITEBYTECODE=1 python3 -m unittest tests.final_image_license_sources_test
+PYTHONDONTWRITEBYTECODE=1 python3 -m unittest tests.final_image_license_enrich_test
+python3 tests/final_image_license_gate.py \
+  test/localrun/ci-final-image-supply-chain/final-image.enriched.spdx.json
+```
+
+来源归集先执行 `--dry-run`，再用 `--apply` 独占创建 JSON。它绑定 SPDX 中的 purl、
+版本、架构、SPDX 文件 SHA256、镜像 identity 和 `dpkg/status`，任何版本、摘要或包集合
+不一致都 fail closed。增强器保留原始 SPDX，不原地改写 Syft 报告；新引用按
+`package SPDXID + original ref + source block digest` 生成稳定 ID，映射写入独立
+`license-enrichment.json`。
+
+映射顺序是先匹配 DEP-5 中标签完全一致的 `License:` 段并使用段内正文。精确标签不存在时，
+仅对 GPL、LGPL、GFDL、Public Domain 等已识别许可证族选择同族 DEP-5 段，标记为
+`dep5-family-aggregate`，不推断未知许可证的版本等价关系。段内没有正文时，再使用
+`Comment` 中精确给出的 `common-licenses` 路径或冻结镜像内真实存在的标准许可证别名。
+hash 型 `LicenseRef-<sha256>` 直接绑定对应 `copyright` 原始字节。精确段或同族段都没有
+可用正文时，才把该精确版本包的完整 copyright 作为
+`package-copyright-fulltext-fallback` 来源；该来源只提供可审计上下文，不宣称已经完成
+法律语义归类。未知许可证名称找不到精确段、同族段或真实公共文件时 fail closed。
+
+门禁只读输入，输出 JSON 计数和输入 SHA256：exit `0` 表示 `PASS_LIMITED_SCOPE`，
+exit `1` 表示正文完整性 `FAIL`，exit `2` 表示结构、读取或资源边界 `ERROR`。
+它拒绝空/占位自定义正文、未定义引用、重复标识符、缺少许可证断言的实际包，以及畸形、
+重复键、超限或非标准 JSON。package、file 和许可信息数组中的本地引用均检查；
+外部 `DocumentRef` 没有正文随本报告提供，当前拒绝。仅被文档明确描述的唯一
+`CONTAINER` 聚合项允许没有许可证断言，不能按名称跳过普通依赖。
+报告读取上限为 32 MiB、package 上限 20000、每个其他数组上限 100000、表达式上限
+16384 字符与 32 层括号；超限不静默截断。stdout 不含包名、许可证正文或输入路径。
+
+workflow 使用 `pipefail` 保留门禁的非零退出码，没有 `continue-on-error`；
+在未取消时，即使前一个漏洞步骤失败也尝试许可证检查，并通过 `always()` 上传
+原始 SPDX、增强 SPDX、来源 bundle、映射 JSON、checksum 和来源 tar。原始 SPDX
+保持不变。
+此门禁不认证 SPDX 标准许可证名称、许可证语义、法律义务、包覆盖率或 provenance；
+结构合法且有正文不能替代人工许可证和安全裁决。
+
+Run193 原始报告 `final-image.spdx.json` 的输入 SHA256 为
+`fcfb993c0d0497ef62a5536aa5bf455b25fe20bb829afb8d7b0865c638f2952b`，严格门禁
+复算结果为 `FAIL`，包含 65 条 `missing_license_text`，影响 67 个包。为验证增强链路，
+已在本机临时 Docker daemon 中按 Run193 SPDX 的 94 个 Debian 包、版本和架构重建只读
+来源集合；`dpkg/status` 与 SPDX inventory 完全一致，104 个来源文件摘要全部匹配。
+该本地验证生成的增强报告为 141 个自定义许可证引用全部有正文，门禁结果
+`PASS_LIMITED_SCOPE`。当前别名收紧和同族匹配修正后的最终复算输出 SHA256 为
+`874bdf50edae5ed88298afe03437b932d31fb256338a2a99f9a2b653ed0b1fa1`，映射摘要
+SHA256 为 `1773d546c7de2e094f14e875297deada037e9649e40b3f6fee5bca4f79060115`；
+来源绑定包括 139 条精确 DEP-5 段、31 条同族聚合、8 条 hash 原文、1 条标准别名和
+1 条包级 copyright 兜底。这只是 Run193 Artifact 与受控重建来源的本地复算，不替代新
+提交后的 GitHub Run；新 workflow 必须在自己的冻结镜像中完成同样闭环并读回
+`license-content-gate.json`。
+
 ## 当前基线
 
 最新已完成公开 CI、四件 Artifact 严格语义闭合和源码隐私门禁验证的当前身份是 Run191 / `aeb20acb1df534446b4b6c3667d0c3ab8de40494`。R817 已读回 Run191 公开 HTML、五个 Job、四件 Artifact digest、ZIP 完整性、包内 identity、严格语义复算、final image identity/checksum、Critical/High Grype gate、SPDX 统计和脱敏扫描；结构化结果为 `ERROR_COUNT=0`、`PASS_RUN191_ARTIFACT_SEMANTIC_SCOPE`，供应链内容层状态为 `PASS_LIMITED_SCOPE_RUN191_PUBLIC_CI_FOUR_ARTIFACT_SEMANTIC_RECHECK`。Run191 Job 耗时为 `supply-chain 21s`、`test 27m 28s`、`native-compose 29m 58s`、`final-image-supply-chain 30m 23s`、`java-reference 1m 18s`。
