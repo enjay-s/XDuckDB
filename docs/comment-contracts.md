@@ -74,7 +74,7 @@ JWT 校验、Exchange peer 白名单、Direct Exchange、Task 状态机、Split 
 [`tests/header_contract_audit.py`](../tests/header_contract_audit.py) 用保守的括号和花括号作用域解析扫描
 `src/**/*.hpp` 中的函数原型，只检查命名空间、类或结构体浅作用域内以分号结束的声明。它把
 `string_view`、DuckDB C API、Page/Chunk/Buffer、HTTP、Task、Pipeline、连接、句柄和高风险动词
-识别为风险入口。当前仓基线为 276 个原型、214 个高风险原型且全部有直接合同或类型级 RAII 合同。
+识别为风险入口。当前仓基线为 277 个原型、215 个高风险原型且全部有直接合同或类型级 RAII 合同。
 析构函数、构造函数和删除的复制成员可由紧邻的类型级所有权合同覆盖；内联函数体中的局部变量、
 `if/for/while` 和控制语句不会被误判为原型。新增风险原型时必须在同一变更中补直接合同，或让类型
 注释明确覆盖特殊成员的所有权和删除语义。
