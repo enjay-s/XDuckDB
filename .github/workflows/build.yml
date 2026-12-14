@@ -16,6 +16,10 @@ jobs:
         with:
           submodules: recursive
           persist-credentials: false
+      - name: 阻断公开源码中的凭据与个人目录
+        run: |
+          PYTHONDONTWRITEBYTECODE=1 python3 -m unittest tests.source_privacy_audit_test
+          PYTHONDONTWRITEBYTECODE=1 python3 tests/source_privacy_audit.py
       - name: 核对供应链直接依赖清单
         run: |
           python3 -m json.tool docs/dependency-manifest.json >/dev/null

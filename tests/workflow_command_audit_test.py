@@ -128,6 +128,15 @@ class WorkflowCommandAuditTest(unittest.TestCase):
         self.assertIn("python3 tests/docs_contract_audit.py", workflow_text)
         self.assertIn("tests.docs_contract_audit_test", workflow_text)
 
+    def test_workflow_runs_source_privacy_gate(self) -> None:
+        """验证源码隐私扫描及其负向测试位于供应链 Job，且不能忽略失败。"""
+        workflow_text = WORKFLOW_PATH.read_text(encoding="utf-8")
+        supply_chain = workflow_text.split("  supply-chain:", 1)[1].split("  test:", 1)[0]
+        self.assertIn("python3 tests/source_privacy_audit.py", supply_chain)
+        self.assertIn("python3 -m unittest tests.source_privacy_audit_test", supply_chain)
+        self.assertNotIn("continue-on-error:", supply_chain)
+        self.assertNotIn("|| true", supply_chain)
+
     def test_workflow_runs_header_contract_gate(self) -> None:
         """验证 CI 已接线头文件合同审计。"""
         workflow_text = WORKFLOW_PATH.read_text(encoding="utf-8")
