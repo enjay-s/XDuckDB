@@ -6,20 +6,28 @@ XDuckDB 在原版 Trino 484 的专用只读集群中替换计算 Worker。客户
 
 本文保存兼容性与 CI/Artifact 时间线。最新已推送身份、提交后的新 Run 和实时状态以 [发布准出清单](release-readiness.md) 与 [供应链审计入口](supply-chain.md) 为准。
 
-## 当前内容闭合基线（R755，Run180，2026-12-14 回写）
+## 当前内容闭合基线（R757，Run182，2026-12-14 回写）
 
-最新已读回并完成四件 Artifact 严格语义闭合的身份是 [`b9dea3de253a8cc71b30abcc7b1b62ce5ec3d734`](https://github.com/enjay-s/XDuckDB/commit/b9dea3de253a8cc71b30abcc7b1b62ce5ec3d734)，标题为 `docs: Record Run179 artifact closeout`。Run180 [`49210131719`](https://github.com/enjay-s/XDuckDB/actions/runs/49210131719) 于 2026-12-14T12:45:04+08:00 读回终态成功，五个 Job 均成功。冻结页面直接展示总时长 `36m 22s`，Job 耗时为 `supply-chain` 18s、`test` 36m 19s、`native-compose` 19m 8s、`final-image-supply-chain` 22m 7s、`java-reference` 1m 20s。冻结终态页 SHA256 为 `23cf0c77f3654e52f3a6466d2858ffdb2fbda701c62cfcfd48d50e694ce7d51d`。
+最新已读回并完成四件 Artifact 严格语义闭合、同时包含新增源码隐私 Gate 的身份是 [`769db7bd8030a4c24ba2b9fc5449b07952551b63`](https://github.com/enjay-s/XDuckDB/commit/769db7bd8030a4c24ba2b9fc5449b07952551b63)，标题为 `Add source privacy gate to supply chain CI`。Run182 [`49219825537`](https://github.com/enjay-s/XDuckDB/actions/runs/49219825537) 于 2026-12-14T13:58:13+08:00 读回终态成功，五个 Job 均成功。冻结页面直接展示总时长 `27m 59s`，Job 耗时为 `supply-chain` 24s、`test` 30m 40s、`native-compose` 20m 32s、`final-image-supply-chain` 20m 59s、`java-reference` 1m 18s。冻结终态页 SHA256 为 `f649d7197508a2b05e550ff5455705c99933f68c5fd19765cf4f1696e056a6bd`。
 
-| Run180 Artifact | ID / 来源 | ZIP SHA256 | 内容闭合 |
+| Run182 Artifact | ID / 来源 | ZIP SHA256 | 内容闭合 |
 |---|---:|---|---|
-| `trino-484-iceberg-reference` | `16715968579` | `352536493c59073da8803cf4a2eb379bd8f9231289ceef4cf49a3e2f7cbe6343` | QueryId `20261214_040932_00005_rc4x2`，2 行多重集相等。 |
-| `trino-484-xduckdb-final-image-supply-chain` | `16717686660` | `15c42c4a505652189c5498df3bfed0308d7e66a1164788ba10af4f68aabdd4bd` | `worker_source_commit=b9dea3d`、`worker_source_dirty=false`，image ID `sha256:3625d27dd5a5b3942e48c1e508d21e88e1aa07a55ba552068c22d930b929e437`。Artifact 内 `image-tar.sha256` 与 `identity.json` 记录均为 `43d319433fcdd51abda84bf534c58f14efd1e45cb7c87f9d1ddc211dd2891ed4`，包内文件复算一致。Grype Critical `0`、High `0`、Medium `60`、Low `7`、Negligible `2`，唯一漏洞 ID `37`，`not-fixed=52`、`wont-fix=17`。 |
-| `trino-484-xduckdb-iceberg` | `16718276106` | `82ca36fb61bab3e0c6035028bf89e6682fb8bac4864e22d47343fcbb9b9d2caf` | `worker_source_commit=b9dea3d`、`dirty=false`，Trino `e2d50bb7…1d01`，tiny/SF1 TPC-H 各 `22/22 PASS`，SF1 并发 `32/32 PASS`，JDBC 39 组与 S3 40 组行多重集 `0` mismatch，两个差分场景各 138 个 Task 全部 `FINISHED`。 |
-| `trino-484-xduckdb-native-compose` | `16717466824` | `22b2c53bc3af1d016f338ed913316f3869f30af21335d2341dc4f13de469027b` | TPC-H `22/22 PASS`、8 张 snapshot 表、15 组行多重集比较通过、3 个 LIMIT 合同通过，写操作拒绝为 `PERMISSION_DENIED`，双 Worker 退出码均为 0。 |
+| `trino-484-iceberg-reference` | `16721040024` | `00a54c6d6530b67b5f52434afcf2d65bb6272f0720da4f202cbf031322b0d908` | QueryId `20261214_053106_00005_83she`，2 行多重集相等。 |
+| `trino-484-xduckdb-final-image-supply-chain` | `16721427859` | `e592a7aa232dd42e483f64de7305d6d384a559f04a32ec175bf4d50eaf0b749b` | `worker_source_commit=769db7b`、`worker_source_dirty=false`，image ID `sha256:3f199a66e5adb42ef4cf2318b0baa85b7441e7147481ad2231e8db4aabbf292f`。Artifact 内 `image-tar.sha256` 与 `identity.json` 记录均为 `6878f15224d54a1582f6ebe7b8f9dd16c7d90cf4f91b1cd5fc918be6baef1083`，包内文件复算一致。Grype Critical `0`、High `0`、Medium `60`、Low `7`、Negligible `2`，唯一漏洞 ID `37`，`not-fixed=52`、`wont-fix=17`。 |
+| `trino-484-xduckdb-iceberg` | `16721767476` | `7f2daa6e30f9b38c585fe1ad304198ffb072a0f86b7afa38c01721c54de25fb8` | `worker_source_commit=769db7b`、`dirty=false`，Trino `e2d50bb7…1d01`，tiny/SF1 TPC-H 各 `22/22 PASS`，SF1 并发 `32/32 PASS`，JDBC 39 组与 S3 40 组行多重集 `0` mismatch，两个差分场景各 138 个 Task 全部 `FINISHED`。 |
+| `trino-484-xduckdb-native-compose` | `16721402594` | `ade71f4cdce69a44737efcbd8dd9019424f098d14a6b0a9986bdd37afaaf368d` | TPC-H `22/22 PASS`、8 张 snapshot 表、15 组行多重集比较通过、3 个 LIMIT 合同通过，写操作拒绝为 `PERMISSION_DENIED`，双 Worker 退出码均为 0。 |
 
-R755 引用的 Run180 复算结果为 `ERROR_COUNT=0`、`PASS_RUN180_ARTIFACT_SEMANTIC_SCOPE`。Run180 是 `b9dea3d` 文档提交自身的公开 CI，没有迁移 Run179 或 Run178 的结论。S3 Worker-loss 原查询 `20261214_043648_00040_f2tu4` 失败 `TOO_MANY_REQUESTS_FAILED`，失败耗时 `10.465s`，恢复 QueryId `20261214_043710_00064_f2tu4` 为 `6/6 FINISHED` 且 6 行匹配。四件 Artifact 共扫描 44 个文本文件，脱敏复扫均为 `PASS`。
+R757 引用的 Run182 复算结果为 `ERROR_COUNT=0`、`PASS_RUN182_ARTIFACT_SEMANTIC_SCOPE`。Run182 是 `769db7b` 隐私门禁提交自身的公开 CI，没有迁移 Run181 或 Run180 的结论。新增隐私步骤 `阻断公开源码中的凭据与个人目录` 在真实 GitHub Runner 成功。S3 Worker-loss 原查询 `20261214_055158_00041_a2jts` 失败 `TOO_MANY_REQUESTS_FAILED`，失败耗时 `10.402s`，恢复 QueryId `20261214_055224_00071_a2jts` 为 `6/6 FINISHED` 且 6 行匹配。四件 Artifact 共扫描 44 个文本文件，脱敏复扫均为 `PASS`。
 
-因此 `b9dea3d` / Run180 为 `PASS_LIMITED_SCOPE_RUN180_PUBLIC_CI_FOUR_ARTIFACT_AND_STRICT_SEMANTIC_RECHECK`。它仍只覆盖公开 GitHub Actions 单宿主机、fixture/Compose 拓扑和 Artifact 语义范围。镜像 tar SHA 是 Artifact 内身份与包内文件一致性证据，不等同于本机重新构建镜像。企业生产替换保持 `PARTIAL_NO_GO`。本轮 Run180 canonical 文档回写提交会产生新 SHA 和后续 Run，Run180 结论不能迁移给该文档提交或后续 Run。
+因此 `769db7b` / Run182 为 `PASS_LIMITED_SCOPE_RUN182_PUBLIC_CI_FOUR_ARTIFACT_PRIVACY_GATE_AND_STRICT_SEMANTIC_RECHECK`。它仍只覆盖公开 GitHub Actions 单宿主机、fixture/Compose 拓扑、Artifact 语义和有限隐私规则范围。镜像 tar SHA 是 Artifact 内身份与包内文件一致性证据，不等同于本机重新构建镜像。企业生产替换保持 `PARTIAL_NO_GO`。本轮 Run182 canonical 文档回写提交会产生新 SHA 和后续 Run，Run182 结论不能迁移给该文档提交或后续 Run。
+
+## 相邻内容闭合基线（R756，Run181，2026-12-14）
+
+该相邻基线已读回并完成四件 Artifact 严格语义闭合，身份是 [`7bb07a4e6ab608bd987d805bfcf90fe578a0107d`](https://github.com/enjay-s/XDuckDB/commit/7bb07a4e6ab608bd987d805bfcf90fe578a0107d)，标题为 `docs: Record Run180 artifact closeout`。Run181 [`49215081180`](https://github.com/enjay-s/XDuckDB/actions/runs/49215081180) 五个 Job 均成功，总时长 `27m 50s`，终态页 SHA256 为 `2adc2998b93113b4ea71accb54434d247fef6963d31839f074a28d491c9fc843`。Reference Artifact `16718199417`、main/test Artifact `16720400273`、native-compose Artifact `16719093063`、final-image Artifact `16719671160` 均通过 digest、ZIP 完整性、identity 与语义复算，结果为 `PASS_RUN181_ARTIFACT_SEMANTIC_SCOPE`。该结论只绑定 `7bb07a4`，不能迁移给 `769db7b`、Run182 或后续文档提交。
+
+## 相邻内容闭合基线（R755，Run180，2026-12-14）
+
+该相邻基线已读回并完成四件 Artifact 严格语义闭合，身份是 [`b9dea3de253a8cc71b30abcc7b1b62ce5ec3d734`](https://github.com/enjay-s/XDuckDB/commit/b9dea3de253a8cc71b30abcc7b1b62ce5ec3d734)，标题为 `docs: Record Run179 artifact closeout`。Run180 [`49210131719`](https://github.com/enjay-s/XDuckDB/actions/runs/49210131719) 五个 Job 均成功，总时长 `36m 22s`，终态页 SHA256 为 `23cf0c77f3654e52f3a6466d2858ffdb2fbda701c62cfcfd48d50e694ce7d51d`。Reference Artifact `16715968579`、main/test Artifact `16718276106`、native-compose Artifact `16717466824`、final-image Artifact `16717686660` 均通过 digest、ZIP 完整性、identity 与语义复算，结果为 `PASS_RUN180_ARTIFACT_SEMANTIC_SCOPE`。该结论只绑定 `b9dea3d`，不能迁移给 `7bb07a4`、`769db7b`、Run181、Run182 或后续文档提交。
 
 ## 相邻内容闭合基线（R754，Run179，2026-12-14）
 
