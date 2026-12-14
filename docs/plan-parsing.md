@@ -3,6 +3,7 @@
 本文回答 DuckWorker 如何解析 Trino 484 的 `TaskUpdateRequest`、`PlanFragment`、表达式、函数、运算符和类型。代码中没有一个名为 `PlanParser` 的总类，因为协议解码、计划绑定和执行 lowering 是三个不同合同。把它们混在同一个 Parser 中会让 JSON 生命周期、Trino 语义和 DuckDB 执行选择互相耦合。
 
 能力清单以 [计划能力矩阵](capability-matrix.md) 为准，HTTP 状态和响应头以 [HTTP 接口合同](api.md) 为准，线程和资源所有权以 [架构与执行合同](architecture.md) 为准。
+按表达式、函数、运算符、类型、节点和执行 lowering 查找代码 owner 时，先读 [计划分类与扩展地图](plan-categories.md)。
 
 ## 分层结论
 
