@@ -30,6 +30,7 @@
 #include <stdexcept>
 #include <thread>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -359,12 +360,14 @@ struct TaskEntry {
               task::FetchRemote fetch, const std::string& s3_prefix, bool scan_aggregation, bool final_aggregation,
               bool join_pipeline, const TrinoNode* node, int port, std::size_t hash_output_buffer_bytes,
               NodePageMemory& node_memory, std::shared_ptr<QueryPageMemory> query_memory, bool exchange_prefetch,
-              task::SplitQueueLimits split_queue_limits)
+              task::SplitQueueLimits split_queue_limits,
+              std::unordered_set<std::uint32_t> initial_closed_buffers = {})
         : connection(database, query_memory ? query_memory->operator_limit : 0),
           scan(connection.handle, catalog_id, warehouse, request, protocol::result_buffer_bytes, id,
                std::move(fetch), s3_prefix, database, scan_aggregation, final_aggregation, join_pipeline,
                hash_output_buffer_bytes, exchange_prefetch,
-               task::QueryMemoryLimit{query_memory ? query_memory->operator_limit : 0}, split_queue_limits),
+               task::QueryMemoryLimit{query_memory ? query_memory->operator_limit : 0}, split_queue_limits,
+               std::move(initial_closed_buffers)),
           wire{std::move(id), 1, buffer_version}, instance_id(std::to_string(instance)),
           node_id(node ? std::string_view(node->id()) : std::string_view{}),
           worker_uri(node ? node->uri(port) : std::string{}), query_memory(std::move(query_memory)),
@@ -985,6 +988,7 @@ int serve_local(duckdb_database database, std::string catalog_id,
     struct PendingTask {
         std::int64_t instance;
         Clock::time_point expires;
+        std::unordered_set<std::uint32_t> closed_buffers;
     };
     std::unordered_map<std::string, PendingTask> pending_tasks;
     std::mutex registry_mutex;
@@ -1122,6 +1126,9 @@ int serve_local(duckdb_database database, std::string catalog_id,
                 }
                 const auto pending = pending_tasks.find(id);
                 const auto instance = pending == pending_tasks.end() ? new_instance() : pending->second.instance;
+                const auto closed_buffers = pending == pending_tasks.end()
+                    ? std::unordered_set<std::uint32_t>{}
+                    : pending->second.closed_buffers;
                 if (node && !query_memory) {
                     query_memory = std::make_shared<QueryPageMemory>(
                         protocol::decode_query_memory_limit(request.body, query_memory_bytes, exchange_memory_bytes));
@@ -1132,7 +1139,8 @@ int serve_local(duckdb_database database, std::string catalog_id,
                     task = std::make_shared<TaskEntry>(database, catalog_id, warehouse, request.body, id, buffer_version,
                                                       instance, fetch, s3_prefix, scan_aggregation, final_aggregation,
                                                       join_pipeline, node, port, hash_output_buffer_bytes, node_memory,
-                                                      query_memory, exchange_prefetch, split_queue_limits);
+                                                      query_memory, exchange_prefetch, split_queue_limits,
+                                                      closed_buffers);
                 } catch (const plan::UnsupportedFragment& error) {
                     // 能力不支持不是请求格式错误。Trino 节点模式必须登记终态，
                     // 让 HttpRemoteTask 的状态轮询和重试读到同一个错误分类。
@@ -1343,11 +1351,45 @@ int serve_local(duckdb_database database, std::string catalog_id,
         response.status = 200;
     });
     server.Delete(route + "/results/:buffer", [&](const Request& request, Response& response) {
-        if (const auto task = lookup(request)) {
-            const auto buffer = protocol::page_token(request.path_params.at("buffer"));
+        const auto buffer = protocol::page_token(request.path_params.at("buffer"));
+        if (buffer >= protocol::max_output_partitions) {
+            response.status = 404;
+            return;
+        }
+        auto task = lookup(request);
+        if (!task && node) {
+            const auto id = task_id(request);
+            validate_task_id(id);
+            const std::lock_guard<std::mutex> registry_lock(registry_mutex);
+            if (const auto registered = tasks.find(id); registered != tasks.end()) {
+                task = registered->second;
+            } else {
+                const auto now = Clock::now();
+                for (auto it = pending_tasks.begin(); it != pending_tasks.end();) {
+                    if (it->first != id && it->second.expires <= now) {
+                        it = pending_tasks.erase(it);
+                    } else {
+                        ++it;
+                    }
+                }
+                auto pending = pending_tasks.find(id);
+                if (pending == pending_tasks.end()) {
+                    if (pending_tasks.size() >= pending_task_limit) {
+                        rejections.reject(response, TaskHttpRejections::pending_tasks);
+                        return;
+                    }
+                    pending = pending_tasks.emplace(id, PendingTask{new_instance(), now, {}}).first;
+                }
+                pending->second.expires = now + std::chrono::minutes(5);
+                pending->second.closed_buffers.insert(buffer);
+                response.status = 204;
+                return;
+            }
+        }
+        if (task) {
             // DELETE 204 确认关闭完成，原版 Trino 将其他状态视为失败。
             const std::lock_guard<std::mutex> lock(task->mutex);
-            if (buffer >= protocol::max_output_partitions || !task->scan.has_buffer(buffer)) {
+            if (!task->scan.has_buffer(buffer)) {
                 response.status = 404;
                 return;
             }

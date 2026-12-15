@@ -903,6 +903,173 @@ def check_delete_before_update(executable, directory):
                 "Default DELETE must abort an active Task")
 
 
+def check_early_buffer_close(executable, directory):
+    """验证 TaskUpdate 前的单 Buffer DELETE 保留关闭意图，并在 Buffer 创建后以销毁终态发布。"""
+    headers, env = fixture_auth()
+    with running_worker(executable, CATALOG, directory, ("1", "native-test", "fixture"), env) as (port, _):
+        task = "/v1/task/earlybufferclose.0.0.0"
+        buffer_path = task + "/results/0"
+
+        code, _, _ = fetch(port, "DELETE", buffer_path, headers=headers)
+        require(code == 204, f"Early result buffer DELETE returned {code}")
+        code, _, _ = fetch(port, "DELETE", buffer_path, headers=headers)
+        require(code == 204, "Repeated early result buffer DELETE must remain idempotent")
+
+        document = request(directory / "http-fixture.parquet")
+        code, _, body = fetch(port, "POST", task, document, headers)
+        require(code == 200, f"TaskUpdate after early buffer close returned {code}: {body!r}")
+
+        code, result_headers, body = fetch(port, "GET", buffer_path + "/0", headers=headers)
+        require(code == 204 and body == b"", "Destroyed buffer must not publish pre-close pages")
+        require(result_headers["x-trino-buffer-complete"] == "true",
+                "Early buffer close must survive TaskUpdate and report completion")
+
+        code, _, _ = fetch(port, "DELETE", buffer_path, headers=headers)
+        require(code == 204, "Destroyed buffer DELETE after TaskUpdate must return 204")
+
+        code, _, body = fetch(port, "DELETE", task + "?abort=false", headers=headers)
+        require(code == 200 and json.loads(body)["taskStatus"]["state"] == "CANCELED",
+                "A consumer-abandoned buffer must not keep the Task alive")
+    print("HTTP early result buffer close: PASS")
+
+
+def check_early_partition_close(executable, directory):
+    """验证 TaskUpdate 前关闭一个 HASH 分区时，该分区页被丢弃，另一分区仍可完整读取。"""
+    headers, env = fixture_auth()
+    document = request(directory / "http-fixture.parquet")
+    key = {"name": "id", "type": "bigint"}
+    fragment = document["fragment"]
+    fragment["root"] = {
+        "@type": "aggregation", "id": "18", "step": "PARTIAL",
+        "aggregations": {}, "preGroupedSymbols": [],
+        "groupingSets": {"groupingKeys": [key], "groupingSetCount": 1, "globalGroupingSets": []},
+        "source": fragment["root"],
+    }
+    scheme = fragment["outputPartitioningScheme"]
+    scheme["partitioning"]["handle"]["connectorHandle"].update(partitioning="FIXED", function="HASH")
+    scheme["partitioning"]["arguments"] = [{"expression": {"@type": "reference", **key}}]
+    scheme["bucketToPartition"] = [0, 1]
+    document["outputIds"]["buffers"]["1"] = 1
+
+    def expected_partition(value):
+        """按 Worker 的固定 HASH 合同复算行所属分区。"""
+        mask = (1 << 64) - 1
+        mixed = (value * 0xc2b2ae3d27d4eb4f) & mask
+        raw = (((mixed << 31) | (mixed >> 33)) * 0x9e3779b185ebca87) & mask
+        return ((raw ^ (raw >> 32)) & 0xffffffff) >> 31
+
+    with running_worker(executable, CATALOG, directory, ("1", "native-test", "fixture"), env) as (port, _):
+        task = "/v1/task/earlypartitionclose.0.0.0"
+        require(fetch(port, "DELETE", task + "/results/0", headers=headers)[0] == 204,
+                "Early partition DELETE must be idempotent before TaskUpdate")
+        require(fetch(port, "DELETE", task + "/results/0", headers=headers)[0] == 204,
+                "Repeated early partition DELETE must remain idempotent")
+        require(fetch(port, "POST", task, document, headers)[0] == 200, "HASH TaskUpdate was rejected")
+
+        code, response_headers, body = fetch(port, "GET", task + "/results/0/0", headers=headers)
+        require(code == 204 and body == b"", "Closed partition must not publish pages")
+        require(response_headers["x-trino-buffer-complete"] == "true",
+                "Closed partition must report completion immediately")
+
+        expected = {value for value in range(ROWS) if value != 1 and expected_partition(value) == 1}
+        token = 0
+        for _ in range(500):
+            code, response_headers, payload = fetch(
+                port, "GET", task + f"/results/1/{token}", headers=headers)
+            require(code in (200, 204) and response_headers["x-trino-task-failed"] == "false",
+                    "Closing one partition failed the remaining partition")
+            if code == 200:
+                for value in rows_in_response(payload):
+                    require(value in expected, "Remaining partition returned an unexpected row")
+                    expected.remove(value)
+                token = int(response_headers["x-trino-page-end-sequence-id"])
+            if response_headers["x-trino-buffer-complete"] == "true":
+                break
+        else:
+            raise RuntimeError("Remaining partition never reached EOS")
+        require(not expected, "Early partition close changed or lost rows in the remaining partition")
+        require(fetch(port, "DELETE", task + "/results/1", headers=headers)[0] == 204,
+                "Remaining partition cleanup failed")
+        state = json.loads(fetch(port, "GET", task + "/status", headers=headers)[2])["state"]
+        require(state == "FINISHED", f"Both output partitions must converge to FINISHED, got {state}")
+    print("HTTP early partition close: PASS")
+
+
+def check_early_buffer_close_retry(executable, directory):
+    """验证首包容量拒绝不会消费早到关闭意图，后续合法 TaskUpdate 重试仍销毁 Buffer。"""
+    headers, env = fixture_auth()
+    env["XDUCKDB_MAX_PENDING_SPLITS_PER_TASK"] = "1"
+    env["XDUCKDB_MAX_TRACKED_SPLITS_PER_TASK"] = "1"
+    with running_worker(executable, CATALOG, directory, ("1", "native-test", "fixture"), env) as (port, _):
+        task = "/v1/task/earlycloseretry.0.0.0"
+        buffer_path = task + "/results/0"
+        require(fetch(port, "DELETE", buffer_path, headers=headers)[0] == 204,
+                "Early close must be accepted before the first TaskUpdate")
+
+        document = request(directory / "http-fixture.parquet")
+        overflow = copy.deepcopy(document)
+        splits = overflow["splitAssignments"][0]["splits"]
+        second_split = copy.deepcopy(splits[0])
+        second_split["sequenceId"] = 2
+        splits.append(second_split)
+        code, response_headers, body = fetch(port, "POST", task, overflow, headers)
+        require(code == 503 and response_headers.get("x-xduckdb-unavailable-reason") == "split_queue_capacity",
+                f"Oversized first TaskUpdate must be rejected with 503, got {code}: {body!r}")
+        require(fetch(port, "POST", task, document, headers)[0] == 200,
+                "A valid retry must admit the Task after capacity rejection")
+
+        code, result_headers, payload = fetch(port, "GET", buffer_path + "/0", headers=headers)
+        require(code == 204 and payload == b"", "Retried TaskUpdate must preserve the early close")
+        require(result_headers["x-trino-buffer-complete"] == "true",
+                "Early close must survive a split-capacity retry")
+        code, _, body = fetch(port, "DELETE", task + "?abort=false", headers=headers)
+        require(code == 200 and json.loads(body)["taskStatus"]["state"] == "CANCELED",
+                "Closed single buffer must converge the retried Task to CANCELED")
+    print("HTTP early buffer close retry: PASS")
+
+
+def check_early_broadcast_close(executable, directory):
+    """验证 TaskUpdate 前关闭一个广播消费者时，其他消费者仍能读到共享页并正常封口。"""
+    headers, env = fixture_auth()
+    document = request(directory / "http-fixture.parquet")
+    handle = document["fragment"]["outputPartitioningScheme"]["partitioning"]["handle"]["connectorHandle"]
+    handle.update(partitioning="FIXED", function="BROADCAST")
+    document["outputIds"].update(type="BROADCAST", noMoreBufferIds=True,
+                                 buffers={"0": 0, "1": 0})
+    with running_worker(executable, CATALOG, directory, ("1", "native-test", "fixture"), env) as (port, _):
+        task = "/v1/task/earlybroadcastclose.0.0.0"
+        require(fetch(port, "DELETE", task + "/results/0", headers=headers)[0] == 204,
+                "Early broadcast consumer DELETE must be retained")
+        require(fetch(port, "POST", task, document, headers)[0] == 200, "BROADCAST TaskUpdate was rejected")
+
+        code, response_headers, body = fetch(port, "GET", task + "/results/0/0", headers=headers)
+        require(code == 204 and body == b"" and response_headers["x-trino-buffer-complete"] == "true",
+                "Pre-closed broadcast consumer must complete without pages")
+
+        token = 0
+        rows = []
+        read_headers = {**headers, "X-Trino-Max-Size": "1048576B"}
+        for _ in range(500):
+            code, response_headers, payload = fetch(
+                port, "GET", task + f"/results/1/{token}", headers=read_headers)
+            require(code in (200, 204) and response_headers["x-trino-task-failed"] == "false",
+                    "Remaining broadcast consumer failed after an early close")
+            if code == 200:
+                rows.extend(rows_in_response(payload))
+                token = int(response_headers["x-trino-page-end-sequence-id"])
+            if response_headers["x-trino-buffer-complete"] == "true":
+                break
+        else:
+            raise RuntimeError("Remaining broadcast consumer never reached EOS")
+        require(len(rows) == ROWS and rows.count(None) == 1,
+                "Early broadcast close changed the shared page set for the other consumer")
+        require(fetch(port, "DELETE", task + "/results/1", headers=headers)[0] == 204,
+                "Remaining broadcast consumer cleanup failed")
+        state = json.loads(fetch(port, "GET", task + "/status", headers=headers)[2])["state"]
+        require(state == "FINISHED", f"Broadcast Task must finish after all consumers close, got {state}")
+    print("HTTP early broadcast close: PASS")
+
+
 def check_concurrent_tasks(executable, directory):
     """在同一 Worker 上交错重试、慢速输出、终态记录和活动 Task 准入，验证槽位、503、输出身份、计时字段和内存回收。"""
     headers, env = fixture_auth()
@@ -2193,6 +2360,18 @@ def main():
             if sys.argv[3] == "--delete-before-update":
                 check_delete_before_update(sys.argv[1], Path(name))
                 return
+            if sys.argv[3] == "--early-buffer-close":
+                check_early_buffer_close(sys.argv[1], Path(name))
+                return
+            if sys.argv[3] == "--early-partition-close":
+                check_early_partition_close(sys.argv[1], Path(name))
+                return
+            if sys.argv[3] == "--early-broadcast-close":
+                check_early_broadcast_close(sys.argv[1], Path(name))
+                return
+            if sys.argv[3] == "--early-buffer-close-retry":
+                check_early_buffer_close_retry(sys.argv[1], Path(name))
+                return
             if sys.argv[3] == "--broadcast-join":
                 check_broadcast_join_progress(sys.argv[1], Path(name))
                 return
@@ -2249,6 +2428,10 @@ def main():
         check_duckdb_resource_failures(sys.argv[1], Path(name), allocation_only=True)
         check_exchange_resource_failure(sys.argv[1], Path(name))
         check_delete_before_update(sys.argv[1], Path(name))
+        check_early_buffer_close(sys.argv[1], Path(name))
+        check_early_partition_close(sys.argv[1], Path(name))
+        check_early_broadcast_close(sys.argv[1], Path(name))
+        check_early_buffer_close_retry(sys.argv[1], Path(name))
         check_concurrent_tasks(sys.argv[1], Path(name))
         check_partial_limit(sys.argv[1], Path(name))
         check_node_plan_rejection(sys.argv[1], Path(name))

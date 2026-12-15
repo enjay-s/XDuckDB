@@ -233,7 +233,8 @@ ScanTask::ScanTask(_duckdb_connection* connection, std::string catalog_id, std::
                    std::string_view first_update, std::size_t buffer_bytes, std::string task_id, FetchRemote fetch,
                    std::string s3_prefix, duckdb_database database, bool scan_aggregation, bool final_aggregation,
                    bool join_pipeline, std::size_t hash_output_buffer_bytes, bool exchange_prefetch,
-                   QueryMemoryLimit query_memory_limit, SplitQueueLimits split_queue_limits)
+                   QueryMemoryLimit query_memory_limit, SplitQueueLimits split_queue_limits,
+                   std::unordered_set<std::uint32_t> initial_closed_buffers)
     : connection_(connection), database_(database), query_memory_limit_(query_memory_limit),
       catalog_id_(std::move(catalog_id)),
       warehouse_(std::filesystem::canonical(warehouse)), plan_(read_plan(first_update, catalog_id_, !s3_prefix.empty())),
@@ -320,6 +321,22 @@ ScanTask::ScanTask(_duckdb_connection* connection, std::string catalog_id, std::
         results_.push_back(std::make_unique<Output>(capacity, page_limit));
     }
     update(first_update);
+    if (broadcast_) {
+        // BroadcastBuffer 的消费者由首包 outputIds 登记；先应用配置，再关闭早到 DELETE
+        // 指定的消费者，使关闭意图与后续普通 DELETE 走同一条状态路径。
+        for (const auto partition : initial_closed_buffers) {
+            if (partition < protocol::max_output_partitions && broadcast_->has_consumer(partition)) {
+                broadcast_->close(partition);
+            }
+        }
+        settle_broadcast();
+    } else {
+        for (const auto partition : initial_closed_buffers) {
+            if (partition < partitions) {
+                finish_results(partition);
+            }
+        }
+    }
 }
 
 ScanTask::ScanTask(ScanState state)

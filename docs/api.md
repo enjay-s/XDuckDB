@@ -163,7 +163,9 @@ X-Trino-Task-Failed: true|false
 
 ### `DELETE /v1/task/{taskId}/results/{buffer}`
 
-关闭指定结果缓冲。成功或 Task 已不存在均按兼容语义返回 `204`；Task 存在但 buffer 未知或越界时返回 `404`。
+关闭指定结果缓冲。Task 已存在时，服务端在 Task 锁内销毁对应缓冲并唤醒调度。Task 尚未登记时，注册模式会把合法 buffer ID 记入该 Task 的预登记关闭集合；首个 TaskUpdate 创建缓冲后立即应用关闭意图，因此不会发布关闭前编码的页。重复 DELETE 幂等返回 `204`。Task 存在但 buffer 未知或 buffer ID 越界时返回 `404`；预登记记录超过 128 个或 Worker 正在停机时返回 `503`。
+
+多分区 HASH 或 ROUND_ROBIN 中，一个消费者关闭自己的分区不会终结其他分区。已关闭分区中后续编码或待发布的页会被丢弃，生产者不会因向 destroyed buffer 写页而失败；所有分区均关闭时，Task 按现有生命周期收敛为 `CANCELED` 或 `FINISHED`。BROADCAST 路径把早到关闭意图应用为对应消费者已关闭，共享页仍可供其他消费者读取。
 
 ## Task 删除和取消
 
@@ -177,7 +179,7 @@ X-Trino-Task-Failed: true|false
 
 Trino 484 可能先请求结果页，再发送首个 TaskUpdate。此时 Worker 为该 Task ID 保存一个短期随机实例 ID，并对 `token=0`、合法 buffer 的请求返回 `204` 和稳定实例头。首个 POST 创建 Task 时沿用该实例。
 
-预登记记录最多 128 个，有效期 5 分钟。超过上限返回 `503`，原因头为 `pending_task_limit`。
+预登记记录最多 128 个，有效期 5 分钟。同一 Task 的实例 ID 和早到 buffer 关闭意图都保存在该记录中；超过上限返回 `503`，原因头为 `pending_task_limit`。首个 TaskUpdate 因 Split 容量等原因被拒绝时，预登记记录继续保留，Coordinator 重试成功后仍能应用同一关闭意图。
 
 ## 503 原因头
 
