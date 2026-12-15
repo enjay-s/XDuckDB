@@ -959,6 +959,11 @@ def check_concurrent_tasks(executable, directory):
         timing = task_timing(result_headers)
         require(timing["scan_ns"] > 0 and timing["partition_encode_ns"] > 0 and timing["output_blocked_ns"] > 0,
                 f"Full output buffer did not preserve scan, encoding and backpressure times: {timing}")
+        canceled_info = json.loads(call("GET", slow)[2])["stats"]
+        require(canceled_info["outputBlockedTime"] != "0s" and canceled_info["totalBlockedTime"] != "0s",
+                "TaskStats must expose the measured output backpressure duration")
+        require(canceled_info["outputBlockedTime"] == canceled_info["totalBlockedTime"],
+                "The current native Task has one measured blocked-time owner")
         require(timing["fetch_attempts"] == 0 and timing["fetch_ns"] == 0, "Scan Task must not report remote fetches")
         status = json.loads(call("POST", fast, empty)[2])["taskStatus"]
         require(status["taskInstanceId"] == instance and status["state"] == "FINISHED", "Retry replaced terminal Task identity")
@@ -1022,6 +1027,12 @@ def check_partial_limit(executable, directory):
         code, _, body = call("POST", task, document)
         require(code == 200, f"Valid LIMIT was rejected: {body}")
         created = json.loads(body)["taskStatus"]
+        # 两个 split 已进入原生调度队列，但 LIMIT 在首个 split 产出两行后立即结束，
+        # 因此状态必须反映真实待执行数量，而不是继续输出全零占位值。
+        require(created["queuedPartitionedDrivers"] == 2,
+                f"Initial LIMIT Task status lost queued split count: {created}")
+        require(created["queuedPartitionedSplitsWeight"] == 200,
+                f"Initial LIMIT Task status lost standard split weight: {created}")
         code, page, payload = call("GET", output + "/0")
         require(code == 200 and list(rows_in_response(payload)) == [0, 1],
                 "LIMIT did not retain exactly the requested prefix")
@@ -1043,6 +1054,10 @@ def check_partial_limit(executable, directory):
         require(code == 200 and status["taskInstanceId"] == created["taskInstanceId"] and
                 status["state"] == "FINISHED" and info["stats"]["outputPositions"] == 2,
                 "LIMIT did not keep its output count and instance through draining")
+        require(status["queuedPartitionedDrivers"] == 0 and status["runningPartitionedDrivers"] == 0 and
+                status["queuedPartitionedSplitsWeight"] == 0 and
+                status["runningPartitionedSplitsWeight"] == 0,
+                "Terminal LIMIT Task must clear scheduler split feedback")
         pool = json.loads(call("GET", "/v1/memory")[2])["pool"]
         require(pool["reservedBytes"] == 0 and not pool["queryMemoryReservations"] and
                 not pool["taskMemoryReservations"], "LIMIT retained Exchange pages after completion")

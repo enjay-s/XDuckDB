@@ -149,6 +149,14 @@ POST TaskUpdate 首包
 
 `SplitQueue` 只负责 split 去重、封口和待执行项。已经从队列取出的 split、正在进行的 HTTP 请求和远端 EOS 由 `ScanTask` 跟踪。`input_complete()` 为真不代表 Task 已经完成，只代表没有新的待取 split。
 
+调度反馈也沿同一所有权边界生成。`SplitQueue::snapshot()` 在队列锁内复制仍在 deque 中的
+数量；`ScanTask::split_scheduler_snapshot()` 再把已弹出但尚未开始的
+`local_splits_`、正在执行的本地扫描或聚合、等待/重试的 `remotes_`，以及正在接收响应的
+`remote_response_`/`prefetched_response_` 合并成 TaskStatus 快照。每个工作项按一个
+partitioned driver 计数，weight 使用 Trino 484 标准 split 的 raw value `100`；自定义
+`splitWeight` 尚未进入协议模型，所以非标准权重仍是已登记边界。输出阻塞时间由
+`TaskWire` 记录累计区间和当前连续区间，HTTP 状态输出时再叠加尚未结算的时间段。
+
 ## 线程和锁边界
 
 | 执行单元 | 主要职责 | 所有权边界 |

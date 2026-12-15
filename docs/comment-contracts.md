@@ -147,6 +147,9 @@ CI 还运行文档新鲜度审计及其单测，防止能力矩阵和第三方�
 | `exchange::fetch_remote()` | 同步一次有界 HTTP GET；返回 `RemotePage.body` 归调用方；失败响应先核验 TaskStatus，协议身份不匹配直接抛异常。 |
 | `task::ScanTask` | 对象自身无锁，`TaskEntry::mutex` 是唯一串行点；`timing()` 引用不能跨锁保存；远端 HTTP 等待期间释放状态锁。 |
 | `task::SplitQueue::apply()` | 整批先校验再原子提交；sequence 相同但内容不同、同批重复、未知来源或封口后新增均抛错；函数只改队列元数据，不执行 split。 |
+| `task::SplitQueue::snapshot()` | 只返回队列 deque 中尚未弹出的数量；调用方持有 Task 状态锁时得到一致快照，已弹出工作由 `ScanTask` 另外统计。 |
+| `task::ScanTask::split_scheduler_snapshot()` | 在 Task 状态锁内合并队列、本地待执行/执行中和远端响应工作项；driver 数和标准 weight `100` 的口径必须与 TaskStatus 消费方一致，不能把 Coordinator 未确认 split 算入 Worker 本地快照。 |
+| `server::duration_text()` | 将非负纳秒格式化为 Airlift `Duration` 可解析的 `ns/us/ms/s`；零值输出 `0s`，不能把未知指标格式化成虚假采样。 |
 | `task::ResourceLimitExceeded` | `Kind` 必须区分 Worker Exchange、DuckDB 内存/spill、上游 Exchange/spill；消息只含脱敏原因，HTTP 层据此映射 Trino 错误码。 |
 | `exchange::UpstreamTaskFailure` | 只有核验 task ID、实例和 `FAILED/FAILING` 终态后才能构造；保留原始错误名，网络重试和协议不匹配不能伪装成上游权威失败。 |
 | `engine::QueryPipeline` | 连接由外部持有且晚于 pipeline；`output()` 的字符串视图只在当前 chunk/下一次推进前有效。 |
@@ -170,7 +173,7 @@ CI 还运行文档新鲜度审计及其单测，防止能力矩阵和第三方�
 | `plan::detail::decode_limit()` | 拒绝 TIES 和预排序输入；最终 Limit 必须 SINGLE，PARTIAL Limit 只能随 TableScan 下推。 |
 | `server::state_name()` / `response_limit()` / `thread_cpu_time()` | 分别固定 Trino 状态映射、Max-Size 单位与硬上限、线程 CPU 采样失败语义；未知状态必须 fail fast。 |
 | `server::TaskScheduler` | 计算、Exchange、Prefetch 是独立有界线程池；`stop()` join 回调，调度作业内部重新取得 Task 锁。 |
-| `server::task_status()` / `task_info()` / `task_timing()` / `exchange_timing()` | 状态 JSON 按首个权威错误分类，计时允许并行且有界；只输出脱敏诊断，不输出凭据或完整 QueryInfo。 |
+| `server::task_status()` / `task_info()` / `task_timing()` / `exchange_timing()` | 状态 JSON 按首个权威错误分类，调度计数来自真实 SplitQueue/ScanTask 快照，blocked time 只输出已测量 owner；计时允许并行且有界，只输出脱敏诊断，不输出凭据或完整 QueryInfo。 |
 | `server::main()` | 负责信号屏蔽、配置加载、DuckDB/TrinoNode 装配和 HTTP 生命周期；运行期 Task 错误不直接终止进程。 |
 | `plan::BigintScanPlan` | 长期计划只保存复制值和类型枚举，不保存 `yyjson_val*`、`string_view` 或 HTTP body 指针。 |
 

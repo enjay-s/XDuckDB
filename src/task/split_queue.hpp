@@ -16,6 +16,12 @@ struct WorkItem {
     protocol::Split split;
 };
 
+// SplitQueue 的可观测快照。queued 表示仍在 deque 中等待弹出；in_flight 由 ScanTask
+// 另外统计已弹出但尚未完成的 split，避免把队列长度误当成全部调度中输入。
+struct SplitQueueSnapshot {
+    std::size_t queued = 0;
+};
+
 // 保存一个 Task 内各 planNode 的 split 去重状态和待执行队列。
 // 队列自身加锁；调用方仍需在 Task 状态锁内协调 update 与 step 的生命周期。
 class SplitQueue {
@@ -29,6 +35,8 @@ public:
     void apply(const protocol::TaskUpdate& update);
     // 取出一个待执行 split；队列空时返回 nullopt，不代表输入已经封口。
     std::optional<WorkItem> try_pop();
+    // 复制当前待执行 split 数量；调用方持有 Task 状态锁即可得到一致快照。
+    SplitQueueSnapshot snapshot() const;
 
     // 所有输入节点封口且待处理队列为空，或队列已被取消。
     // 该口径只表示 SplitQueue 的输入完成，不代表 ScanTask 完成；已取出 split 的

@@ -338,6 +338,25 @@ std::vector<std::string_view> ScanTask::sources() const
     return input_nodes(plan_);
 }
 
+// 按原生 Task 当前实际持有的 split 工作项生成 Trino 调度反馈。
+// local_splits_ 是已从公共队列弹出、但尚未交给 Parquet/聚合执行器的本地 split；
+// scan_/scan_aggregation_ 存在时表示一个本地 split 正在执行。remotes_ 是已弹出并等待、
+// 重试或正在取页的远端 split。remote_response_/prefetched_response_ 会从 remotes_
+// 移出，因此分别补算为 running，避免网络 I/O 期间漏计。
+ScanTask::SplitSchedulerSnapshot ScanTask::split_scheduler_snapshot() const
+{
+    constexpr std::int64_t standard_weight = 100;
+    const auto queue = splits_.snapshot().queued;
+    const auto waiting_local = local_splits_.size();
+    const auto active_local = (scan_ || scan_aggregation_) ? 1 : 0;
+    const auto active_remote = remotes_.size() + (remote_response_ ? 1 : 0) +
+                                (prefetched_response_ ? 1 : 0);
+    const std::int64_t queued_drivers = static_cast<std::int64_t>(queue + waiting_local);
+    const std::int64_t running_drivers = static_cast<std::int64_t>(active_local + active_remote);
+    return {queued_drivers, running_drivers, queued_drivers * standard_weight,
+            running_drivers * standard_weight};
+}
+
 // 惰性创建指定 Join 执行对象。调用方持有 Task 状态锁，索引必须来自已绑定计划且不能在 Task 外保存引用。
 BigintJoin& ScanTask::join_at(std::size_t index)
 {

@@ -87,6 +87,21 @@ HTTP 入站请求体上限为 1 MiB。`invalid_argument` 和 token 越界映射�
 
 读取 `TaskStatus`，语义与完整 TaskInfo 相同，但响应更小，适合 Coordinator 高频轮询。
 
+`TaskStatus` 的调度字段按 Worker 当前持有的真实 split 工作项生成。`queuedPartitionedDrivers`
+包含 `SplitQueue` 中尚未弹出的 split，以及已经弹出但仍在 `local_splits_` 等待打开
+Parquet 或聚合执行器的本地 split。`runningPartitionedDrivers` 包含正在执行的本地
+`scan_`/`scan_aggregation_`、等待或取页的 `remotes_`，以及已从 `remotes_` 移出但仍在
+网络响应中的 `remote_response_`/`prefetched_response_`。当前协议层未解析自定义
+`splitWeight`，因此每个原生 split 按 Trino 484 `SplitWeight.standard()` 的 raw value
+`100` 计算 weight。Coordinator 的 `HttpRemoteTask` 还会叠加自身未确认 split，不能把
+Worker 上报值与 Coordinator 侧计数重复相加。
+
+完整 `TaskInfo.stats` 当前真实输出输出阻塞时间。`outputBlockedTime` 累计
+`TaskWire.output_blocked` 和当前仍处于 output blocked 的连续区间；`totalBlockedTime`
+目前只有这一个已准确测量的 owner，因此两者相等。`blockedReasons` 保持空数组，避免在
+没有 memory waiting 等分类采样时伪造阻塞原因。物理输入字节和读取时间、processed input、
+spill、GC 等字段仍保留兼容占位，不能据此宣称资源计量已经完整。
+
 ### `GET /v1/task/{taskId}/exchange-timing`
 
 只读诊断接口。Task 已结束时返回交换计时 JSON；Task 仍在运行返回 `409`，Task 不存在返回 `404`。

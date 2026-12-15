@@ -164,6 +164,17 @@ public:
     std::uint64_t output_bytes() const { return output_bytes_; }
     // 返回已发布输出页的累计行数，统计口径与 Trino Page 行数一致。
     std::uint64_t output_rows() const { return output_rows_; }
+    // 返回当前 Worker 内部真实持有的 partitioned split 调度快照。
+    // queued 包含 SplitQueue 和已弹出但尚未开始扫描的 local_splits；running 包含当前
+    // Parquet/聚合扫描或等待远端响应的输入。每个原生 split 对应一个 driver 计数，
+    // Trino 标准 split weight 的 raw value 为 100；当前协议解析未读取自定义 weight。
+    struct SplitSchedulerSnapshot {
+        std::int64_t queued_drivers = 0;
+        std::int64_t running_drivers = 0;
+        std::int64_t queued_weight = 0;
+        std::int64_t running_weight = 0;
+    };
+    SplitSchedulerSnapshot split_scheduler_snapshot() const;
     // 返回计划中已绑定的输入节点 ID。调用方必须持有 TaskEntry::mutex；
     // 视图指向 Task 内 plan_ 的字符串，生命周期不超过 ScanTask，且不能跨锁保存。
     std::vector<std::string_view> sources() const;

@@ -119,6 +119,13 @@ std::optional<WorkItem> SplitQueue::try_pop()
     return item;
 }
 
+// 只返回队列自身持有的待执行数量；已弹出工作由 ScanTask 的 local_splits/scan/remotes 统计。
+SplitQueueSnapshot SplitQueue::snapshot() const
+{
+    const std::lock_guard<std::mutex> lock(mutex_);
+    return {work_.size()};
+}
+
 // 判断所有来源均封口且队列为空；已取出但仍在执行的 split 不影响该队列口径。
 bool SplitQueue::input_complete() const
 {

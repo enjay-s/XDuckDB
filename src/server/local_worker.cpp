@@ -199,6 +199,25 @@ void respond_state(const task::ScanTask& scan, Response& response)
     response.set_content(std::string("{\"state\":\"") + state_name(scan.state()) + "\"}", "application/json");
 }
 
+// 把纳秒持续时间格式化为 Trino Duration 的精简文本；零值仍返回 "0s"，避免把未知指标伪装成真实采样。
+std::string duration_text(Nanoseconds duration)
+{
+    const auto nanos = duration.count();
+    if (nanos == 0) {
+        return "0s";
+    }
+    if (nanos % 1'000'000'000 == 0) {
+        return std::to_string(nanos / 1'000'000'000) + "s";
+    }
+    if (nanos % 1'000'000 == 0) {
+        return std::to_string(nanos / 1'000'000) + "ms";
+    }
+    if (nanos % 1'000 == 0) {
+        return std::to_string(nanos / 1'000) + "us";
+    }
+    return std::to_string(nanos) + "ns";
+}
+
 // 把稳态时间点转换为带毫秒和 UTC 时区的 Trino 风格时间字符串，供诊断 JSON 和 TaskInfo 时间字段使用。
 std::string instant(WallClock::time_point time)
 {
@@ -628,6 +647,7 @@ std::string task_status(const task::ScanTask& scan, const TaskWire& wire, std::s
                         std::string_view worker_uri, std::string_view instance)
 {
     std::ostringstream json;
+    const auto scheduler = scan.split_scheduler_snapshot();
     json << "{\"taskId\":\"" << wire.id << "\",\"taskInstanceId\":" << instance
          << ",\"version\":" << wire.version << ",\"state\":\"" << state_name(scan.state())
          << "\",\"self\":\"" << worker_uri << "/v1/task/" << wire.id
@@ -673,14 +693,17 @@ std::string task_status(const task::ScanTask& scan, const TaskWire& wire, std::s
     // 和缓冲区满一样，通知 Coordinator 推进下游 Task 的调度与封口。
     const bool output_blocked = scan.state() == ScanState::blocked_on_output ||
                                 (scan.state() == ScanState::draining && scan.can_add_buffers());
-    json << R"(,"queuedPartitionedDrivers":0,"runningPartitionedDrivers":0,"outputBufferStatus":{"outputBuffersVersion":)"
+    json << R"(,"queuedPartitionedDrivers":)" << scheduler.queued_drivers
+         << R"(,"runningPartitionedDrivers":)" << scheduler.running_drivers
+         << R"(,"outputBufferStatus":{"outputBuffersVersion":)"
          << wire.buffer_version << R"(,"overutilized":)"
          << (output_blocked ? "true" : "false")
          << R"(,"exchangeSinkInstanceHandleUpdateRequired":false},"outputDataSize":")" << scan.output_bytes()
          << R"(B","writerInputDataSize":"0B","physicalWrittenDataSize":"0B","memoryReservation":")" << wire.page_memory
          << R"(B","peakMemoryReservation":")" << wire.peak_page_memory
          << R"(B","revocableMemoryReservation":"0B","fullGcCount":0,"fullGcTime":"0s",)"
-         << R"("dynamicFiltersVersion":0,"queuedPartitionedSplitsWeight":0,"runningPartitionedSplitsWeight":0})";
+         << R"("dynamicFiltersVersion":0,"queuedPartitionedSplitsWeight":)" << scheduler.queued_weight
+         << R"(,"runningPartitionedSplitsWeight":)" << scheduler.running_weight << '}';
     return json.str();
 }
 
@@ -723,6 +746,9 @@ std::string task_info(const task::ScanTask& scan, const TaskWire& wire, std::str
     const auto stats_time = wire.end.value_or(Clock::now());
     const auto elapsed = std::chrono::duration_cast<Nanoseconds>(stats_time - wire.admitted);
     const auto queued = std::chrono::duration_cast<Nanoseconds>(wire.first_start.value_or(stats_time) - wire.admitted);
+    const auto output_blocked = wire.output_blocked +
+        (wire.output_blocked_since ? std::chrono::duration_cast<Nanoseconds>(stats_time - *wire.output_blocked_since)
+                                   : Nanoseconds::zero());
     json << "],\"stats\":{\"createTime\":\"" << instant(wire.created) << '"';
     if (wire.first_start) {
         json << ",\"firstStartTime\":\"" << wire.timestamp(*wire.first_start) << '"';
@@ -735,11 +761,13 @@ std::string task_info(const task::ScanTask& scan, const TaskWire& wire, std::str
          << R"(ns","userMemoryReservation":")" << wire.page_memory
          << R"(B","peakUserMemoryReservation":")" << wire.peak_page_memory
          << R"(B","revocableMemoryReservation":"0B","spilledDataSize":"0B",)"
-         << R"("totalBlockedTime":"0s","blockedReasons":[],"physicalInputDataSize":"0B","physicalInputReadTime":"0s",)"
+         << R"("totalBlockedTime":")" << duration_text(output_blocked)
+         << R"(","blockedReasons":[],"physicalInputDataSize":"0B","physicalInputReadTime":"0s",)"
          << R"("internalNetworkInputDataSize":")" << scan.remote_bytes()
          << R"(B","processedInputDataSize":"0B","inputBlockedTime":"0s","outputDataSize":")"
          << scan.output_bytes() << "B\",\"outputPositions\":" << scan.output_rows()
-         << R"(,"outputBlockedTime":"0s","writerInputDataSize":"0B","physicalWrittenDataSize":"0B","fullGcTime":"0s",)"
+         << R"(,"outputBlockedTime":")" << duration_text(output_blocked)
+         << R"(","writerInputDataSize":"0B","physicalWrittenDataSize":"0B","fullGcTime":"0s",)"
          << R"("pipelines":[]},"needsPlan":false})";
     return json.str();
 }
