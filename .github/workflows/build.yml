@@ -30,6 +30,7 @@ jobs:
           PYTHONDONTWRITEBYTECODE=1 python3 -m unittest tests.final_image_license_gate_test
           PYTHONDONTWRITEBYTECODE=1 python3 -m unittest tests.final_image_license_sources_test
           PYTHONDONTWRITEBYTECODE=1 python3 -m unittest tests.final_image_license_enrich_test
+          PYTHONDONTWRITEBYTECODE=1 python3 -m unittest tests.runtime_build_materials_test
       - name: 核对注释 token 审计工具
         run: |
           PYTHONDONTWRITEBYTECODE=1 python3 -m unittest tests.comment_token_audit_test
@@ -295,13 +296,27 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p "$OUT_DIR"
-          docker build --build-arg BUILD_JOBS=2 --tag "$IMAGE_TAG" .
-          docker image inspect "$IMAGE_TAG" > "$OUT_DIR/image-inspect.json"
+          for mode in --dry-run --apply; do
+            PYTHONDONTWRITEBYTECODE=1 python3 tests/runtime_build_materials.py snapshot \
+              --repository . --commit "$GITHUB_SHA" \
+              --output-dir "$OUT_DIR/source-input" "$mode"
+          done
+          SOURCE_SNAPSHOT_SHA256=$(sha256sum "$OUT_DIR/source-input/source-snapshot.json")
+          SOURCE_SNAPSHOT_SHA256=${SOURCE_SNAPSHOT_SHA256%% *}
+          DOCKER_BUILDKIT=1 docker build --target runtime-with-materials \
+            --secret "id=source_snapshot,src=$OUT_DIR/source-input/source-snapshot.json" \
+            --build-arg "SOURCE_SNAPSHOT_SHA256=$SOURCE_SNAPSHOT_SHA256" \
+            --build-arg BUILD_JOBS=2 --tag "$IMAGE_TAG" .
           docker image inspect --format '{{.Id}}' "$IMAGE_TAG" > "$OUT_DIR/image-id.txt"
-          docker save "$IMAGE_TAG" --output "$OUT_DIR/image.tar"
+          IMAGE_ID=$(cat "$OUT_DIR/image-id.txt")
+          [[ "$IMAGE_ID" =~ ^sha256:[0-9a-f]{64}$ ]]
+          docker image inspect "$IMAGE_ID" > "$OUT_DIR/image-inspect.json"
+          docker save "$IMAGE_ID" --output "$OUT_DIR/image.tar"
           sha256sum "$OUT_DIR/image.tar" > "$OUT_DIR/image-tar.sha256"
           rm "$OUT_DIR/image.tar"
-          docker run --rm --entrypoint /bin/sh "$IMAGE_TAG" -c \
+          docker run --rm --network none --read-only --cap-drop ALL \
+            --security-opt no-new-privileges --memory 128m --cpus 1 --pids-limit 32 \
+            --entrypoint /usr/bin/timeout "$IMAGE_ID" 60 /bin/sh -c \
             'set -eu
              id
              cat /etc/os-release
@@ -316,6 +331,26 @@ jobs:
             printf '  "image_tar_sha256": "%s"\n' "$(cut -d' ' -f1 "$OUT_DIR/image-tar.sha256")"
             printf '}\n'
           } > "$OUT_DIR/identity.json"
+          # 只从不可变镜像读取常规成员；原始 tar 为运行态，不上传 Artifact。
+          (
+            ulimit -f 524288
+            timeout 150 docker run --rm --network none --read-only --cap-drop ALL \
+              --security-opt no-new-privileges --memory 128m --cpus 1 --pids-limit 32 \
+              --entrypoint /usr/bin/timeout "$IMAGE_ID" 120 /bin/tar --format=ustar -C / -cf - \
+                usr/local/bin/xduckdb-local-worker usr/local/lib/libduckdb.so \
+                usr/local/lib/httpfs.duckdb_extension \
+                usr/share/licenses/xduckdb/LICENSE usr/share/licenses/duckdb/LICENSE \
+                usr/share/licenses/xduckdb/THIRD_PARTY_NOTICES.md \
+                usr/share/xduckdb/source-snapshot.json usr/share/xduckdb/build-materials.json \
+              > "$OUT_DIR/materials.tar"
+          )
+          for mode in --dry-run --apply; do
+            PYTHONDONTWRITEBYTECODE=1 python3 tests/runtime_build_materials.py bind \
+              --archive "$OUT_DIR/materials.tar" \
+              --snapshot "$OUT_DIR/source-input/source-snapshot.json" \
+              --identity "$OUT_DIR/identity.json" --fingerprints "$OUT_DIR/runtime-fingerprints.txt" \
+              --output-dir "$OUT_DIR" "$mode"
+          done
       - name: 生成最终镜像 SBOM
         uses: anchore/sbom-action@66cbf4bc1f1c0d2edc94016e65bc221b6bb0ad6c # v0.24.3
         env:
@@ -422,7 +457,8 @@ jobs:
           cd test/localrun/ci-final-image-supply-chain
           sha256sum image-inspect.json image-id.txt image-tar.sha256 runtime-fingerprints.txt \
             identity.json final-image.spdx.json final-image.enriched.spdx.json \
-            license-sources.json license-enrichment.json final-image-grype.json > SHA256SUMS
+            license-sources.json license-enrichment.json final-image-grype.json \
+            source-snapshot.json build-materials.json image-binding.json > SHA256SUMS
           python3 -m json.tool identity.json >/dev/null
           python3 -m json.tool image-inspect.json >/dev/null
           python3 -m json.tool final-image.spdx.json >/dev/null
@@ -454,6 +490,9 @@ jobs:
             test/localrun/ci-final-image-supply-chain/image-id.txt
             test/localrun/ci-final-image-supply-chain/image-tar.sha256
             test/localrun/ci-final-image-supply-chain/runtime-fingerprints.txt
+            test/localrun/ci-final-image-supply-chain/source-snapshot.json
+            test/localrun/ci-final-image-supply-chain/build-materials.json
+            test/localrun/ci-final-image-supply-chain/image-binding.json
             test/localrun/ci-final-image-supply-chain/runtime-sbom-gate.json
             test/localrun/ci-final-image-supply-chain/runtime-sbom-gate.sha256
             test/localrun/ci-final-image-supply-chain/final-image.spdx.json
