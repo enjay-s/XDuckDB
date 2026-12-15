@@ -1070,6 +1070,47 @@ def check_early_broadcast_close(executable, directory):
     print("HTTP early broadcast close: PASS")
 
 
+def check_early_arbitrary_close(executable, directory):
+    """验证 TaskUpdate 前关闭 ROUND_ROBIN 消费者时，延迟分发页不会写入已销毁分区。"""
+    headers, env = fixture_auth()
+    document = request(directory / "hash-http-fixture.parquet")
+    scheme = document["fragment"]["outputPartitioningScheme"]
+    scheme["partitioning"]["handle"]["connectorHandle"].update(partitioning="FIXED", function="ROUND_ROBIN")
+    scheme["bucketToPartition"] = [0, 1]
+    document["outputIds"].update(type="ARBITRARY", buffers={"0": 0, "1": 1})
+    with running_worker(executable, CATALOG, directory, ("1", "native-test", "fixture"), env) as (port, _):
+        task = "/v1/task/earlyarbitraryclose.0.0.0"
+        require(fetch(port, "DELETE", task + "/results/0", headers=headers)[0] == 204,
+                "Early ARBITRARY consumer DELETE must be retained")
+        require(fetch(port, "POST", task, document, headers)[0] == 200, "ARBITRARY TaskUpdate was rejected")
+
+        code, response_headers, body = fetch(port, "GET", task + "/results/0/0", headers=headers)
+        require(code == 204 and body == b"" and response_headers["x-trino-buffer-complete"] == "true",
+                "Pre-closed ARBITRARY consumer must complete immediately")
+
+        token = 0
+        rows = []
+        read_headers = {**headers, "X-Trino-Max-Size": "1048576B"}
+        for _ in range(500):
+            code, response_headers, payload = fetch(
+                port, "GET", task + f"/results/1/{token}", headers=read_headers)
+            require(code in (200, 204) and response_headers["x-trino-task-failed"] == "false",
+                    "Remaining ARBITRARY consumer failed after early close")
+            if code == 200:
+                rows.extend(rows_in_response(payload))
+                token = int(response_headers["x-trino-page-end-sequence-id"])
+            if response_headers["x-trino-buffer-complete"] == "true":
+                break
+        else:
+            raise RuntimeError("Remaining ARBITRARY consumer never reached EOS")
+        require(rows == list(range(170000)), "Early ARBITRARY close changed row ownership")
+        require(fetch(port, "DELETE", task + "/results/1", headers=headers)[0] == 204,
+                "Remaining ARBITRARY consumer cleanup failed")
+        state = json.loads(fetch(port, "GET", task + "/status", headers=headers)[2])["state"]
+        require(state == "FINISHED", f"ARBITRARY Task must finish after consumers close, got {state}")
+    print("HTTP early arbitrary close: PASS")
+
+
 def check_concurrent_tasks(executable, directory):
     """在同一 Worker 上交错重试、慢速输出、终态记录和活动 Task 准入，验证槽位、503、输出身份、计时字段和内存回收。"""
     headers, env = fixture_auth()
@@ -2372,6 +2413,9 @@ def main():
             if sys.argv[3] == "--early-buffer-close-retry":
                 check_early_buffer_close_retry(sys.argv[1], Path(name))
                 return
+            if sys.argv[3] == "--early-arbitrary-close":
+                check_early_arbitrary_close(sys.argv[1], Path(name))
+                return
             if sys.argv[3] == "--broadcast-join":
                 check_broadcast_join_progress(sys.argv[1], Path(name))
                 return
@@ -2432,6 +2476,7 @@ def main():
         check_early_partition_close(sys.argv[1], Path(name))
         check_early_broadcast_close(sys.argv[1], Path(name))
         check_early_buffer_close_retry(sys.argv[1], Path(name))
+        check_early_arbitrary_close(sys.argv[1], Path(name))
         check_concurrent_tasks(sys.argv[1], Path(name))
         check_partial_limit(sys.argv[1], Path(name))
         check_node_plan_rejection(sys.argv[1], Path(name))
