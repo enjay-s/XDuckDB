@@ -4,6 +4,8 @@
 
 能力是否可执行仍取决于具体 Fragment 的节点组合、符号布局、分区方式、函数签名、阶段和运行开关。评估新 SQL 时应先取得原版 Trino 484 的 `EXPLAIN (TYPE DISTRIBUTED)` 与真实 TaskUpdate，再用本矩阵定位绑定层。
 
+完整 Trino `functionId`、参数类型和返回类型以 [functionId 精确签名合同](function-signatures.md) 为准；本页记录能力状态和执行边界，不把函数名等价为兼容签名。
+
 ## 判定口径
 
 | 标记 | 含义 |

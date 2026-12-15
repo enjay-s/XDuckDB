@@ -2,6 +2,8 @@
 
 本文按表达式、函数、运算符、数据类型、计划节点和执行 lowering 六个 owner 总结 DuckWorker 的计划绑定边界。它是新能力落地时的分类入口，不替代 [TaskUpdate 与计划解析合同](plan-parsing.md) 的完整调用链，也不复制 [计划能力矩阵](capability-matrix.md) 的逐项状态。
 
+函数和运算符的逐字 Trino `functionId` 与源码锚点由 [functionId 精确签名合同](function-signatures.md) 冻结；分类图负责定位 owner，签名页负责防漂移。
+
 ## 分类原则
 
 Trino 的 `PlanFragment` 同时包含协议 JSON、逻辑计划语义、函数签名、物理布局和执行提示。DuckWorker 不建立一个按名称吞掉全部 JSON 的 `PlanParser`，而是让每一层只回答一个问题。

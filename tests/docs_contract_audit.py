@@ -44,6 +44,15 @@ class PlanSymbolContract:
     doc_paths: tuple[str, ...]
 
 
+@dataclass(frozen=True)
+class FunctionSignatureContract:
+    """保存完整 Trino functionId、源码锚点和 canonical 签名文档。"""
+
+    function_id: str
+    source_path: str
+    source_fragment: str
+
+
 ROUTE_CONTRACTS = (
     RouteContract("GET", "/v1/info", 'server.Get("/v1/info"'),
     RouteContract("GET", "/v1/memory", 'server.Get("/v1/memory"'),
@@ -68,6 +77,125 @@ ROUTE_CONTRACTS = (
         'route + "/results/:buffer"',
     ),
     RouteContract("DELETE", "/v1/task/{taskId}", "server.Delete(route,"),
+)
+
+
+FUNCTION_SIGNATURE_CONTRACTS = (
+    FunctionSignatureContract(
+        "$not(boolean):boolean",
+        "src/plan/function/scalar.cpp",
+        'id == "$not(boolean):boolean"',
+    ),
+    FunctionSignatureContract(
+        "$like(varchar(x),likepattern):boolean",
+        "src/plan/function/scalar.cpp",
+        'id == "$like(varchar(x),likepattern):boolean"',
+    ),
+    FunctionSignatureContract(
+        "year(date):bigint",
+        "src/plan/function/scalar.cpp",
+        'id == "year(date):bigint"',
+    ),
+    FunctionSignatureContract(
+        "substring(varchar(x),bigint,bigint):varchar(x)",
+        "src/plan/function/scalar.cpp",
+        'id == "substring(varchar(x),bigint,bigint):varchar(x)"',
+    ),
+    FunctionSignatureContract(
+        "least<e:orderable>(e):e",
+        "src/plan/function/scalar.cpp",
+        'id == std::string(function_name) + "<e:orderable>(e):e"',
+    ),
+    FunctionSignatureContract(
+        "greatest<e:orderable>(e):e",
+        "src/plan/function/scalar.cpp",
+        'id == std::string(function_name) + "<e:orderable>(e):e"',
+    ),
+    FunctionSignatureContract(
+        "$divide_round_to_scale(decimal(p,s),bigint):decimal(p,s)",
+        "src/plan/function/scalar.cpp",
+        'id == "$divide_round_to_scale(decimal(p,s),bigint):decimal(p,s)"',
+    ),
+    FunctionSignatureContract(
+        "count():bigint",
+        "src/plan/function/aggregate.cpp",
+        'id == "count():bigint"',
+    ),
+    FunctionSignatureContract(
+        "count<t>(t):bigint",
+        "src/plan/function/aggregate.cpp",
+        'id == "count<t>(t):bigint"',
+    ),
+    FunctionSignatureContract(
+        "sum(bigint):bigint",
+        "src/plan/function/aggregate.cpp",
+        'id == "sum(bigint):bigint"',
+    ),
+    FunctionSignatureContract(
+        "sum(decimal(p,s)):decimal(38,s)",
+        "src/plan/function/aggregate.hpp",
+        'decimal_sum_id = "sum(decimal(p,s)):decimal(38,s)"',
+    ),
+    FunctionSignatureContract(
+        "avg(decimal(p,s)):decimal(p,s)",
+        "src/plan/function/aggregate.hpp",
+        'decimal_avg_id = "avg(decimal(p,s)):decimal(p,s)"',
+    ),
+    FunctionSignatureContract(
+        "bool_or(boolean):boolean",
+        "src/plan/function/aggregate.cpp",
+        'id == "bool_or(boolean):boolean"',
+    ),
+    FunctionSignatureContract(
+        "min<t:orderable>(t):t",
+        "src/plan/function/aggregate.cpp",
+        'id == std::string(function) + "<t:orderable>(t):t"',
+    ),
+    FunctionSignatureContract(
+        "max<t:orderable>(t):t",
+        "src/plan/function/aggregate.cpp",
+        'id == std::string(function) + "<t:orderable>(t):t"',
+    ),
+    FunctionSignatureContract(
+        "$operator$equal<t:comparable>(t,t):boolean",
+        "src/plan/operator/binary.cpp",
+        'equal_id = "$operator$equal<t:comparable>(t,t):boolean"',
+    ),
+    FunctionSignatureContract(
+        "$operator$less_than<t:orderable>(t,t):boolean",
+        "src/plan/operator/binary.cpp",
+        'less_id = "$operator$less_than<t:orderable>(t,t):boolean"',
+    ),
+    FunctionSignatureContract(
+        "$operator$less_than_or_equal<t:orderable>(t,t):boolean",
+        "src/plan/operator/binary.cpp",
+        'less_equal_id = "$operator$less_than_or_equal<t:orderable>(t,t):boolean"',
+    ),
+    FunctionSignatureContract(
+        "$operator$subtract(bigint,bigint):bigint",
+        "src/plan/operator/binary.cpp",
+        'id == "$operator$subtract(bigint,bigint):bigint"',
+    ),
+    FunctionSignatureContract(
+        "$operator$add<r_precision:min(((max(a_scale, b_scale) + max((a_precision - a_scale), (b_precision - b_scale))) + 1), 38),r_scale:min(max(a_scale, b_scale), (min(((max(a_scale, b_scale) + max((a_precision - a_scale), (b_precision - b_scale))) + 1), 38) - max((a_precision - a_scale), (b_precision - b_scale))))>(decimal(a_precision,a_scale),decimal(b_precision,b_scale)):decimal(r_precision,r_scale)",
+        "src/plan/operator/binary.cpp",
+        "function_name == \"$operator$add\" || function_name == \"$operator$subtract\"",
+    ),
+    FunctionSignatureContract(
+        "$operator$subtract<r_precision:min(((max(a_scale, b_scale) + max((a_precision - a_scale), (b_precision - b_scale))) + 1), 38),r_scale:min(max(a_scale, b_scale), (min(((max(a_scale, b_scale) + max((a_precision - a_scale), (b_precision - b_scale))) + 1), 38) - max((a_precision - a_scale), (b_precision - b_scale))))>(decimal(a_precision,a_scale),decimal(b_precision,b_scale)):decimal(r_precision,r_scale)",
+        "src/plan/operator/binary.cpp",
+        "function_name == \"$operator$add\" || function_name == \"$operator$subtract\"",
+    ),
+    FunctionSignatureContract(
+        "$operator$multiply<r_precision:min((a_precision + b_precision), 38),r_scale:min((a_scale + b_scale), if(((a_precision + b_precision) - (a_scale + b_scale)) > 32, 6, (38 - ((a_precision + b_precision) - (a_scale + b_scale)))))>(decimal(a_precision,a_scale),decimal(b_precision,b_scale)):decimal(r_precision,r_scale)",
+        "src/plan/operator/binary.cpp",
+        '$operator$multiply<r_precision:min((a_precision + b_precision), 38)',
+    ),
+    FunctionSignatureContract(
+        "$operator$divide<r_precision:min((((a_precision - a_scale) + b_scale) + max(6, ((a_scale + b_precision) + 1))), 38),r_scale:min(max(6, ((a_scale + b_precision) + 1)), if(((((a_precision - a_scale) + b_scale) + max(6, ((a_scale + b_precision) + 1))) - max(6, ((a_scale + b_precision) + 1))) > 32, 6, (38 - ((((a_precision - a_scale) + b_scale) + max(6, ((a_scale + b_precision) + 1))) - max(6, ((a_scale + b_precision) + 1))))))>(decimal(a_precision,a_scale),decimal(b_precision,b_scale)):decimal(r_precision,r_scale)",
+        "src/plan/operator/binary.cpp",
+        'function_name == "$operator$divide"',
+    ),
 )
 
 
@@ -575,6 +703,40 @@ def audit_plan_symbol_contracts(
     return failures, checked_count
 
 
+def audit_function_signature_contracts(
+    repo_root: Path = DEFAULT_REPO_ROOT,
+) -> tuple[list[str], int]:
+    """确认完整 functionId 在源码锚点和 canonical 签名文档中同时存在。"""
+    failures: list[str] = []
+    signature_path = repo_root / "docs" / "function-signatures.md"
+    if not signature_path.is_file():
+        return ["missing docs/function-signatures.md"], 0
+    signature_text = signature_path.read_text(encoding="utf-8")
+    source_cache: dict[Path, str] = {}
+
+    for contract in FUNCTION_SIGNATURE_CONTRACTS:
+        source_path = repo_root / contract.source_path
+        if not source_path.is_file():
+            failures.append(
+                f"function signature {contract.function_id}: missing source {contract.source_path}"
+            )
+            continue
+        if source_path not in source_cache:
+            source_cache[source_path] = source_path.read_text(encoding="utf-8")
+        source_text = source_cache[source_path]
+        if contract.source_fragment not in source_text:
+            failures.append(
+                f"function signature {contract.function_id}: source anchor missing in "
+                f"{contract.source_path}: {contract.source_fragment}"
+            )
+        if contract.function_id not in signature_text:
+            failures.append(
+                f"function signature {contract.function_id}: missing from docs/function-signatures.md"
+            )
+
+    return failures, len(FUNCTION_SIGNATURE_CONTRACTS)
+
+
 def audit_svg_contracts(repo_root: Path = DEFAULT_REPO_ROOT) -> tuple[list[str], int]:
     """检查仓内 SVG 的可访问元数据、主题色和自包含边界。
 
@@ -627,6 +789,7 @@ def main(argv: list[str] | None = None) -> int:
     plan_symbol_failures, plan_symbol_count = audit_plan_symbol_contracts(repo_root)
     wire_type_failures, wire_type_count = audit_wire_type_contracts(repo_root)
     type_failures, type_count = audit_trino_type_contracts(repo_root)
+    function_failures, function_signature_count = audit_function_signature_contracts(repo_root)
     svg_failures, svg_count = audit_svg_contracts(repo_root)
     failures = (
         link_failures
@@ -639,6 +802,7 @@ def main(argv: list[str] | None = None) -> int:
         + plan_symbol_failures
         + wire_type_failures
         + type_failures
+        + function_failures
         + svg_failures
     )
     if failures:
@@ -661,6 +825,7 @@ def main(argv: list[str] | None = None) -> int:
         f"plan_symbol_contracts={plan_symbol_count}",
         f"wire_type_labels={wire_type_count}",
         f"trino_types={type_count}",
+        f"function_signatures={function_signature_count}",
         f"routes={len(ROUTE_CONTRACTS)}",
         f"svg={svg_count}",
     )

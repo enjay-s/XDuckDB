@@ -349,6 +349,72 @@ class DocsContractAuditTest(unittest.TestCase):
             len(contract.doc_paths) for contract in audit.PLAN_SYMBOL_CONTRACTS
         )
         self.assertEqual(plan_count, expected_plan_count)
+        function_failures, function_count = audit.audit_function_signature_contracts()
+        self.assertEqual(function_failures, [])
+        self.assertEqual(function_count, len(audit.FUNCTION_SIGNATURE_CONTRACTS))
+        self.assertEqual(function_count, 23)
+
+    def test_function_signature_contract_reports_missing_document_id(self) -> None:
+        """验证完整 functionId 未登记到签名文档时会报告漂移。"""
+        contract = audit.FunctionSignatureContract(
+            function_id="$example():bigint",
+            source_path="src/plan/function/example.cpp",
+            source_fragment='id == "$example():bigint"',
+        )
+        original_contracts = audit.FUNCTION_SIGNATURE_CONTRACTS
+        audit.FUNCTION_SIGNATURE_CONTRACTS = (contract,)
+        try:
+            with tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                source = root / "src" / "plan" / "function"
+                docs = root / "docs"
+                source.mkdir(parents=True)
+                docs.mkdir(parents=True)
+                (source / "example.cpp").write_text(
+                    'id == "$example():bigint"\n', encoding="utf-8"
+                )
+                (docs / "function-signatures.md").write_text("# 签名\n", encoding="utf-8")
+
+                failures, count = audit.audit_function_signature_contracts(root)
+
+                self.assertEqual(count, 1)
+                self.assertEqual(len(failures), 1)
+                self.assertIn("$example():bigint", failures[0])
+                self.assertIn("missing from docs/function-signatures.md", failures[0])
+        finally:
+            audit.FUNCTION_SIGNATURE_CONTRACTS = original_contracts
+
+    def test_function_signature_contract_reports_missing_source_anchor(self) -> None:
+        """验证源码锚点被重命名或拆行漂移时会报告失败。"""
+        contract = audit.FunctionSignatureContract(
+            function_id="$example():bigint",
+            source_path="src/plan/function/example.cpp",
+            source_fragment='id == "$example():bigint"',
+        )
+        original_contracts = audit.FUNCTION_SIGNATURE_CONTRACTS
+        audit.FUNCTION_SIGNATURE_CONTRACTS = (contract,)
+        try:
+            with tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                source = root / "src" / "plan" / "function"
+                docs = root / "docs"
+                source.mkdir(parents=True)
+                docs.mkdir(parents=True)
+                (source / "example.cpp").write_text(
+                    'id == "$renamed():bigint"\n', encoding="utf-8"
+                )
+                (docs / "function-signatures.md").write_text(
+                    "# 签名\n\n`$example():bigint`\n", encoding="utf-8"
+                )
+
+                failures, count = audit.audit_function_signature_contracts(root)
+
+                self.assertEqual(count, 1)
+                self.assertEqual(len(failures), 1)
+                self.assertIn("source anchor missing", failures[0])
+                self.assertIn("src/plan/function/example.cpp", failures[0])
+        finally:
+            audit.FUNCTION_SIGNATURE_CONTRACTS = original_contracts
 
     def test_svg_contract_accepts_accessible_self_contained_diagram(self) -> None:
         """验证包含元数据和足够主题色的自包含 SVG 被接受。"""
