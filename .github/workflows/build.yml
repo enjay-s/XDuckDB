@@ -30,6 +30,7 @@ jobs:
           PYTHONDONTWRITEBYTECODE=1 python3 -m unittest tests.final_image_license_gate_test
           PYTHONDONTWRITEBYTECODE=1 python3 -m unittest tests.final_image_license_sources_test
           PYTHONDONTWRITEBYTECODE=1 python3 -m unittest tests.final_image_license_enrich_test
+          PYTHONDONTWRITEBYTECODE=1 python3 -m unittest tests.runtime_package_owner_bind_test
           PYTHONDONTWRITEBYTECODE=1 python3 -m unittest tests.runtime_build_materials_test
       - name: 核对注释 token 审计工具
         run: |
@@ -414,11 +415,26 @@ jobs:
           python3 tests/final_image_license_enrich.py \
             --spdx "$OUT_DIR/final-image.spdx.json" \
             --sources "$OUT_DIR/license-sources.json" \
-            --output-spdx "$OUT_DIR/final-image.enriched.spdx.json" \
+            --output-spdx "$OUT_DIR/final-image.license-enriched.spdx.json" \
             --output-mapping "$OUT_DIR/license-enrichment.json"
           cd "$OUT_DIR"
-          sha256sum final-image.enriched.spdx.json license-enrichment.json \
+          sha256sum final-image.license-enriched.spdx.json license-enrichment.json \
             > license-enrichment.sha256
+      - name: 绑定运行文件 SPDX package owner
+        shell: bash
+        env:
+          OUT_DIR: test/localrun/ci-final-image-supply-chain
+        run: |
+          set -euo pipefail
+          PYTHONDONTWRITEBYTECODE=1 python3 tests/runtime_package_owner_bind.py \
+            --spdx "$OUT_DIR/final-image.license-enriched.spdx.json" \
+            --materials "$OUT_DIR/build-materials.json" \
+            --identity "$OUT_DIR/identity.json" \
+            --fingerprints "$OUT_DIR/runtime-fingerprints.txt" \
+            --output-spdx "$OUT_DIR/final-image.enriched.spdx.json" \
+            --output-report "$OUT_DIR/runtime-owner-binding.json"
+          cd "$OUT_DIR"
+          sha256sum runtime-owner-binding.json > runtime-owner-binding.sha256
       - name: 扫描最终镜像漏洞
         shell: bash
         env:
@@ -456,8 +472,10 @@ jobs:
           set -euo pipefail
           cd test/localrun/ci-final-image-supply-chain
           sha256sum image-inspect.json image-id.txt image-tar.sha256 runtime-fingerprints.txt \
-            identity.json final-image.spdx.json final-image.enriched.spdx.json \
-            license-sources.json license-enrichment.json final-image-grype.json \
+            identity.json final-image.spdx.json final-image.license-enriched.spdx.json \
+            final-image.enriched.spdx.json runtime-owner-binding.json \
+            license-sources.json license-enrichment.json \
+            final-image-grype.json \
             source-snapshot.json build-materials.json image-binding.json > SHA256SUMS
           python3 -m json.tool identity.json >/dev/null
           python3 -m json.tool image-inspect.json >/dev/null
@@ -496,7 +514,10 @@ jobs:
             test/localrun/ci-final-image-supply-chain/runtime-sbom-gate.json
             test/localrun/ci-final-image-supply-chain/runtime-sbom-gate.sha256
             test/localrun/ci-final-image-supply-chain/final-image.spdx.json
+            test/localrun/ci-final-image-supply-chain/final-image.license-enriched.spdx.json
             test/localrun/ci-final-image-supply-chain/final-image.enriched.spdx.json
+            test/localrun/ci-final-image-supply-chain/runtime-owner-binding.json
+            test/localrun/ci-final-image-supply-chain/runtime-owner-binding.sha256
             test/localrun/ci-final-image-supply-chain/license-enrichment.json
             test/localrun/ci-final-image-supply-chain/license-enrichment.sha256
             test/localrun/ci-final-image-supply-chain/final-image-grype.json

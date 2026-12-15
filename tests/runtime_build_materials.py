@@ -38,6 +38,7 @@ PATCH_OUTPUT = "third_party/duckdb/src/storage/xduckdb_standard_buffer_manager.c
 PATCH_OUTPUT_SHA256 = "ac31b8e62abb20a28b180b62e0cb174f5903ce16e31eec9199e7bccf41522009"
 BASE_IMAGE = "ubuntu:24.04@sha256:261d8cb462e9e7dba34577fd5e443220b1d9cc650157958bbab4523a5c5124e2"
 HTTPFS_URL = "https://extensions.duckdb.org/v2.0.0/linux_amd64/httpfs.duckdb_extension.gz"
+HTTPFS_COMMIT = "77392a72077a85897db2519fae11e2c0da972b8a"
 HTTPFS_GZIP = "ee6c7d7e60a5da1b6f6bf6156b4298b55ddce0496a5bfe628bd6ab6d47eb8e3e"
 HTTPFS_OUTPUT = "77e6c429aa04f25da7962572f12b19113e0ce46080fa1365ad66017aadcdb68d"
 HTTPFS_BYTES = 26929718
@@ -463,7 +464,8 @@ def measure(root, build_dir, snapshot_path, expected_digest, gzip_path, extensio
                    "patch_input_sha256": records[PATCH_INPUT]["sha256"],
                    "patch_sha256": records[PATCH]["sha256"],
                    "patched_source_sha256": patched["sha256"]},
-        "httpfs": {"url": HTTPFS_URL, "gzip_sha256": compressed["sha256"],
+        "httpfs": {"commit": HTTPFS_COMMIT, "url": HTTPFS_URL,
+                   "gzip_sha256": compressed["sha256"],
                    "output_sha256": extension["sha256"]},
         "build": settings, "outputs": outputs, "licenses": licenses,
     }
@@ -549,7 +551,8 @@ def bind(archive_path, snapshot_path, identity_path, fingerprint_path):
         "patch_sha256": records[PATCH]["sha256"],
         "patched_source_sha256": PATCH_OUTPUT_SHA256,
     }, "image_duckdb_mismatch")
-    require(material["httpfs"] == {"url": HTTPFS_URL, "gzip_sha256": HTTPFS_GZIP,
+    require(material["httpfs"] == {"commit": HTTPFS_COMMIT, "url": HTTPFS_URL,
+                                   "gzip_sha256": HTTPFS_GZIP,
                                    "output_sha256": HTTPFS_OUTPUT}, "image_httpfs_mismatch")
     settings = material["build"]
     require(isinstance(settings, dict) and set(settings) == {

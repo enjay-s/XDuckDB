@@ -66,6 +66,8 @@ class FinalImageLicenseWorkflowTest(unittest.TestCase):
         self.assertIn('syft-version: v1.54.0', job)
         self.assertIn('SYFT_LICENSE_CONTENT: all', job)
         self.assertIn('python3 tests/final_image_license_enrich.py', job)
+        self.assertIn('final-image.license-enriched.spdx.json', job)
+        self.assertIn('python3 tests/runtime_package_owner_bind.py', job)
         self.assertIn('final-image.enriched.spdx.json', job)
         self.assertIn('python3 tests/final_image_license_gate.py \\\n            test/localrun/ci-final-image-supply-chain/final-image.enriched.spdx.json', job)
         self.assertIn('license-content-gate.json', job)

@@ -58,6 +58,50 @@ SHA1 且 relationship 数量为零；新增门禁对该证据复跑返回 `exit 
 本机没有可用 Docker daemon，已完成固定 Syft `v1.54.0` 下载摘要校验、配置解析和 Action
 参数传递核对，但真实最终镜像的配置前后 A/B 仍必须由 GitHub CI 重建镜像验证。
 
+## 运行文件 SPDX package owner 绑定
+
+Syft 可以核对文件摘要，却不会把手工 `COPY` 到 `/usr/local` 的三份运行文件自动归入
+XDuckDB、DuckDB 或 httpfs 扩展包。Run206 的最终 Artifact 中，三份文件已有一致 SHA256，
+但软件包 owner 结构审计为 `0/3`。因此 CI 在许可证正文增强后运行
+[`runtime_package_owner_bind.py`](../tests/runtime_package_owner_bind.py)，生成最终
+`final-image.enriched.spdx.json` 和 `runtime-owner-binding.json`。
+
+绑定器只消费 `runtime_build_materials.py bind` 校验过的 `build-materials.json`、
+`identity.json`、`runtime-fingerprints.txt` 和许可证增强后的 SPDX。它会核对 worker
+commit、dirty 状态、image ID、三份运行文件 SHA256、DuckDB commit 和 httpfs 固定提交，
+然后新增三个非容器 package，并用 `container CONTAINS owner package` 与
+`owner package CONTAINS runtime file` 两条边建立唯一归属。绑定过程不联网、不构建、不
+重新解释二进制，也不把新 package 写成 DOCUMENT DESCRIBES 根，避免破坏唯一容器根合同。
+
+CI 的固定顺序为：
+
+1. Syft 生成原始 `final-image.spdx.json`。
+2. 运行文件身份门禁核对原始 SPDX 与镜像指纹。
+3. 许可证来源归集和正文增强生成 `final-image.license-enriched.spdx.json`。
+4. owner 绑定器读取许可证增强结果，生成最终 `final-image.enriched.spdx.json`。
+5. 许可证正文门禁审计 owner 绑定后的最终 SPDX。
+6. `SHA256SUMS` 和 Artifact 同时保留许可证中间件、最终 SPDX、owner 报告及其摘要。
+
+```bash
+PYTHONDONTWRITEBYTECODE=1 python3 -m unittest \
+  tests.runtime_package_owner_bind_test \
+  tests.runtime_build_materials_test
+
+PYTHONDONTWRITEBYTECODE=1 python3 tests/runtime_package_owner_bind.py \
+  --spdx test/localrun/ci-final-image-supply-chain/final-image.license-enriched.spdx.json \
+  --materials test/localrun/ci-final-image-supply-chain/build-materials.json \
+  --identity test/localrun/ci-final-image-supply-chain/identity.json \
+  --fingerprints test/localrun/ci-final-image-supply-chain/runtime-fingerprints.txt \
+  --output-spdx test/localrun/ci-final-image-supply-chain/final-image.enriched.spdx.json \
+  --output-report test/localrun/ci-final-image-supply-chain/runtime-owner-binding.json
+```
+
+绑定报告固定标记 `legal_acceptance=NOT_ASSESSED`、
+`build_provenance=NOT_AUTHENTICATED` 和 `transitive_coverage=NOT_ASSESSED`。该步骤关闭的是
+三份直接运行文件的确定性 package-to-file 结构归属，不认证上游版本真实性、构建者签名、
+传递依赖完整性或法律接受。Run206 原始 Artifact 只能用于离线回放；新绑定合同必须由新提交的
+GitHub Run 和新 Artifact 复验，不能把本地回放结果迁移给未运行的 CI。
+
 ## 许可证正文完整性门禁
 
 最终镜像扫描固定使用 Syft `v1.54.0` 并显式设置 `SYFT_LICENSE_CONTENT=all`。
