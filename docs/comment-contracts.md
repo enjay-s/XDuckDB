@@ -93,7 +93,9 @@ Compose 编排变量与测试/诊断专属变量的文档归属；共享变量�
 [`tests/docs_contract_audit.py`](../tests/docs_contract_audit.py)，校验仓内全部根 Markdown 和
 `docs/**/*.md` 的相对链接、页内与跨文件锚点、根 Markdown H1、`docs/README.md` 页面索引、
 Markdown 反引号中的仓库源码路径、`docs/api.md` 与
-`local_worker.cpp` 的 Trino 路由表、两个出站 HTTP client 入口的文档锚点，以及
+`local_worker.cpp` 的 Trino 路由表、`TaskHttpRejections` 的 503 reason 枚举与
+`docs/api.md` 原因表、`Retry-After` 和 `task_http_503` 指标合同、两个出站 HTTP client
+入口的文档锚点，以及
 `docs/assets/*.svg` 的 `viewBox`、`title`、`desc`、主题色数量和自包含边界。该检查只证明
 文档、路由和图形合同没有明显漂移，不替代真实 HTTP 回放、Trino 端到端验证或视觉三视口语义验收。
 同一审计还维护 12 个计划绑定符号合同，覆盖 TaskUpdate 解码、Fragment 总绑定、表达式、

@@ -179,6 +179,61 @@ class DocsContractAuditTest(unittest.TestCase):
             self.assertEqual(len(failures), 1)
             self.assertIn("escapes repository", failures[0])
 
+    def test_http_reason_contract_reports_missing_documentation(self) -> None:
+        """验证源码新增 503 reason 后，API 文档缺少同名合同会被报告。"""
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            source_dir = root / "src" / "server"
+            docs_dir = root / "docs"
+            source_dir.mkdir(parents=True)
+            docs_dir.mkdir(parents=True)
+            (source_dir / "local_worker.cpp").write_text(
+                '''
+                static constexpr std::array names_{
+                    "active_task_limit", "new_capacity_reason"
+                };
+                response.set_header("Retry-After", "1");
+                body << R"({"task_http_503":{)";
+                ''',
+                encoding="utf-8",
+            )
+            (docs_dir / "api.md").write_text(
+                "# API\n\n| reason |\n|---|\n| `active_task_limit` |\n",
+                encoding="utf-8",
+            )
+
+            failures = audit.audit_http_reason_contracts(root)
+
+            self.assertTrue(
+                any("missing HTTP 503 reason new_capacity_reason" in item for item in failures)
+            )
+
+    def test_http_reason_contract_accepts_complete_source_and_docs(self) -> None:
+        """验证源码 reason、Retry-After 和 metrics 合同齐全时审计通过。"""
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            source_dir = root / "src" / "server"
+            docs_dir = root / "docs"
+            source_dir.mkdir(parents=True)
+            docs_dir.mkdir(parents=True)
+            (source_dir / "local_worker.cpp").write_text(
+                '''
+                static constexpr std::array names_{"active_task_limit"};
+                response.set_header("Retry-After", "1");
+                body << R"({"task_http_503":{)";
+                ''',
+                encoding="utf-8",
+            )
+            (docs_dir / "api.md").write_text(
+                "# API\n\n"
+                "`active_task_limit`\n"
+                "`Retry-After: 1`\n"
+                "`task_http_503`\n",
+                encoding="utf-8",
+            )
+
+            self.assertEqual(audit.audit_http_reason_contracts(root), [])
+
     def test_current_repository_contracts_pass(self) -> None:
         """验证当前仓库全部文档链接、路由和 SVG 合同通过。"""
         failures, relative_link_count = audit.audit_relative_links()

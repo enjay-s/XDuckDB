@@ -427,6 +427,44 @@ def audit_external_client_contracts(repo_root: Path = DEFAULT_REPO_ROOT) -> list
     return failures
 
 
+def audit_http_reason_contracts(repo_root: Path = DEFAULT_REPO_ROOT) -> list[str]:
+    """确认 503 reason 枚举、指标计数和 API 文档保持一一对应。"""
+    failures: list[str] = []
+    source_path = repo_root / "src" / "server" / "local_worker.cpp"
+    api_path = repo_root / "docs" / "api.md"
+    source = source_path.read_text(encoding="utf-8")
+    api_text = api_path.read_text(encoding="utf-8")
+
+    names_match = re.search(
+        r"static constexpr std::array names_\{(.*?)\};",
+        source,
+        re.S,
+    )
+    if names_match is None:
+        return ["missing TaskHttpRejections names_ enumeration"]
+
+    reasons = re.findall(r'"([a-z_]+)"', names_match.group(1))
+    if len(reasons) != len(set(reasons)):
+        failures.append("duplicate HTTP 503 reason in names_ enumeration")
+
+    for reason in reasons:
+        if f"`{reason}`" not in api_text:
+            failures.append(f"docs/api.md missing HTTP 503 reason {reason}")
+
+    if 'response.set_header("Retry-After", "1")' not in source:
+        failures.append("missing Retry-After header for split queue capacity")
+    if "`Retry-After: 1`" not in api_text:
+        failures.append("docs/api.md missing split queue Retry-After contract")
+
+    metrics_contract = 'body << R"({"task_http_503":{)'
+    if metrics_contract not in source:
+        failures.append("missing task_http_503 metrics serialization")
+    if "`task_http_503`" not in api_text:
+        failures.append("docs/api.md missing task_http_503 metrics contract")
+
+    return failures
+
+
 def audit_plan_symbol_contracts(
     repo_root: Path = DEFAULT_REPO_ROOT,
 ) -> tuple[list[str], int]:
@@ -534,6 +572,7 @@ def main(argv: list[str] | None = None) -> int:
         + inline_path_failures
         + audit_api_routes(repo_root)
         + audit_external_client_contracts(repo_root)
+        + audit_http_reason_contracts(repo_root)
         + plan_symbol_failures
         + svg_failures
     )

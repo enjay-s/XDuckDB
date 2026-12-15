@@ -199,6 +199,7 @@ X-XDuckDB-Unavailable-Reason: <reason>
 | `task_lock_wait_limit` | 等待 Task 锁或长轮询额度超时。 |
 | `pending_task_limit` | 结果页先到且预登记实例过多。 |
 | `worker_shutting_down` | Worker 已进入停机排空，不接受新 Task。 |
+| `split_queue_capacity` | 待执行 Split 数量或元数据容量达到配置上限；响应同时携带 `Retry-After: 1`。 |
 
 `/v1/xduckdb/metrics` 返回这些计数的累计值。计数为进程内指标，重启后清零。
 
