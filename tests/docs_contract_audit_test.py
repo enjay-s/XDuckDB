@@ -279,6 +279,58 @@ class DocsContractAuditTest(unittest.TestCase):
             self.assertEqual(count, 1)
             self.assertEqual(failures, [])
 
+    def test_trino_type_contract_reports_missing_matrix_type(self) -> None:
+        """验证类型映射新增基础类型但能力矩阵漏登记时审计失败。"""
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            type_dir = root / "src" / "plan" / "type"
+            docs_dir = root / "docs"
+            type_dir.mkdir(parents=True)
+            docs_dir.mkdir(parents=True)
+            (type_dir / "mapping.cpp").write_text(
+                '''
+                if (type == "bigint") return {};
+                if (type == "timestamp") return {};
+                constexpr std::string_view prefix = "decimal(";
+                ''',
+                encoding="utf-8",
+            )
+            (docs_dir / "capability-matrix.md").write_text(
+                "# Matrix\n\n`BIGINT` `DECIMAL(p,s)`\n",
+                encoding="utf-8",
+            )
+
+            failures, count = audit.audit_trino_type_contracts(root)
+
+            self.assertEqual(count, 3)
+            self.assertTrue(any("missing capability matrix classification for Trino type timestamp" in item for item in failures))
+
+    def test_trino_type_contract_accepts_complete_matrix(self) -> None:
+        """验证基础类型、VARBINARY 和 DECIMAL 合同齐全时审计通过。"""
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            type_dir = root / "src" / "plan" / "type"
+            docs_dir = root / "docs"
+            type_dir.mkdir(parents=True)
+            docs_dir.mkdir(parents=True)
+            (type_dir / "mapping.cpp").write_text(
+                '''
+                if (type == "bigint") return {};
+                if (type == "varbinary") return {};
+                constexpr std::string_view prefix = "decimal(";
+                ''',
+                encoding="utf-8",
+            )
+            (docs_dir / "capability-matrix.md").write_text(
+                "# Matrix\n\n`BIGINT` `VARBINARY` `DECIMAL(p,s)`\n",
+                encoding="utf-8",
+            )
+
+            failures, count = audit.audit_trino_type_contracts(root)
+
+            self.assertEqual(count, 3)
+            self.assertEqual(failures, [])
+
     def test_current_repository_contracts_pass(self) -> None:
         """验证当前仓库全部文档链接、路由和 SVG 合同通过。"""
         failures, relative_link_count = audit.audit_relative_links()

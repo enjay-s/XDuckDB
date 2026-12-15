@@ -496,6 +496,36 @@ def audit_wire_type_contracts(repo_root: Path = DEFAULT_REPO_ROOT) -> tuple[list
     return failures, len(labels)
 
 
+def audit_trino_type_contracts(repo_root: Path = DEFAULT_REPO_ROOT) -> tuple[list[str], int]:
+    """确认类型映射中的基础 Trino 类型都在能力矩阵中登记。"""
+    failures: list[str] = []
+    mapping_path = repo_root / "src" / "plan" / "type" / "mapping.cpp"
+    matrix_path = repo_root / "docs" / "capability-matrix.md"
+    mapping_text = mapping_path.read_text(encoding="utf-8")
+    matrix_text = matrix_path.read_text(encoding="utf-8")
+
+    types = re.findall(r'if \(type == "([a-z]+)"\)', mapping_text)
+    documented_types = {
+        "bigint": "BIGINT",
+        "varchar": "VARCHAR",
+        "integer": "INTEGER",
+        "date": "DATE",
+        "boolean": "BOOLEAN",
+        "varbinary": "VARBINARY",
+    }
+    for wire_type in sorted(set(types)):
+        display_type = documented_types.get(wire_type, wire_type.upper())
+        if f"`{display_type}`" not in matrix_text and f"`{wire_type}`" not in matrix_text:
+            failures.append(f"missing capability matrix classification for Trino type {wire_type}")
+
+    if 'constexpr std::string_view prefix = "decimal(";' not in mapping_text:
+        failures.append("missing DECIMAL prefix parsing contract")
+    if "`DECIMAL(p,s)`" not in matrix_text:
+        failures.append("missing DECIMAL precision/scale capability contract")
+
+    return failures, len(set(types)) + 1
+
+
 def audit_plan_symbol_contracts(
     repo_root: Path = DEFAULT_REPO_ROOT,
 ) -> tuple[list[str], int]:
@@ -596,6 +626,7 @@ def main(argv: list[str] | None = None) -> int:
     inline_path_failures, inline_path_count = audit_inline_source_paths(repo_root)
     plan_symbol_failures, plan_symbol_count = audit_plan_symbol_contracts(repo_root)
     wire_type_failures, wire_type_count = audit_wire_type_contracts(repo_root)
+    type_failures, type_count = audit_trino_type_contracts(repo_root)
     svg_failures, svg_count = audit_svg_contracts(repo_root)
     failures = (
         link_failures
@@ -607,6 +638,7 @@ def main(argv: list[str] | None = None) -> int:
         + audit_http_reason_contracts(repo_root)
         + plan_symbol_failures
         + wire_type_failures
+        + type_failures
         + svg_failures
     )
     if failures:
@@ -628,6 +660,7 @@ def main(argv: list[str] | None = None) -> int:
         f"inline_source_paths={inline_path_count}",
         f"plan_symbol_contracts={plan_symbol_count}",
         f"wire_type_labels={wire_type_count}",
+        f"trino_types={type_count}",
         f"routes={len(ROUTE_CONTRACTS)}",
         f"svg={svg_count}",
     )
