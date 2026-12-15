@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <chrono>
 #include <limits>
 #include <stdexcept>
 #include <string_view>
@@ -73,6 +74,25 @@ public:
     ~Result() { duckdb_destroy_result(&value); }
 
     duckdb_result value{};
+};
+
+// 累计一次 DuckDB 取 chunk 调用的稳态耗时；只覆盖 fetch，不覆盖后续编码。
+class FetchElapsed {
+public:
+    explicit FetchElapsed(std::uint64_t& total_ns) : total_ns_(total_ns), start_(Clock::now()) {}
+    ~FetchElapsed()
+    {
+        total_ns_ += static_cast<std::uint64_t>(
+            std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - start_).count());
+    }
+
+    FetchElapsed(const FetchElapsed&) = delete;
+    FetchElapsed& operator=(const FetchElapsed&) = delete;
+
+private:
+    using Clock = std::chrono::steady_clock;
+    std::uint64_t& total_ns_;
+    const Clock::time_point start_;
 };
 
 // 转义 DuckDB SQL 标识符中的双引号，字段名不能直接拼接未转义文本。
@@ -142,7 +162,8 @@ std::string partition_expression(const protocol::Scalar& value, ColumnType type)
 std::unordered_map<std::int32_t, std::string> field_expressions(
     duckdb_connection connection, const std::string& path, const std::vector<ColumnProjection>& columns,
     bool data_file = false, bool has_deletes = false,
-    const std::unordered_map<std::int32_t, protocol::Scalar>& partitions = {})
+    const std::unordered_map<std::int32_t, protocol::Scalar>& partitions = {},
+    std::unordered_map<std::int32_t, std::vector<std::uint64_t>>* leaf_columns = nullptr)
 {
     Result schema(connection,
         "SELECT field_id, name, coalesce(num_children, 0), type, duckdb_type, repetition_type "
@@ -162,6 +183,8 @@ std::unordered_map<std::int32_t, std::string> field_expressions(
     bool all_top_level_ids = true;
     std::uint64_t descendants = 0;
     std::uint64_t top_level_columns = 0;
+    std::int32_t top_level_field_id = -1;
+    std::uint64_t leaf_id = 0;
     for (idx_t row = 1; row < size; ++row) {
         const auto children = duckdb_value_int64(&schema.value, 2, row);
         if (children < 0 || static_cast<std::uint64_t>(children) > size - row - 1) {
@@ -170,12 +193,19 @@ std::unordered_map<std::int32_t, std::string> field_expressions(
         const auto id = duckdb_value_int64(&schema.value, 0, row);
         if (descendants != 0) {
             descendants = descendants - 1 + children;
+            if (children == 0) {
+                if (leaf_columns && top_level_field_id > 0) {
+                    (*leaf_columns)[top_level_field_id].push_back(leaf_id);
+                }
+                ++leaf_id;
+            }
             if (id > 0) {
                 nested_fields.insert(id);
             }
             continue;
         }
         descendants = children;
+        top_level_field_id = id;
         ++top_level_columns;
         auto name = text(1, row);
         std::transform(name.begin(), name.end(), name.begin(), [](unsigned char ch) { return std::tolower(ch); });
@@ -187,6 +217,10 @@ std::unordered_map<std::int32_t, std::string> field_expressions(
             all_top_level_ids = false;
         } else if (!fields.emplace(id, row).second) {
             throw std::invalid_argument("Duplicate top-level Parquet field ID");
+        }
+        if (children == 0 && leaf_columns && id > 0) {
+            (*leaf_columns)[id].push_back(leaf_id);
+            ++leaf_id;
         }
     }
     if (descendants != 0 || top_level_columns != duckdb_value_uint64(&schema.value, 2, 0)) {
@@ -229,6 +263,31 @@ std::unordered_map<std::int32_t, std::string> field_expressions(
         expressions.emplace(id, quote_identifier(text(1, row)));
     }
     return expressions;
+}
+
+// 根据同一次 parquet_metadata 读回的聚合账本计算选中 split 的物理指标。
+ParquetInputMetrics physical_metrics(
+    const std::vector<std::uint64_t>& selected_groups,
+    const std::unordered_map<std::uint64_t, std::uint64_t>& group_bytes,
+    const std::unordered_map<std::uint64_t, std::uint64_t>& group_rows)
+{
+    if (selected_groups.empty()) {
+        return {};
+    }
+    std::uint64_t compressed_bytes = 0;
+    std::uint64_t selected_rows = 0;
+    for (const auto group : selected_groups) {
+        const auto bytes = group_bytes.find(group);
+        if (bytes != group_bytes.end()) {
+            compressed_bytes += bytes->second;
+        }
+        const auto rows = group_rows.find(group);
+        if (rows == group_rows.end()) {
+            throw std::invalid_argument("Selected Parquet row group is missing metadata");
+        }
+        selected_rows += rows->second;
+    }
+    return {compressed_bytes, selected_rows};
 }
 
 // 将内部比较操作映射为安全的 SQL 运算符。
@@ -361,7 +420,8 @@ struct DeletePositions {
 duckdb_prepared_statement prepare_parquet_query(
     duckdb_connection connection, const Split& split, const std::vector<ColumnProjection>& projection,
     const std::optional<ColumnComparison>& predicate, const std::unordered_map<std::int32_t, protocol::Scalar>& partitions,
-    const std::optional<LikePredicate>& like, const ParquetQuery* pipeline)
+    const std::optional<LikePredicate>& like, const ParquetQuery* pipeline,
+    ParquetInputMetrics* metrics)
 {
     if (projection.empty() || projection.size() > protocol::max_bigint_channels ||
         split.path.empty() || split.path.find('\0') != std::string::npos ||
@@ -381,7 +441,9 @@ duckdb_prepared_statement prepare_parquet_query(
         ids_to_read.push_back(predicate->right);
     }
     if (like) ids_to_read.push_back(like->column);
-    const auto names = field_expressions(connection, split.path, ids_to_read, true, has_deletes, partitions);
+    std::unordered_map<std::int32_t, std::vector<std::uint64_t>> leaf_columns;
+    const auto names = field_expressions(connection, split.path, ids_to_read, true, has_deletes,
+                                         partitions, &leaf_columns);
     std::string columns;
     for (std::size_t channel = 0; channel < projection.size(); ++channel) {
         if (!columns.empty()) {
@@ -392,22 +454,52 @@ duckdb_prepared_statement prepare_parquet_query(
             columns += " AS c" + std::to_string(channel);
         }
     }
-    Result footer(connection,
-        "SELECT row_group_id, least(data_page_offset, "
-        "CASE WHEN dictionary_page_offset > 0 THEN dictionary_page_offset END) "
-        "FROM parquet_metadata(?) WHERE column_id = 0 ORDER BY row_group_id",
-        split.path);
-    std::vector<RowGroup> groups;
-    for (idx_t row = 0; row < duckdb_row_count(&footer.value); ++row) {
-        if (duckdb_value_is_null(&footer.value, 1, row)) {
-            throw std::invalid_argument("Parquet row group does not have a page offset");
+    std::unordered_set<std::uint64_t> metric_column_ids;
+    if (metrics) {
+        for (const auto& column : ids_to_read) {
+            if (column.missing_is_null) continue;
+            if (partitions.find(column.field_id) != partitions.end()) continue;
+            const auto found = leaf_columns.find(column.field_id);
+            if (found != leaf_columns.end()) {
+                metric_column_ids.insert(found->second.begin(), found->second.end());
+            }
         }
-        groups.push_back({duckdb_value_uint64(&footer.value, 0, row),
-                          duckdb_value_uint64(&footer.value, 1, row)});
+    }
+    std::vector<RowGroup> groups;
+    std::unordered_map<std::uint64_t, std::uint64_t> group_bytes;
+    std::unordered_map<std::uint64_t, std::uint64_t> group_rows;
+    {
+        Result footer(connection,
+            "SELECT row_group_id, least(data_page_offset, "
+            "CASE WHEN dictionary_page_offset > 0 THEN dictionary_page_offset END), "
+            "row_group_num_rows, column_id, total_compressed_size "
+            "FROM parquet_metadata(?) ORDER BY row_group_id, column_id",
+            split.path);
+        for (idx_t row = 0; row < duckdb_row_count(&footer.value); ++row) {
+            const auto row_group = duckdb_value_uint64(&footer.value, 0, row);
+            const auto offset_is_null = duckdb_value_is_null(&footer.value, 1, row);
+            const auto row_count = duckdb_value_uint64(&footer.value, 2, row);
+            const auto column_id = duckdb_value_uint64(&footer.value, 3, row);
+            const auto compressed_size = duckdb_value_uint64(&footer.value, 4, row);
+            group_rows[row_group] = std::max(group_rows[row_group], row_count);
+            if (metrics && metric_column_ids.count(column_id)) {
+                group_bytes[row_group] += compressed_size;
+            }
+            if (column_id != 0) {
+                continue;
+            }
+            if (offset_is_null) {
+                throw std::invalid_argument("Parquet row group does not have a page offset");
+            }
+            groups.push_back({row_group, duckdb_value_uint64(&footer.value, 1, row)});
+        }
     }
     const auto selected = select_row_groups(split, groups);
     if (selected.empty()) {
         return nullptr;
+    }
+    if (metrics) {
+        *metrics = physical_metrics(selected, group_bytes, group_rows);
     }
 
     std::string ids = std::to_string(selected.front());
@@ -436,7 +528,8 @@ duckdb_prepared_statement prepare_parquet_query(
     if (pipeline) {
         sql = pipeline->select + " FROM (" + sql + ") AS iceberg_input" + pipeline->suffix;
     }
-    return prepare(connection, sql, split.path, positions.list);
+    auto prepared = prepare(connection, sql, split.path, positions.list);
+    return prepared;
 }
 
 // 构造扫描并立即校验 DuckDB 返回列的逻辑类型与计划投影一致。
@@ -446,10 +539,14 @@ ParquetScan::ParquetScan(duckdb_connection connection, const Split& split, const
                          const std::unordered_map<std::int32_t, protocol::Scalar>& partitions,
                          const std::optional<LikePredicate>& like)
 {
-    Prepared statement{prepare_parquet_query(connection, split, projection, predicate, partitions, like)};
+    ParquetInputMetrics metrics;
+    Prepared statement{prepare_parquet_query(
+        connection, split, projection, predicate, partitions, like, nullptr, &metrics)};
     if (!statement.handle) {
         return;
     }
+    input_metrics_.compressed_bytes = metrics.compressed_bytes;
+    input_metrics_.selected_rows = metrics.selected_rows;
     state_ = std::make_unique<State>(statement, projection);
     for (idx_t index = 0; index < projection.size(); ++index) {
         const auto& column = projection[index];
@@ -477,6 +574,11 @@ ParquetScan::ParquetScan(duckdb_connection connection, const Split& split, const
 
 ParquetScan::~ParquetScan() = default;
 
+ParquetInputMetrics ParquetScan::input_metrics() const
+{
+    return input_metrics_;
+}
+
 // 读取下一个 DuckDB chunk 并转换为单 BIGINT 页。
 // 成功结束时释放流式 Result；底层错误优先映射为资源错误，其余按扫描失败抛出。
 std::optional<protocol::BigintPage> ParquetScan::next()
@@ -484,7 +586,12 @@ std::optional<protocol::BigintPage> ParquetScan::next()
     if (!state_) {
         return std::nullopt;
     }
-    const engine::DataChunk chunk(duckdb_fetch_chunk(state_->result.value));
+    duckdb_data_chunk chunk_handle = nullptr;
+    {
+        FetchElapsed elapsed(input_metrics_.read_ns);
+        chunk_handle = duckdb_fetch_chunk(state_->result.value);
+    }
+    const engine::DataChunk chunk(chunk_handle);
     if (!chunk.handle) {
         if (const auto error = duckdb_result_error(&state_->result.value)) {
             engine::check_duckdb_resource_error(duckdb_result_error_type(&state_->result.value), error, "Parquet read");
@@ -506,7 +613,10 @@ std::optional<ProjectedRows> ParquetScan::next_columns(std::size_t byte_limit)
     auto& chunk = state_->projection_chunk.handle;
     if (!chunk || state_->next_row == duckdb_data_chunk_get_size(chunk)) {
         duckdb_destroy_data_chunk(&chunk);
-        chunk = duckdb_fetch_chunk(state_->result.value);
+        {
+            FetchElapsed elapsed(input_metrics_.read_ns);
+            chunk = duckdb_fetch_chunk(state_->result.value);
+        }
         state_->next_row = 0;
         if (!chunk) {
             if (const auto error = duckdb_result_error(&state_->result.value)) {

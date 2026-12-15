@@ -762,9 +762,14 @@ std::string task_info(const task::ScanTask& scan, const TaskWire& wire, std::str
          << R"(B","peakUserMemoryReservation":")" << wire.peak_page_memory
          << R"(B","revocableMemoryReservation":"0B","spilledDataSize":"0B",)"
          << R"("totalBlockedTime":")" << duration_text(output_blocked)
-         << R"(","blockedReasons":[],"physicalInputDataSize":"0B","physicalInputReadTime":"0s",)"
+         << R"(","blockedReasons":[],"physicalInputDataSize":")"
+         << scan.physical_input_metrics().compressed_bytes
+         << R"(B","physicalInputReadTime":")"
+         << duration_text(std::chrono::nanoseconds(scan.physical_input_metrics().read_ns)) << R"(",)"
          << R"("internalNetworkInputDataSize":")" << scan.remote_bytes()
-         << R"(B","processedInputDataSize":"0B","inputBlockedTime":"0s","outputDataSize":")"
+         << R"(B","processedInputDataSize":"0B","inputBlockedTime":"0s","physicalInputPositions":)"
+         << scan.physical_input_metrics().selected_rows
+         << R"(,"outputDataSize":")"
          << scan.output_bytes() << "B\",\"outputPositions\":" << scan.output_rows()
          << R"(,"outputBlockedTime":")" << duration_text(output_blocked)
          << R"(","writerInputDataSize":"0B","physicalWrittenDataSize":"0B","fullGcTime":"0s",)"

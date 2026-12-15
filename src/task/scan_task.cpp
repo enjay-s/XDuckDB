@@ -1099,9 +1099,37 @@ bool ScanTask::publish_ordered()
 
 void ScanTask::close_active_scan()
 {
+    accumulate_physical_metrics(active_physical_metrics());
     scan_.reset();
     scan_aggregation_.reset();
     active_local_weight_ = 0;
+}
+
+iceberg::ParquetInputMetrics ScanTask::active_physical_metrics() const
+{
+    if (scan_) {
+        return scan_->input_metrics();
+    }
+    if (scan_aggregation_) {
+        return scan_aggregation_->input_metrics();
+    }
+    return {};
+}
+
+void ScanTask::accumulate_physical_metrics(const iceberg::ParquetInputMetrics& metrics)
+{
+    physical_input_bytes_ += metrics.compressed_bytes;
+    physical_input_rows_ += metrics.selected_rows;
+    physical_input_read_time_ += std::chrono::nanoseconds(metrics.read_ns);
+}
+
+iceberg::ParquetInputMetrics ScanTask::physical_input_metrics() const
+{
+    auto metrics = active_physical_metrics();
+    metrics.compressed_bytes += physical_input_bytes_;
+    metrics.selected_rows += physical_input_rows_;
+    metrics.read_ns += static_cast<std::uint64_t>(physical_input_read_time_.count());
+    return metrics;
 }
 
 void ScanTask::open_scan(iceberg::Split split, std::int64_t weight)

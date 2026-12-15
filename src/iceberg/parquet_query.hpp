@@ -17,6 +17,7 @@ struct ParquetQuery {
 duckdb_prepared_statement prepare_parquet_query(
     duckdb_connection connection, const Split& split, const std::vector<ColumnProjection>& columns,
     const std::optional<ColumnComparison>& predicate, const std::unordered_map<std::int32_t, protocol::Scalar>& partitions,
-    const std::optional<LikePredicate>& like, const ParquetQuery* pipeline = nullptr);
+    const std::optional<LikePredicate>& like, const ParquetQuery* pipeline = nullptr,
+    ParquetInputMetrics* metrics = nullptr);
 
 }

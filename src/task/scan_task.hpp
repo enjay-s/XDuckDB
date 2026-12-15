@@ -164,6 +164,8 @@ public:
     std::uint64_t output_bytes() const { return output_bytes_; }
     // 返回已发布输出页的累计行数，统计口径与 Trino Page 行数一致。
     std::uint64_t output_rows() const { return output_rows_; }
+    // 返回已关闭扫描与当前活动扫描合并后的物理输入快照。
+    iceberg::ParquetInputMetrics physical_input_metrics() const;
     // 返回当前 Worker 内部真实持有的 partitioned split 调度快照。
     // queued 包含 SplitQueue 和已弹出但尚未开始扫描的 local_splits；running 包含当前
     // Parquet/聚合扫描或等待远端响应的输入。每个原生 split 对应一个 driver 计数，
@@ -406,9 +408,14 @@ private:
     std::deque<Output::Page> arbitrary_pages_;
     std::size_t arbitrary_bytes_ = 0;
     std::size_t output_budget_;
+    iceberg::ParquetInputMetrics active_physical_metrics() const;
+    void accumulate_physical_metrics(const iceberg::ParquetInputMetrics& metrics);
     std::uint64_t output_bytes_ = 0;
     std::uint64_t output_rows_ = 0;
     std::uint64_t remote_bytes_ = 0;
+    std::uint64_t physical_input_bytes_ = 0;
+    std::uint64_t physical_input_rows_ = 0;
+    std::chrono::nanoseconds physical_input_read_time_{0};
     ScanTiming timing_;
     ScanState state_ = ScanState::waiting_for_input;
 };

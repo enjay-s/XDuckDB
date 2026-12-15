@@ -1280,6 +1280,13 @@ void scan_aggregation_pipeline(duckdb_connection connection)
         }
         require(done, "Scan aggregation did not reach EOS within five seconds");
         require(groups == (source.length ? 2 : 0), "Scan aggregation output count mismatch");
+        const auto metrics = pipeline.input_metrics();
+        require(metrics.selected_rows == (source.length ? 5 : 0),
+                "Scan aggregation must report physical rows before deletion and filtering");
+        if (source.length) {
+            require(metrics.compressed_bytes > 0 && metrics.read_ns > 0,
+                    "Scan aggregation must report footer bytes and pipeline step time");
+        }
     };
     read(split, 2);
     auto empty = split;
@@ -1888,6 +1895,7 @@ void scalar_like_and_decimal_division()
 
 void parquet(duckdb_connection connection)
 {
+    using xduckdb::iceberg::ColumnType;
     const std::filesystem::path path = "iceberg-split-fixture.parquet";
     query(connection,
         "COPY (SELECT CASE WHEN i = 1 THEN NULL ELSE i END AS renamed_id FROM range(10000) t(i)) "
@@ -1902,6 +1910,31 @@ void parquet(duckdb_connection connection)
         : 0;
     duckdb_destroy_result(&metadata);
     require(split > 0 && split < length, "Parquet fixture must contain multiple row groups");
+    const xduckdb::iceberg::Split whole{path.string(), 0, length, length};
+    xduckdb::iceberg::ParquetInputMetrics whole_metrics;
+    {
+        xduckdb::iceberg::ParquetScan metrics_scan(connection, whole, {{17, ColumnType::bigint}});
+        whole_metrics = metrics_scan.input_metrics();
+        require(whole_metrics.compressed_bytes > 0,
+                "Whole-file scan must report selected column chunk bytes");
+        require(whole_metrics.selected_rows == 10000,
+                "Physical positions must sum rows across every selected row group");
+        while (metrics_scan.next()) {
+        }
+        require(metrics_scan.input_metrics().read_ns > 0,
+                "Parquet chunk fetches must accumulate independent read timing");
+    }
+    const std::unordered_map<std::int32_t, xduckdb::protocol::Scalar> partition_values{
+        {17, xduckdb::protocol::Scalar{std::int64_t{7}}}};
+    {
+        xduckdb::iceberg::ParquetScan partition_metrics_scan(
+            connection, whole, {{17, ColumnType::bigint}}, std::nullopt, partition_values);
+        const auto partition_metrics = partition_metrics_scan.input_metrics();
+        require(partition_metrics.compressed_bytes == 0 && partition_metrics.selected_rows == 10000,
+                "Identity partition columns must not add Parquet column chunk bytes");
+        while (partition_metrics_scan.next()) {
+        }
+    }
     auto first = xduckdb::iceberg::scan_bigint(connection, {path.string(), 0, split, length}, 17);
     auto rest = xduckdb::iceberg::scan_bigint(connection, {path.string(), split, length - split, length}, 17);
     require(!first.empty() && !rest.empty(), "Both adjacent splits must return rows");
@@ -1925,6 +1958,28 @@ void parquet(duckdb_connection connection)
     for (std::size_t i = 2; i < first.size(); ++i) {
         require(first[i] == static_cast<std::int64_t>(i), "Parquet row lost or duplicated across splits");
     }
+    xduckdb::iceberg::ParquetInputMetrics first_metrics;
+    {
+        xduckdb::iceberg::ParquetScan first_metrics_scan(
+            connection, {path.string(), 0, split, length}, {{17, ColumnType::bigint}});
+        first_metrics = first_metrics_scan.input_metrics();
+        while (first_metrics_scan.next()) {
+        }
+    }
+    require(first_metrics.compressed_bytes > 0 && first_metrics.selected_rows > 0 &&
+            first_metrics.selected_rows < 10000,
+            "Byte-range split must report only its selected row groups");
+    xduckdb::iceberg::ParquetInputMetrics rest_metrics;
+    {
+        xduckdb::iceberg::ParquetScan rest_metrics_scan(
+            connection, {path.string(), split, length - split, length}, {{17, ColumnType::bigint}});
+        rest_metrics = rest_metrics_scan.input_metrics();
+        while (rest_metrics_scan.next()) {
+        }
+    }
+    require(rest_metrics.compressed_bytes > 0 &&
+            first_metrics.selected_rows + rest_metrics.selected_rows == 10000,
+            "Adjacent split metrics must partition all physical rows");
 
     const std::filesystem::path delete_path = "iceberg-position-delete-fixture.parquet";
     query(connection,

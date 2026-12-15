@@ -452,17 +452,30 @@ ScanAggregationPipeline::ScanAggregationPipeline(duckdb_connection connection, c
     struct Prepared {
         duckdb_prepared_statement handle;
         ~Prepared() { duckdb_destroy_prepare(&handle); }
-    } statement{iceberg::prepare_parquet_query(connection, split, input.columns, input.predicate,
-        partitions, input.like, &plan.query)};
+    };
+    iceberg::ParquetInputMetrics metrics;
+    duckdb_prepared_statement handle = iceberg::prepare_parquet_query(
+        connection, split, input.columns, input.predicate, partitions, input.like, &plan.query, &metrics);
+    Prepared statement{handle};
     if (statement.handle) {
         pipeline_.emplace(statement.handle);
     }
+    input_metrics_.compressed_bytes = metrics.compressed_bytes;
+    input_metrics_.selected_rows = metrics.selected_rows;
 }
 
 // 推进扫描聚合 pipeline；没有 pipeline 时表示已经结束。
 ScanAggregationPipeline::Status ScanAggregationPipeline::step()
 {
-    return pipeline_ ? pipeline_->step() : Status::finished;
+    if (!pipeline_) {
+        return Status::finished;
+    }
+    const auto start = std::chrono::steady_clock::now();
+    const auto status = pipeline_->step();
+    const auto elapsed = std::chrono::duration_cast<std::chrono::nanoseconds>(
+        std::chrono::steady_clock::now() - start);
+    input_metrics_.read_ns += static_cast<std::uint64_t>(elapsed.count());
+    return status;
 }
 
 // 按计划输出 Block 布局读取当前聚合 chunk。

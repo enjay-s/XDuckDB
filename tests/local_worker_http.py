@@ -2089,6 +2089,58 @@ def check_broadcast_join_progress(executable, directory):
                 thread.join()
 
 
+def check_node_physical_stats(executable, directory):
+    """在节点模式排空三行 Parquet Task 后，验证完整 TaskInfo 的物理输入统计。"""
+    headers, env = fixture_auth()
+    document = request(directory / "broadcast-http-fixture.parquet")
+    task = "/v1/task/physicalstats.0.0.0"
+    with running_worker(executable, CATALOG, directory,
+                        ("1", "native-physical-stats", "fixture"), env) as (port, _):
+        def call(method, path, body=None):
+            """通过带 fixture 鉴权的节点请求读取结果或 TaskInfo。"""
+            return fetch(port, method, path, body, headers)
+
+        code, _, body = call("POST", task, document)
+        require(code == 200, f"Node-mode physical stats task was not admitted: {body!r}")
+        token = 0
+        deadline = time.monotonic() + 30
+        while time.monotonic() < deadline:
+            code, result_headers, body = call("GET", f"{task}/results/0/{token}")
+            require(code in (200, 204), "Physical stats result read failed")
+            if code == 200:
+                list(rows_in_response(body))
+                token = int(result_headers["x-trino-page-end-sequence-id"])
+                require(call("GET", f"{task}/results/0/{token}/acknowledge")[0] == 200,
+                        "Physical stats page ACK failed")
+            if result_headers["x-trino-buffer-complete"] == "true":
+                break
+            time.sleep(0.01)
+        else:
+            raise RuntimeError("Physical stats task did not complete result production")
+        require(call("DELETE", f"{task}/results/0")[0] == 204, "Physical stats output close failed")
+        deadline = time.monotonic() + 10
+        state = ""
+        while time.monotonic() < deadline:
+            code, _, body = call("GET", task + "/status")
+            state = json.loads(body)["state"] if code == 200 else ""
+            if state == "FINISHED":
+                break
+            time.sleep(0.02)
+        require(state == "FINISHED", f"Physical stats task did not finish: {state}")
+        code, _, body = call("GET", task)
+        require(code == 200, "Terminal full TaskInfo is missing")
+        stats = json.loads(body)["stats"]
+        require(stats["physicalInputDataSize"].endswith("B") and
+                int(stats["physicalInputDataSize"][:-1]) > 0,
+                "Physical input bytes must be derived from selected Parquet column chunks")
+        require(stats["physicalInputPositions"] == 3,
+                "Physical input positions must include all three fixture rows")
+        require(stats["physicalInputReadTime"] != "0s",
+                "Physical input read time must be sampled")
+        require(stats["processedInputDataSize"] == "0B", "Processed input is not yet measured")
+        print("Node TaskInfo physical Parquet metrics: PASS")
+
+
 def main():
     """解析 Worker 可执行文件、fixture 目录和可选 httpfs 路径，依次运行 HTTP、Exchange、内存和生命周期合同检查。"""
     with tempfile.TemporaryDirectory(prefix="local-http-", dir=os.getcwd()) as name:
@@ -2134,6 +2186,7 @@ def main():
             return
         with running_worker(sys.argv[1], CATALOG, name) as (port, _):
             check(port, Path(name) / "http-fixture.parquet")
+        check_node_physical_stats(sys.argv[1], Path(name))
         with running_worker(sys.argv[1], CATALOG, name) as (port, _):
             check_partitioned_task(port, Path(name) / "http-fixture.parquet")
         check_hash_output_capacity(sys.argv[1], Path(name))

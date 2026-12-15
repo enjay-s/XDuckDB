@@ -1,10 +1,12 @@
 #pragma once
 
 #include "engine/query_pipeline.hpp"
+#include "iceberg/parquet_scan.hpp"
 #include "iceberg/parquet_query.hpp"
 #include "plan/fragment.hpp"
 
 #include <functional>
+#include <chrono>
 #include <string_view>
 
 namespace xduckdb::task {
@@ -54,12 +56,15 @@ public:
     Status step();
     // 标记底层 DuckDB 查询是否已经成功提交。
     bool submitted() const { return pipeline_.has_value(); }
+    // 返回聚合下推扫描选中 row group 和列的 footer 物理输入指标。
+    iceberg::ParquetInputMetrics input_metrics() const { return input_metrics_; }
     // 读取当前输出 chunk，字符串视图在下一次 step 或销毁前有效。
     iceberg::ProjectedRows output() const;
 
 private:
     const ScanAggregationPlan& plan_;
     std::optional<engine::QueryPipeline> pipeline_;
+    iceberg::ParquetInputMetrics input_metrics_;
 };
 
 }
