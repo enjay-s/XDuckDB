@@ -131,11 +131,13 @@ HTTP 线程完成新 Task 的登记或已有 Task 的输入更新，然后把 Ta
 ```sh
 python3 -m unittest tests.contract_comment_audit_test tests.comment_token_audit_test
 python3 -m unittest tests.header_contract_audit_test
+python3 -m unittest tests.configuration_contract_audit_test
 python3 -m unittest tests.workflow_command_audit_test
 python3 -m unittest tests.docs_contract_audit_test
 python3 -m unittest tests.doc_freshness_audit_test
 python3 tests/contract_comment_audit.py
 python3 tests/header_contract_audit.py
+python3 tests/configuration_contract_audit.py
 python3 tests/comment_token_audit.py src src
 python3 tests/workflow_command_audit.py
 python3 tests/docs_contract_audit.py

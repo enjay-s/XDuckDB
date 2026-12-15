@@ -80,6 +80,15 @@ HTTP 线程池固定 8 个线程，任务队列容量 32。最多 4 个请求可
 
 `XDUCKDB_NATIVE_PORT` 和 `XDUCKDB_JAVA_PORT` 同样是 Compose 主机端口映射变量，分别映射到本地 Coordinator 和 Java Reference 端口，不进入 Worker 进程配置。
 
+Compose 演示还使用以下夹具变量。它们由 `deploy/native-iceberg/compose.yaml`、`deploy/native-iceberg/run_demo.py` 或 Java Reference Runner 消费，只存在于隔离测试网络和本地演示环境。
+
+| 环境变量 | 消费者 | 边界和语义 |
+|---|---|---|
+| `XDUCKDB_FIXTURE_WRITE_SECRET` | SeaweedFS 写入凭据和 Trino Catalog 配置 | 必填；通过 `XDUCKDB_CATALOG_SECRET` 注入 Coordinator 的 Iceberg 配置，不写入镜像或文档默认值。 |
+| `XDUCKDB_FIXTURE_READ_SECRET` | Native Worker 的 `AWS_SECRET_ACCESS_KEY` | 必填；只授予测试桶读取权限，Runner 会把它加入日志脱敏集合。 |
+| `XDUCKDB_FIXTURE_S3_CONFIG` | SeaweedFS S3 配置文件挂载路径 | 必填；指向由 Runner 生成的只读 JSON 配置，包含夹具访问身份和桶映射。 |
+| `XDUCKDB_CATALOG_SECRET` | Compose 中的 Trino Coordinator | 由 `XDUCKDB_FIXTURE_WRITE_SECRET` 插值得到，供 `iceberg.properties` 的 `${ENV:...}` 解析。 |
+
 ## 执行开关
 
 布尔变量只接受未设置/空、`false` 或 `true`；其他值会导致启动失败。
@@ -107,6 +116,18 @@ HTTP 线程池固定 8 个线程，任务队列容量 32。最多 4 个请求可
 | `XDUCKDB_S3_USE_SSL` | 空、`true` 或 `false`。 |
 
 凭据只从部署环境或受控 secret 注入，不写入仓内配置、日志或文档。
+
+## 测试、夹具和诊断变量
+
+以下变量只服务于 `deploy/java-reference/`、`deploy/native-iceberg/` 和测试诊断脚本，不是生产 Worker 的启动配置。生产部署应使用云凭据、secret manager 或受控挂载，不应复用这些夹具变量。
+
+| 环境变量 | 消费者 | 边界和语义 |
+|---|---|---|
+| `XDUCKDB_CATALOG_ACCESS_KEY` | `run_local_iceberg.py` 生成 Trino Catalog 配置 | Java Reference 写入身份；与 `XDUCKDB_CATALOG_SECRET_KEY` 成对使用，只进入临时 Catalog 配置。 |
+| `XDUCKDB_CATALOG_SECRET_KEY` | `run_local_iceberg.py` 生成 Trino Catalog 配置 | Java Reference 写入密钥；不得提交到日志或长期证据。 |
+| `XDUCKDB_FIXTURE_CA` | Java/网络 Runner 和 TLS 负向测试 | 指向临时生成的测试 CA PEM，用于验证 HTTPS 成功路径和不可信证书拒绝路径。 |
+| `XDUCKDB_FIXTURE_STREAM_SECRET` | 脱敏合同测试 | 仅用于构造动态日志密钥，验证流式脱敏器按运行时密钥替换输出。 |
+| `XDUCKDB_REDACTION_HANDSHAKE` | `run_demo.py` 和 CI 日志过滤器 | 设为 `1` 时输出一次 base64 握手；握手不是加密，只用于同一 CI 管道内识别后续动态密钥。 |
 
 ## 启动失败语义
 

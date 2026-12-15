@@ -37,12 +37,14 @@ jobs:
           PYTHONDONTWRITEBYTECODE=1 python3 -m unittest tests.comment_token_audit_test
           PYTHONDONTWRITEBYTECODE=1 python3 -m unittest tests.contract_comment_audit_test
           PYTHONDONTWRITEBYTECODE=1 python3 -m unittest tests.header_contract_audit_test
+          PYTHONDONTWRITEBYTECODE=1 python3 -m unittest tests.configuration_contract_audit_test
           PYTHONDONTWRITEBYTECODE=1 python3 -m unittest tests.workflow_command_audit_test
           PYTHONDONTWRITEBYTECODE=1 python3 -m unittest tests.docs_contract_audit_test
           PYTHONDONTWRITEBYTECODE=1 python3 -m unittest tests.doc_freshness_audit_test
           PYTHONDONTWRITEBYTECODE=1 python3 -m unittest tests.python_docstring_audit_test
           PYTHONDONTWRITEBYTECODE=1 python3 tests/contract_comment_audit.py
           PYTHONDONTWRITEBYTECODE=1 python3 tests/header_contract_audit.py
+          PYTHONDONTWRITEBYTECODE=1 python3 tests/configuration_contract_audit.py
           PYTHONDONTWRITEBYTECODE=1 python3 tests/comment_token_audit.py src src
           PYTHONDONTWRITEBYTECODE=1 python3 tests/workflow_command_audit.py
           PYTHONDONTWRITEBYTECODE=1 python3 tests/docs_contract_audit.py

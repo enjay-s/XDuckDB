@@ -45,6 +45,8 @@ ctest --test-dir build/release --output-on-failure --parallel 1
 
 ```sh
 python3 -m unittest discover -s tests -p '*_test.py'
+python3 -m unittest tests.configuration_contract_audit_test
+python3 tests/configuration_contract_audit.py
 python3 tests/contract_comment_audit.py
 python3 tests/header_contract_audit.py
 python3 tests/docs_contract_audit.py

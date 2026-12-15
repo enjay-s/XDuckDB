@@ -46,6 +46,8 @@ python3 -m unittest tests.contract_comment_audit_test
 python3 tests/contract_comment_audit.py
 python3 -m unittest tests.header_contract_audit_test
 python3 tests/header_contract_audit.py
+python3 -m unittest tests.configuration_contract_audit_test
+python3 tests/configuration_contract_audit.py
 python3 -m unittest tests.workflow_command_audit_test
 python3 tests/workflow_command_audit.py
 python3 -m unittest tests.docs_contract_audit_test
@@ -79,6 +81,14 @@ JWT 校验、Exchange peer 白名单、Direct Exchange、Task 状态机、Split 
 `if/for/while` 和控制语句不会被误判为原型。新增风险原型时必须在同一变更中补直接合同，或让类型
 注释明确覆盖特殊成员的所有权和删除语义。
 
+[`tests/configuration_contract_audit.py`](../tests/configuration_contract_audit.py) 从
+`src/server/main.cpp` 提取 Worker 进程直接读取的 `XDUCKDB_*` 变量，并核对
+[配置参考](configuration.md) 的节点、内存、Exchange、停机、执行开关和 S3 章节。它另外固定
+Compose 编排变量与测试/诊断专属变量的文档归属；共享变量只在最接近的 owner 章节计数，
+当前基线为进程 27 个、Compose 专属编排/夹具 8 个、测试和诊断 Runner 专属 4 个。
+该 Gate 防止新增启动参数或夹具变量只改代码、不改 canonical 配置说明，
+但不验证变量取值边界、真实部署或 secret 管理。
+
 文档合同检查使用
 [`tests/docs_contract_audit.py`](../tests/docs_contract_audit.py)，校验仓内全部根 Markdown 和
 `docs/**/*.md` 的相对链接、页内与跨文件锚点、根 Markdown H1、`docs/README.md` 页面索引、
@@ -94,7 +104,8 @@ CI 的 `核对注释 token 审计工具` 步骤还运行
 直接解析 `.github/workflows/build.yml` 中由 `python3` 启动的 `tests/*.py` 命令，确认脚本路径
 真实存在，并拒绝 `tests.contract_comment_audit.py` 这类把目录分隔符写成点号的命令。
 CI 同时运行 Python docstring 审计器及其单测，防止测试和部署 helper 退化为不可恢复的命名代码。
-结构性头文件合同审计继续覆盖关键词目录之外的新增高风险原型，Python docstring Gate 则覆盖
+结构性头文件合同审计继续覆盖关键词目录之外的新增高风险原型，配置合同 Gate 覆盖环境变量文档漂移，
+Python docstring Gate 则覆盖
 测试和部署 helper 的生命周期、副作用与失败语义。
 CI 还运行文档新鲜度审计及其单测，防止能力矩阵和第三方声明把历史 CI 身份误写成当前身份。
 
