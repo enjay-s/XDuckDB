@@ -1,15 +1,137 @@
 {
   "schema": "xduckdb.dependency-manifest/v1",
-  "generated_at": "2026-12-16T07:05:00+08:00",
+  "generated_at": "2026-12-16T07:46:13+08:00",
   "status": "partial_direct_dependency_manifest",
   "scope": "Direct source, container, Compose, and CI/test dependencies visible in the repository at the review baseline. This is not a complete SBOM and does not enumerate all transitive packages.",
   "review_baseline": {
     "xduckdb_commit": "82cec68ecef6d3be9b6b829a154fc31ed6edb197",
-    "review_baseline_note": "当前最新已读回并通过 Run223 四件 Artifact 严格语义校验的代码身份是 6c205861526f545832879b78b967b6910bbc0305；Run222/964192e、Run209/5eabbea、Run208/e8d506c、Run191/aeb20ac、Run190/e78510c、Run189/2482cce、Run188/8e45279 与 Run182/769db7b 为相邻或历史严格闭合基线。review_baseline.xduckdb_commit 继续固定 82cec68ecef6d3be9b6b829a154fc31ed6edb197，以保持 direct-dependencies.spdx.json namespace 和 R56 供应链种子合同不变。Run194、Run197、Run198、Run199、Run200、Run204 是供应链和材料传输硬化链上的历史失败 SHA，已由后续成功运行覆盖；Run200 完整失败日志匿名不可得，精确根因保持 BLOCKED_MISSING_FAILED_STEP_LOG。Run223 后的 canonical 文档提交会产生新 SHA 和新 Run；Run223 结论只绑定 6c20586，不覆盖新文档提交。82cec68 是 R56 供应链人工核对和 SPDX namespace 历史基线，不是当前代码身份。不能把 R56 依赖审计、旧 Run 或当前 Run 的证据互相迁移。SeaweedFS 4.57 pin 已由 debdbb36af26c63701809694ecd47d92bb9a8238 落地并包含在当前 HEAD 中。",
+    "review_baseline_note": "当前最新已读回并通过 Run224 四件 Artifact 严格语义校验的代码身份是 39694cdca00f6fdfa71809791211d6e7332a0b94；Run223/6c20586、Run222/964192e、Run209/5eabbea、Run208/e8d506c、Run191/aeb20ac、Run190/e78510c、Run189/2482cce、Run188/8e45279 与 Run182/769db7b 为相邻或历史严格闭合基线。review_baseline.xduckdb_commit 继续固定 82cec68ecef6d3be9b6b829a154fc31ed6edb197，以保持 direct-dependencies.spdx.json namespace 和 R56 供应链种子合同不变。Run194、Run197、Run198、Run199、Run200、Run204 是供应链和材料传输硬化链上的历史失败 SHA，已由后续成功运行覆盖；Run200 完整失败日志匿名不可得，精确根因保持 BLOCKED_MISSING_FAILED_STEP_LOG。本次 Run224 文档清单提交会产生新 SHA 和新 Run；Run224 结论只绑定 39694cd，不覆盖新文档提交。82cec68 是 R56 供应链人工核对和 SPDX namespace 历史基线，不是当前代码身份。不能把 R56 依赖审计、旧 Run 或当前 Run 的证据互相迁移。SeaweedFS 4.57 pin 已由 debdbb36af26c63701809694ecd47d92bb9a8238 落地并包含在当前 HEAD 中。",
     "trino_commit": "e2d50bb733e193607c44be84ad80ce2430ba1d01",
     "duckdb_commit": "d54cbbe3df17e8e5ce68312f483b4155836112aa"
   },
   "current_verified_baseline": {
+    "xduckdb_commit": "39694cdca00f6fdfa71809791211d6e7332a0b94",
+    "run_id": 49670176432,
+    "run_number": 224,
+    "run_conclusion": "success_html_terminal_five_jobs_and_four_artifact_semantic_recheck",
+    "platform_readback_cst": "2026-12-16T07:40:45+08:00",
+    "semantic_captured_at_cst": "2026-12-16T07:38:14+08:00",
+    "total_duration": "29m 15s",
+    "job_durations": {
+      "supply-chain": "23s",
+      "test": "29m 11s",
+      "native-compose": "20m 33s",
+      "final-image-supply-chain": "25m 17s",
+      "java-reference": "1m 15s"
+    },
+    "artifact_digest_content_verified": true,
+    "semantic_recheck": "RUN224_PASS_ARTIFACT_SEMANTIC_SCOPE",
+    "reference_query_id": "20261215_230658_00005_qafx3",
+    "artifact_ids": {
+      "trino-484-iceberg-reference": 16941151218,
+      "trino-484-xduckdb-final-image-supply-chain": 16942943436,
+      "trino-484-xduckdb-iceberg": 16943281539,
+      "trino-484-xduckdb-native-compose": 16943010833
+    },
+    "artifact_sha256": {
+      "reference": "baeda00b6b10c756311ad08820138a42965f6573adb332a6d290ec79b10fa756",
+      "final_image_supply_chain": "4bbba84c21079eb6256f9c96e0b9ed96777dd1c0011096b06a9c6cdb75f4cf7c",
+      "main_test": "a65546f4e3972e0b7d8de2a625d46af78df57066fae14dc8907f2d8b9c3c9ee2",
+      "native_compose": "e1a601d327e00737423f64ed25384a47afae72e984748ddde9a84ad84dd714be"
+    },
+    "final_image_identity": {
+      "image_id": "sha256:4aba4f473e76ed86944032ce1b72a7ea4d6e65c47219c42e675b335790d14b8b",
+      "image_tar_sha256": "417aeee14518d4593e8eb5c3727ee16fc8c20aec6a7eedc4d389c285b1fe7b6c",
+      "grype_version": "0.97.1",
+      "grype_matches": 65,
+      "grype_medium": 56,
+      "grype_low": 7,
+      "grype_negligible": 2,
+      "grype_critical_high_extraction": "ZERO_CRITICAL_HIGH_IN_RUN224_ACCEPTANCE_FIELDS",
+      "fix_state_counts": {
+        "not-fixed": 48,
+        "wont-fix": 17
+      }
+    },
+    "runtime_fingerprints": {
+      "/usr/local/bin/xduckdb-local-worker": "d4bfdd68d0079746c599b99eb86098f1f888b5aa4232ee117e92a8f13b7e0ac7",
+      "/usr/local/lib/libduckdb.so": "04ca90d6aeb04f1705a3e96c13f687a82d601b10e5cfa3272b301d7aeea65aae",
+      "/usr/local/lib/httpfs.duckdb_extension": "77e6c429aa04f25da7962572f12b19113e0ce46080fa1365ad66017aadcdb68d"
+    },
+    "spdx_summary": {
+      "spdx_version": "SPDX-2.3",
+      "raw_packages": 95,
+      "raw_files": 3847,
+      "raw_relationships": 2915,
+      "raw_noassertion_license_packages": 84,
+      "enriched_packages": 98,
+      "enriched_files": 3847,
+      "enriched_relationships": 2921,
+      "runtime_owner_bindings": "3/3"
+    },
+    "build_provenance": "NOT_AUTHENTICATED",
+    "legal_acceptance": "NOT_ASSESSED",
+    "artifact_payload_scan": "RUN224_FOUR_ARTIFACT_STRICT_SEMANTIC_RECHECK_PASS_LIMITED_SCOPE",
+    "local_gates": "RUN224_39694CD_224_PRODUCT_PYTHON_TESTS_OK_CONTRACT_AUDITS_OK",
+    "final_image_sbom_grype": "RUN224_PASS_LIMITED_SCOPE_RUNTIME_OWNER_3_OF_3_MEDIUM_LOW_REMAIN_RAW_LICENSE_GATE_FAIL",
+    "enterprise_overall": "PARTIAL_NO_GO",
+    "semantic_scope_summary": {
+      "tpch_tiny_pass": 22,
+      "tpch_sf1_pass": 22,
+      "sf1_concurrent_pass": 32,
+      "jdbc_row_multiset_comparisons": 39,
+      "jdbc_row_mismatches": 0,
+      "s3_row_multiset_comparisons": 40,
+      "s3_row_mismatches": 0,
+      "differential_task_total_finished": 138,
+      "native_compose_tpch_pass": 22,
+      "native_compose_row_multiset_comparisons": 15,
+      "reference_rows_equal": true
+    },
+    "worker_loss": {
+      "original_query_id": "20261215_232854_00041_ysr3d",
+      "original_error": "TOO_MANY_REQUESTS_FAILED",
+      "failure_seconds": 10.406,
+      "recovered_query_id": "20261215_232919_00071_ysr3d",
+      "recovered_task_states": {
+        "FINISHED": 6
+      },
+      "recovered_rows": 6
+    },
+    "github_history": {
+      "total_runs": 224,
+      "success_runs": 200,
+      "failure_runs": 24,
+      "complete_failure_runs": 24,
+      "latest_failed_run": 204,
+      "latest_failed_commit": "40ed39c85c269cbfd573b0bd3afaec94a201adae",
+      "latest_consecutive_success_runs": [
+        205,
+        206,
+        207,
+        208,
+        209,
+        210,
+        211,
+        212,
+        213,
+        214,
+        215,
+        216,
+        217,
+        218,
+        219,
+        220,
+        221,
+        222,
+        223,
+        224
+      ],
+      "note": "2026-12-16 07:45 CST 公开 Actions React payload 读回 totalCount=224；筛选页可见21条失败Run，Run12/Run75/Run200由历史详情补证，完整口径24个失败Run；Run205-Run224连续成功。"
+    },
+    "terminal_captured_at_cst": "2026-12-16T07:36:30+08:00"
+  },
+  "run223_verified_baseline": {
     "xduckdb_commit": "6c205861526f545832879b78b967b6910bbc0305",
     "run_id": 49662521597,
     "run_number": 223,
