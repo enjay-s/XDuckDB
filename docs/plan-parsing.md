@@ -69,6 +69,10 @@ DuckWorker 参考 Trino 计划解析中常见的 PlanNode、Expression、Functio
 
 这个结构使新增能力可以沿“真实计划样本 -> 签名绑定 -> 执行合同 -> Page 对照”扩展，而不是只增加一个按名称分发的 Parser。
 
+关键入口由 [`tests/docs_contract_audit.py`](../tests/docs_contract_audit.py) 的计划符号合同固定。
+合同同时检查源码定义片段和本文或 [计划分类与扩展地图](plan-categories.md) 中的引用，避免函数改名后文档仍指向旧入口。
+该 Gate 是有限文本合同，不替代 C++ 编译、真实 Fragment 回放或 Trino 差分。
+
 ## 函数级入口索引
 
 下表把分类目录映射到当前代码中的真实入口。新增能力时应先改对应层，再让执行层消费长期计划模型。

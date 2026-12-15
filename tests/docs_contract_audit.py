@@ -34,6 +34,16 @@ class RouteContract:
     source_fragment: str
 
 
+@dataclass(frozen=True)
+class PlanSymbolContract:
+    """保存计划文档符号、源码定义位置和必须引用它的文档。"""
+
+    symbol: str
+    source_path: str
+    source_fragment: str
+    doc_paths: tuple[str, ...]
+
+
 ROUTE_CONTRACTS = (
     RouteContract("GET", "/v1/info", 'server.Get("/v1/info"'),
     RouteContract("GET", "/v1/memory", 'server.Get("/v1/memory"'),
@@ -104,6 +114,81 @@ PATH_SUFFIXES = (
     ".yml",
     ".yaml",
     ".sh",
+)
+
+PLAN_SYMBOL_CONTRACTS = (
+    PlanSymbolContract(
+        "decode_iceberg_task_update",
+        "src/protocol/task_update.cpp",
+        "TaskUpdate decode_iceberg_task_update(",
+        ("docs/plan-parsing.md",),
+    ),
+    PlanSymbolContract(
+        "decode_bigint_scan_plan",
+        "src/plan/fragment.cpp",
+        "BigintScanPlan decode_bigint_scan_plan(",
+        ("docs/plan-parsing.md", "docs/plan-categories.md"),
+    ),
+    PlanSymbolContract(
+        "decode_expression",
+        "src/plan/expression/parser.cpp",
+        "ScalarExpression decode_expression(",
+        ("docs/plan-parsing.md", "docs/plan-categories.md"),
+    ),
+    PlanSymbolContract(
+        "decode_scalar_call",
+        "src/plan/function/scalar.cpp",
+        "ScalarExpression decode_scalar_call(",
+        ("docs/plan-parsing.md", "docs/plan-categories.md"),
+    ),
+    PlanSymbolContract(
+        "aggregate_call",
+        "src/plan/function/aggregate.cpp",
+        "AggregateCall aggregate_call(",
+        ("docs/plan-parsing.md", "docs/plan-categories.md"),
+    ),
+    PlanSymbolContract(
+        "aggregate_output_type",
+        "src/plan/function/aggregate.cpp",
+        "std::string_view aggregate_output_type(",
+        ("docs/plan-parsing.md", "docs/plan-categories.md"),
+    ),
+    PlanSymbolContract(
+        "bind_binary_operator",
+        "src/plan/operator/binary.cpp",
+        "ScalarExpression bind_binary_operator(",
+        ("docs/plan-parsing.md", "docs/plan-categories.md"),
+    ),
+    PlanSymbolContract(
+        "scan_column_comparison",
+        "src/plan/operator/binary.cpp",
+        "std::optional<SymbolComparison> scan_column_comparison(",
+        ("docs/plan-parsing.md", "docs/plan-categories.md"),
+    ),
+    PlanSymbolContract(
+        "scan_type",
+        "src/plan/type/mapping.cpp",
+        "iceberg::ColumnProjection scan_type(",
+        ("docs/plan-parsing.md", "docs/plan-categories.md"),
+    ),
+    PlanSymbolContract(
+        "block_type",
+        "src/plan/type/mapping.cpp",
+        "BlockType block_type(",
+        ("docs/plan-parsing.md", "docs/plan-categories.md"),
+    ),
+    PlanSymbolContract(
+        "bind_join",
+        "src/plan/node/join.cpp",
+        "void bind_join(",
+        ("docs/plan-parsing.md", "docs/plan-categories.md"),
+    ),
+    PlanSymbolContract(
+        "bind_window",
+        "src/plan/node/window.cpp",
+        "std::optional<BigintScanPlan> bind_window(",
+        ("docs/plan-parsing.md", "docs/plan-categories.md"),
+    ),
 )
 
 
@@ -342,6 +427,55 @@ def audit_external_client_contracts(repo_root: Path = DEFAULT_REPO_ROOT) -> list
     return failures
 
 
+def audit_plan_symbol_contracts(
+    repo_root: Path = DEFAULT_REPO_ROOT,
+) -> tuple[list[str], int]:
+    """确认计划分类文档中的关键符号仍有源码定义和文档引用。
+
+    该审计只核对显式维护的有限合同，不解析完整 C++ 语法。它用于阻止文档中的
+    函数名、文件锚点和真实绑定入口漂移；SQL 函数名和同名 DuckDB 内置函数不
+    应加入此合同。
+    """
+    failures: list[str] = []
+    checked_count = 0
+    source_cache: dict[Path, str] = {}
+    doc_cache: dict[Path, str] = {}
+
+    for contract in PLAN_SYMBOL_CONTRACTS:
+        source_path = repo_root / contract.source_path
+        if not source_path.is_file():
+            failures.append(
+                f"plan symbol {contract.symbol}: missing source {contract.source_path}"
+            )
+            continue
+        if source_path not in source_cache:
+            source_cache[source_path] = source_path.read_text(encoding="utf-8")
+        source_text = source_cache[source_path]
+        if contract.source_fragment not in source_text:
+            failures.append(
+                f"plan symbol {contract.symbol}: source definition fragment not found in "
+                f"{contract.source_path}: {contract.source_fragment}"
+            )
+
+        for doc_path in contract.doc_paths:
+            markdown_path = repo_root / doc_path
+            if not markdown_path.is_file():
+                failures.append(
+                    f"plan symbol {contract.symbol}: missing doc {doc_path}"
+                )
+                continue
+            if markdown_path not in doc_cache:
+                doc_cache[markdown_path] = markdown_path.read_text(encoding="utf-8")
+            doc_text = doc_cache[markdown_path]
+            checked_count += 1
+            if contract.symbol not in doc_text:
+                failures.append(
+                    f"plan symbol {contract.symbol}: missing reference in {doc_path}"
+                )
+
+    return failures, checked_count
+
+
 def audit_svg_contracts(repo_root: Path = DEFAULT_REPO_ROOT) -> tuple[list[str], int]:
     """检查仓内 SVG 的可访问元数据、主题色和自包含边界。
 
@@ -391,6 +525,7 @@ def main(argv: list[str] | None = None) -> int:
     anchor_failures, anchor_count = audit_anchor_links(repo_root)
     structure_failures = audit_markdown_structure(repo_root)
     inline_path_failures, inline_path_count = audit_inline_source_paths(repo_root)
+    plan_symbol_failures, plan_symbol_count = audit_plan_symbol_contracts(repo_root)
     svg_failures, svg_count = audit_svg_contracts(repo_root)
     failures = (
         link_failures
@@ -399,6 +534,7 @@ def main(argv: list[str] | None = None) -> int:
         + inline_path_failures
         + audit_api_routes(repo_root)
         + audit_external_client_contracts(repo_root)
+        + plan_symbol_failures
         + svg_failures
     )
     if failures:
@@ -418,6 +554,7 @@ def main(argv: list[str] | None = None) -> int:
         f"relative_links={relative_link_count}",
         f"anchor_links={anchor_count}",
         f"inline_source_paths={inline_path_count}",
+        f"plan_symbol_contracts={plan_symbol_count}",
         f"routes={len(ROUTE_CONTRACTS)}",
         f"svg={svg_count}",
     )

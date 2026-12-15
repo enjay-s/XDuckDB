@@ -96,6 +96,11 @@ Markdown 反引号中的仓库源码路径、`docs/api.md` 与
 `local_worker.cpp` 的 Trino 路由表、两个出站 HTTP client 入口的文档锚点，以及
 `docs/assets/*.svg` 的 `viewBox`、`title`、`desc`、主题色数量和自包含边界。该检查只证明
 文档、路由和图形合同没有明显漂移，不替代真实 HTTP 回放、Trino 端到端验证或视觉三视口语义验收。
+同一审计还维护 12 个计划绑定符号合同，覆盖 TaskUpdate 解码、Fragment 总绑定、表达式、
+标量/聚合函数、二元运算符、类型映射、Join 和 Window。每个合同同时固定源码定义片段，以及
+`plan-parsing.md` 或 `plan-categories.md` 中的引用；函数改名、文档入口删除或源码锚点漂移会
+直接失败。该 Gate 只做显式符号和文本锚点核对，不解析完整 C++ AST，也不把 SQL 函数名当作
+C++ 符号。
 [`tests/doc_freshness_audit.py`](../tests/doc_freshness_audit.py) 阻止非 canonical 文档把旧 SHA 或
 旧 Run 写成“当前远端 HEAD”；历史证据必须显式标注历史基线，并指向发布准出和供应链两个实时身份 owner。
 

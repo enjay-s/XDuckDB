@@ -191,6 +191,12 @@ class DocsContractAuditTest(unittest.TestCase):
         self.assertEqual(audit.audit_external_client_contracts(), [])
         self.assertEqual(audit.audit_anchor_links()[0], [])
         self.assertEqual(audit.audit_markdown_structure(), [])
+        plan_failures, plan_count = audit.audit_plan_symbol_contracts()
+        self.assertEqual(plan_failures, [])
+        expected_plan_count = sum(
+            len(contract.doc_paths) for contract in audit.PLAN_SYMBOL_CONTRACTS
+        )
+        self.assertEqual(plan_count, expected_plan_count)
 
     def test_svg_contract_accepts_accessible_self_contained_diagram(self) -> None:
         """验证包含元数据和足够主题色的自包含 SVG 被接受。"""
@@ -233,6 +239,71 @@ class DocsContractAuditTest(unittest.TestCase):
             self.assertTrue(any("missing <desc>" in item for item in failures))
             self.assertTrue(any("theme colors" in item for item in failures))
             self.assertTrue(any("active or external SVG content" in item for item in failures))
+
+    def test_plan_symbol_contract_accepts_matching_source_and_docs(self) -> None:
+        """验证计划符号合同能接受源码定义和两份文档引用都存在的仓库。"""
+        contract = audit.PlanSymbolContract(
+            symbol="example_plan_binding",
+            source_path="src/plan/example.cpp",
+            source_fragment="void example_plan_binding(",
+            doc_paths=("docs/plan-parsing.md", "docs/plan-categories.md"),
+        )
+        original_contracts = audit.PLAN_SYMBOL_CONTRACTS
+        audit.PLAN_SYMBOL_CONTRACTS = (contract,)
+        try:
+            with tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                source = root / "src" / "plan"
+                docs = root / "docs"
+                source.mkdir(parents=True)
+                docs.mkdir(parents=True)
+                (source / "example.cpp").write_text(
+                    "void example_plan_binding() {}\n", encoding="utf-8"
+                )
+                (docs / "plan-parsing.md").write_text(
+                    "# Plan\n\n`example_plan_binding()`\n", encoding="utf-8"
+                )
+                (docs / "plan-categories.md").write_text(
+                    "# Categories\n\n`example_plan_binding()`\n", encoding="utf-8"
+                )
+
+                failures, checked_count = audit.audit_plan_symbol_contracts(root)
+
+                self.assertEqual(failures, [])
+                self.assertEqual(checked_count, 2)
+        finally:
+            audit.PLAN_SYMBOL_CONTRACTS = original_contracts
+
+    def test_plan_symbol_contract_reports_drift_and_missing_source(self) -> None:
+        """验证源码片段缺失或文档不再引用符号时会报告漂移。"""
+        contract = audit.PlanSymbolContract(
+            symbol="example_plan_binding",
+            source_path="src/plan/example.cpp",
+            source_fragment="void renamed_example_binding(",
+            doc_paths=("docs/plan-parsing.md",),
+        )
+        original_contracts = audit.PLAN_SYMBOL_CONTRACTS
+        audit.PLAN_SYMBOL_CONTRACTS = (contract,)
+        try:
+            with tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                source = root / "src" / "plan"
+                docs = root / "docs"
+                source.mkdir(parents=True)
+                docs.mkdir(parents=True)
+                (source / "example.cpp").write_text(
+                    "void example_plan_binding() {}\n", encoding="utf-8"
+                )
+                (docs / "plan-parsing.md").write_text("# Plan\n\n无关说明\n", encoding="utf-8")
+
+                failures, checked_count = audit.audit_plan_symbol_contracts(root)
+
+                self.assertEqual(checked_count, 1)
+                self.assertEqual(len(failures), 2)
+                self.assertTrue(any("source definition fragment not found" in item for item in failures))
+                self.assertTrue(any("missing reference in docs/plan-parsing.md" in item for item in failures))
+        finally:
+            audit.PLAN_SYMBOL_CONTRACTS = original_contracts
 
 
 if __name__ == "__main__":
