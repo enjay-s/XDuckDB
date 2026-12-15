@@ -303,11 +303,12 @@ def validate_dockerfile_material_transport(raw):
 
 
 def validate_dockerfile_arg_scope(raw):
-    """校验每个构建阶段使用的变量都已在该阶段声明 ARG。
+    """按 Dockerfile stage 继承规则校验变量引用。
 
-    Docker 的 ARG 不会从基础阶段自动继承；此检查把 CI 构建阶段的作用域错误
-    提前到材料测量 Gate，避免空字符串直到整数合同或编译命令才暴露。RUN 内
-    由 shell 循环或赋值产生的局部变量不属于 Docker ARG。
+    首个 ``FROM`` 之前的全局 ARG 不会自动进入构建阶段；在基础 stage 内声明的
+    ARG/ENV 会被以该 stage 为基础的后续 stage 继承，无关 stage 不能访问。
+    此检查把未定义变量提前到材料测量 Gate，避免空字符串直到整数合同或编译
+    命令才暴露。RUN 内由 shell 循环或赋值产生的局部变量不属于 Docker ARG。
     """
     require(len(raw) <= MAX_JSON, "dockerfile_budget")
     text = raw.decode("utf-8")
@@ -323,25 +324,38 @@ def validate_dockerfile_arg_scope(raw):
     require(not continuation, "invalid_dockerfile_continuation")
 
     stage_args = set()
+    declared_stages = {}
+    current_stage = None
     for instruction in instructions:
         if not instruction or instruction.startswith("#"):
             continue
         keyword, _, body = instruction.partition(" ")
         keyword = keyword.upper()
         if keyword == "FROM":
-            stage_args = set()
+            tokens = [token for token in body.split() if not token.startswith("--")]
+            base_stage = tokens[0] if tokens else ""
+            stage_name = base_stage
+            if len(tokens) >= 3 and tokens[1].upper() == "AS":
+                stage_name = tokens[2]
+            stage_args = set(declared_stages.get(base_stage, set()))
+            current_stage = stage_name
+            declared_stages[stage_name] = set(stage_args)
             continue
         if keyword == "ARG":
             for declaration in body.split():
                 name = declaration.split("=", 1)[0]
                 require(re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name), "invalid_docker_arg")
                 stage_args.add(name)
+                if current_stage is not None:
+                    declared_stages[current_stage].add(name)
             continue
         if keyword == "ENV":
             for declaration in body.split():
                 name = declaration.split("=", 1)[0]
                 require(re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name), "invalid_docker_env")
                 stage_args.add(name)
+                if current_stage is not None:
+                    declared_stages[current_stage].add(name)
             continue
 
         shell_locals = set()

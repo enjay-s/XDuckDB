@@ -437,8 +437,8 @@ class MaterialProducerTest(unittest.TestCase):
             b"COPY build-context/source-snapshot.json /build-context/source-snapshot.json\n"
             b"RUN python3 measure --snapshot /build-context/source-snapshot.json\n")
 
-    def test_docker_arg_scope_requires_redeclaration_in_each_stage(self):
-        """ARG 不跨 FROM 继承；后续阶段使用前必须重新声明。"""
+    def test_docker_arg_scope_allows_inheritance_from_base_stage(self):
+        """基础 stage 的 ARG 可被子 stage 继承，重复声明也继续有效。"""
         valid = b"""
 FROM base AS build
 ARG BUILD_JOBS=2
@@ -449,10 +449,44 @@ ARG BUILD_JOBS=2
 RUN echo "$BUILD_JOBS"
 """
         producer.validate_dockerfile_arg_scope(valid)
-        invalid = valid.replace(b"FROM build AS materials\nARG BUILD_JOBS=2\n",
-                                b"FROM build AS materials\n")
+        # 只删除子 stage 的重复声明，保留基础 stage 声明，验证继承即可。
+        inherited = valid.replace(
+            b"FROM build AS materials\nARG BUILD_JOBS=2\n",
+            b"FROM build AS materials\n")
+        producer.validate_dockerfile_arg_scope(inherited)
+
+    def test_docker_arg_scope_rejects_unrelated_and_global_args(self):
+        """无关 stage 与首个 FROM 前的全局 ARG 不能直接用于构建指令。"""
+        unrelated = b"""
+FROM base AS build
+ARG BUILD_JOBS=2
+RUN echo "$BUILD_JOBS"
+
+FROM other AS materials
+RUN echo "$BUILD_JOBS"
+"""
         with self.assertRaisesRegex(producer.MaterialError, "docker_arg_scope_missing"):
-            producer.validate_dockerfile_arg_scope(invalid)
+            producer.validate_dockerfile_arg_scope(unrelated)
+
+        global_arg = b"""
+ARG BUILD_JOBS=2
+FROM base AS build
+RUN echo "$BUILD_JOBS"
+"""
+        with self.assertRaisesRegex(producer.MaterialError, "docker_arg_scope_missing"):
+            producer.validate_dockerfile_arg_scope(global_arg)
+
+    def test_docker_env_scope_is_inherited_from_base_stage(self):
+        """基础 stage 的 ENV 与 ARG 一样会被后续子 stage 继承。"""
+        valid = b"""
+FROM base AS build
+ENV XDUCKDB_MODE=release
+RUN echo "$XDUCKDB_MODE"
+
+FROM build AS materials
+RUN echo "$XDUCKDB_MODE"
+"""
+        producer.validate_dockerfile_arg_scope(valid)
 
     def test_docker_arg_scope_rejects_unknown_declaration_shape(self):
         """异常 ARG 名称不能被当成有效作用域声明。"""
