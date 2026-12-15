@@ -295,16 +295,16 @@ jobs:
           OUT_DIR: test/localrun/ci-final-image-supply-chain
         run: |
           set -euo pipefail
-          mkdir -p "$OUT_DIR"
+          mkdir -p "$OUT_DIR" build-context
           for mode in --dry-run --apply; do
             PYTHONDONTWRITEBYTECODE=1 python3 tests/runtime_build_materials.py snapshot \
               --repository . --commit "$GITHUB_SHA" \
               --output-dir "$OUT_DIR/source-input" "$mode"
           done
+          cp "$OUT_DIR/source-input/source-snapshot.json" build-context/source-snapshot.json
           SOURCE_SNAPSHOT_SHA256=$(sha256sum "$OUT_DIR/source-input/source-snapshot.json")
           SOURCE_SNAPSHOT_SHA256=${SOURCE_SNAPSHOT_SHA256%% *}
           DOCKER_BUILDKIT=1 docker build --target runtime-with-materials \
-            --secret "id=source_snapshot,src=$OUT_DIR/source-input/source-snapshot.json" \
             --build-arg "SOURCE_SNAPSHOT_SHA256=$SOURCE_SNAPSHOT_SHA256" \
             --build-arg BUILD_JOBS=2 --tag "$IMAGE_TAG" .
           docker image inspect --format '{{.Id}}' "$IMAGE_TAG" > "$OUT_DIR/image-id.txt"

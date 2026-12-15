@@ -41,7 +41,19 @@ class MaterialProducerTest(unittest.TestCase):
             producer.PATCH_INPUT, producer.PATCH, "src/main.cpp", producer.DUCKDB + "/LICENSE"}
         files = []
         for name in sorted(names):
-            self.write(name, ("synthetic " + name + "\n").encode())
+            if name == "Dockerfile":
+                raw = (
+                    "FROM ubuntu AS build\n"
+                    "ARG BUILD_JOBS=2\n"
+                    "RUN echo \"$BUILD_JOBS\"\n"
+                    "FROM build AS build-materials\n"
+                    "ARG BUILD_JOBS=2\n"
+                    "COPY build-context/source-snapshot.json /build-context/source-snapshot.json\n"
+                    "RUN python3 measure --snapshot /build-context/source-snapshot.json\n"
+                ).encode()
+            else:
+                raw = ("synthetic " + name + "\n").encode()
+            self.write(name, raw)
             files.append(producer.file_record(self.root, name, source=True))
         return {"schema": "xduckdb.source-snapshot/v1", "worker_commit": "a" * 40,
                 "worker_tree": "b" * 40, "duckdb_commit": "c" * 40,
@@ -347,6 +359,13 @@ class MaterialProducerTest(unittest.TestCase):
         with self.assertRaisesRegex(producer.MaterialError, "linked_output_directory"):
             producer.publish(self.root / "output", {"x": b"x"}, True)
 
+    def test_output_payload_budget_checked_before_mkdir(self):
+        directory = self.root / "output"
+        with mock.patch.object(producer, "MAX_JSON", 1), self.assertRaisesRegex(
+                producer.MaterialError, "output_budget"):
+            producer.publish(directory, {"x.json": b"{}"}, True)
+        self.assertFalse(directory.exists())
+
     def test_cli_unknown_error_redacted(self):
         output = io.StringIO()
         argv = ["producer", "snapshot", "--repository", "synthetic",
@@ -387,11 +406,15 @@ class MaterialProducerTest(unittest.TestCase):
         workflow = (root / ".github/workflows/build.yml").read_text()
         producer.validate_dockerfile_arg_scope(docker.encode())
         self.assertIn("FROM build AS build-materials", docker)
-        self.assertIn("id=source_snapshot,required=true", docker)
+        self.assertIn("COPY build-context/source-snapshot.json /build-context/source-snapshot.json", docker)
+        self.assertIn("--snapshot /build-context/source-snapshot.json", docker)
+        self.assertNotIn("--mount=type=secret,id=source_snapshot", docker)
         self.assertTrue(docker.rstrip().endswith("FROM runtime-base AS runtime"))
         self.assertIn('runtime_build_materials.py measure', docker)
         self.assertIn('--target runtime-with-materials', workflow)
         self.assertIn('--build-arg "SOURCE_SNAPSHOT_SHA256=$SOURCE_SNAPSHOT_SHA256"', workflow)
+        self.assertIn('cp "$OUT_DIR/source-input/source-snapshot.json" build-context/source-snapshot.json', workflow)
+        self.assertNotIn('--secret "id=source_snapshot', workflow)
         self.assertIn('runtime_build_materials.py snapshot', workflow)
         self.assertIn('runtime_build_materials.py bind', workflow)
         self.assertIn('--entrypoint /usr/bin/timeout "$IMAGE_ID" 120 /bin/tar', workflow)
@@ -401,6 +424,18 @@ class MaterialProducerTest(unittest.TestCase):
         for destination, origin in producer.LICENSES.items():
             self.assertIn("/" + destination, docker)
             self.assertIn("/src/" + origin, docker)
+
+
+    def test_material_transport_rejects_oversized_secret(self):
+        """3.99 MiB 快照不能通过 BuildKit 500 KiB secret 上限传输。"""
+        with self.assertRaisesRegex(producer.MaterialError, "source_snapshot_secret_too_large"):
+            producer.validate_dockerfile_material_transport(
+                b"RUN --mount=type=secret,id=source_snapshot python3 measure\n")
+        with self.assertRaisesRegex(producer.MaterialError, "missing_material_snapshot_copy"):
+            producer.validate_dockerfile_material_transport(b"FROM build AS materials\n")
+        producer.validate_dockerfile_material_transport(
+            b"COPY build-context/source-snapshot.json /build-context/source-snapshot.json\n"
+            b"RUN python3 measure --snapshot /build-context/source-snapshot.json\n")
 
     def test_docker_arg_scope_requires_redeclaration_in_each_stage(self):
         """ARG 不跨 FROM 继承；后续阶段使用前必须重新声明。"""

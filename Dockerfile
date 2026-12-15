@@ -24,12 +24,12 @@ RUN curl -fsSL --retry 3 \
 FROM build AS build-materials
 ARG BUILD_JOBS=2
 ARG SOURCE_SNAPSHOT_SHA256
-# 快照以 secret 挂入，摘要参与缓存键；构建后核对实际 COPY 闭包和实际补丁产物。
-RUN --mount=type=secret,id=source_snapshot,required=true \
-    for mode in --dry-run --apply; do \
+# 快照是公开源码身份材料，体积可超过 BuildKit secret 上限；仅材料目标需要该上下文。
+COPY build-context/source-snapshot.json /build-context/source-snapshot.json
+RUN for mode in --dry-run --apply; do \
       PYTHONDONTWRITEBYTECODE=1 python3 tests/runtime_build_materials.py measure \
         --source-root /src --build-dir /src/build \
-        --snapshot /run/secrets/source_snapshot --snapshot-sha256 "$SOURCE_SNAPSHOT_SHA256" \
+        --snapshot /build-context/source-snapshot.json --snapshot-sha256 "$SOURCE_SNAPSHOT_SHA256" \
         --httpfs-gzip /tmp/httpfs.duckdb_extension.gz \
         --httpfs-output /tmp/httpfs.duckdb_extension --build-jobs "$BUILD_JOBS" \
         --output-dir /src/build-materials "$mode" || exit "$?"; \

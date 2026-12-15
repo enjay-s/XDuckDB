@@ -56,6 +56,9 @@ COPY_FILES = {
     "CMakeLists.txt", "Dockerfile", ".dockerignore", "LICENSE", "THIRD_PARTY_NOTICES.md",
     "tests/runtime_build_materials.py", "tests/final_image_runtime_sbom_gate.py",
 }
+# CI 在 Dockerfile 外生成的大体积快照只进入材料阶段；它不是源码 COPY 闭包的一部分。
+MATERIAL_INPUT_FILE = "build-context/source-snapshot.json"
+MATERIAL_SNAPSHOT_PATH = "/build-context/source-snapshot.json"
 COPY_DIRS = ("cmake", "src", DUCKDB)
 DOCKERFILE = "Dockerfile"
 
@@ -287,6 +290,18 @@ def copied(name):
     return name in COPY_FILES or any(name.startswith(prefix + "/") for prefix in COPY_DIRS)
 
 
+def validate_dockerfile_material_transport(raw):
+    """材料快照超过 BuildKit secret 500 KiB 限制时必须走显式 COPY 输入。"""
+    require(b"--mount=type=secret,id=source_snapshot" not in raw,
+            "source_snapshot_secret_too_large")
+    expected_copy = ("COPY " + MATERIAL_INPUT_FILE + " " + MATERIAL_SNAPSHOT_PATH).encode()
+    require(expected_copy in raw,
+            "missing_material_snapshot_copy")
+    expected_snapshot_arg = ("--snapshot " + MATERIAL_SNAPSHOT_PATH).encode()
+    require(expected_snapshot_arg in raw,
+            "missing_material_snapshot_path")
+
+
 def validate_dockerfile_arg_scope(raw):
     """校验每个构建阶段使用的变量都已在该阶段声明 ARG。
 
@@ -344,7 +359,6 @@ def verify_copy(root, source):
     records = snapshot_records(source)
     expected = {name for name in records if copied(name)}
     require(COPY_FILES.issubset(expected), "missing_copy_inputs")
-    validate_dockerfile_arg_scope(bounded.read_limited_bytes(root / DOCKERFILE, MAX_JSON))
     actual = set(COPY_FILES)
     for prefix in COPY_DIRS:
         base = root / prefix
@@ -403,7 +417,10 @@ def measure(root, build_dir, snapshot_path, expected_digest, gzip_path, extensio
     """仅在真实构建后测量；补丁摘要读取 CMake 实际生成文件，不重放替代。"""
     raw = bounded.read_limited_bytes(snapshot_path, MAX_JSON)
     require(sha256(raw) == hexadecimal(expected_digest, 64), "snapshot_digest_mismatch")
-    source = read_json(snapshot_path)
+    source = strict_document(raw)
+    docker_raw = bounded.read_limited_bytes(root / DOCKERFILE, MAX_JSON)
+    validate_dockerfile_arg_scope(docker_raw)
+    validate_dockerfile_material_transport(docker_raw)
     records = verify_copy(root, source)
     require(os.uname().sysname == "Linux" and os.uname().machine == "x86_64",
             "unsupported_platform")
@@ -569,6 +586,8 @@ def publish(directory, payload, apply):
     """拒绝覆盖产物；dry-run 完成全部输入校验但不创建输出目录。"""
     require(all(relative(name) == name and "/" not in name for name in payload),
             "invalid_output_name")
+    require(all(isinstance(raw, bytes) and len(raw) <= MAX_JSON for raw in payload.values()),
+            "output_budget")
     require(not directory.is_symlink(), "linked_output_directory")
     require(not directory.exists() or directory.is_dir(), "invalid_output_directory")
     require(all(not os.path.lexists(directory / name) for name in payload), "output_exists")
