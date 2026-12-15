@@ -2,6 +2,7 @@
 #include "server/trino_node.hpp"
 #include "engine/duckdb_memory.hpp"
 #include "protocol/result_http.hpp"
+#include "task/split_queue.hpp"
 
 #include "duckdb.h"
 
@@ -56,6 +57,23 @@ std::uint64_t positive_setting(const char* name, std::uint64_t fallback, std::ui
     const auto end = input.data() + input.size();
     const auto parsed = std::from_chars(input.data(), end, value);
     if (parsed.ec != std::errc{} || parsed.ptr != end || value == 0 || value > maximum) {
+        throw std::invalid_argument(std::string(name) + constraint);
+    }
+    return value;
+}
+
+// 解析允许为零的容量配置。零表示关闭对应限制，因此不能复用拒绝零值的正整数解析器。
+std::uint64_t capacity_setting(const char* name, std::uint64_t fallback, std::uint64_t maximum,
+                                const char* constraint)
+{
+    const auto input = environment(name);
+    if (input.empty()) {
+        return fallback;
+    }
+    std::uint64_t value = 0;
+    const auto end = input.data() + input.size();
+    const auto parsed = std::from_chars(input.data(), end, value);
+    if (parsed.ec != std::errc{} || parsed.ptr != end || value > maximum) {
         throw std::invalid_argument(std::string(name) + constraint);
     }
     return value;
@@ -204,6 +222,17 @@ int main(int argc, char** argv)
         }
         const auto spill_bytes = positive_setting("XDUCKDB_DUCKDB_SPILL_BYTES", 2ULL * 1024 * 1024 * 1024,
                                                  INT64_MAX, " must be a positive byte count");
+        const auto split_queue_limits = xduckdb::task::SplitQueueLimits{
+            static_cast<std::size_t>(capacity_setting(
+                "XDUCKDB_MAX_PENDING_SPLITS_PER_TASK", 100000, 1000000,
+                " must be an integer from 0 to 1000000")),
+            static_cast<std::size_t>(capacity_setting(
+                "XDUCKDB_MAX_TRACKED_SPLITS_PER_TASK", 1000000, 10000000,
+                " must be an integer from 0 to 10000000")),
+            capacity_setting("XDUCKDB_MAX_PENDING_SPLIT_METADATA_BYTES", 64ULL * 1024 * 1024,
+                             INT64_MAX, " must be an integer from 0 to INT64_MAX"),
+            capacity_setting("XDUCKDB_MAX_TRACKED_SPLIT_METADATA_BYTES", 256ULL * 1024 * 1024,
+                             INT64_MAX, " must be an integer from 0 to INT64_MAX")};
         const auto async_threads = positive_setting("XDUCKDB_DUCKDB_ASYNC_THREADS", 4, 64,
                                                     " must be an integer from 1 to 64");
         const auto spill_directory = environment("XDUCKDB_DUCKDB_SPILL_DIRECTORY");
@@ -241,7 +270,7 @@ int main(int argc, char** argv)
                                              boolean_setting("XDUCKDB_SCAN_AGGREGATION"),
                                              boolean_setting("XDUCKDB_FINAL_AGGREGATION"),
                                              boolean_setting("XDUCKDB_JOIN_PIPELINE"),
-                                             boolean_setting("XDUCKDB_EXCHANGE_PREFETCH"));
+                                             boolean_setting("XDUCKDB_EXCHANGE_PREFETCH"), split_queue_limits);
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
     }

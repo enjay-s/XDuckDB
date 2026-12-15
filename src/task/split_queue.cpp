@@ -3,7 +3,10 @@
 
 #include "task/split_queue.hpp"
 
+#include <algorithm>
+#include <limits>
 #include <stdexcept>
+#include <type_traits>
 #include <utility>
 
 namespace xduckdb::task {
@@ -40,10 +43,69 @@ std::uint64_t sequence(const protocol::Split& split)
     return std::visit([](const auto& value) { return value.sequence; }, split);
 }
 
+// 保守估算一个已解码 Split 占有的协议元数据字节，包含字符串容量和动态数组元素。
+// 该估算用于准入保护，不声称等于 malloc 实际分配、DuckDB 扫描内存或 Parquet 数据大小。
+std::uint64_t add_metadata_bytes(std::uint64_t total, std::uint64_t additional)
+{
+    if (additional > std::numeric_limits<std::uint64_t>::max() - total) {
+        return std::numeric_limits<std::uint64_t>::max();
+    }
+    return total + additional;
+}
+
+std::uint64_t string_metadata_bytes(const std::string& value)
+{
+    // capacity 覆盖 libstdc++ 的堆缓冲和少量分配器余量；SSO 容量也计入有界估算。
+    return static_cast<std::uint64_t>(value.size() + value.capacity() + sizeof(std::string));
+}
+
+std::uint64_t add_iceberg_metadata_bytes(std::uint64_t total, const iceberg::Split& file)
+{
+    total = add_metadata_bytes(total, string_metadata_bytes(file.path));
+    total = add_metadata_bytes(total, string_metadata_bytes(file.data_location));
+    total = add_metadata_bytes(total, file.partition_blocks.size() * sizeof(std::string));
+    for (const auto& block : file.partition_blocks) {
+        total = add_metadata_bytes(total, string_metadata_bytes(block));
+    }
+    total = add_metadata_bytes(total, file.position_deletes.size() * sizeof(iceberg::PositionDelete));
+    for (const auto& delete_file : file.position_deletes) {
+        total = add_metadata_bytes(total, string_metadata_bytes(delete_file.path));
+    }
+    return total;
+}
+
+std::uint64_t metadata_bytes(const protocol::Split& split)
+{
+    std::uint64_t total = sizeof(protocol::Split);
+    return std::visit([&](const auto& value) {
+        total = add_metadata_bytes(total, sizeof(value));
+        using Value = typename std::remove_cv<typename std::remove_reference<decltype(value)>::type>::type;
+        if constexpr (std::is_same<Value, protocol::IcebergSplit>::value) {
+            return add_iceberg_metadata_bytes(total, value.file);
+        } else {
+            total = add_metadata_bytes(total, string_metadata_bytes(value.producer));
+            total = add_metadata_bytes(total, string_metadata_bytes(value.host));
+            return total;
+        }
+    }, split);
+}
+
+void throw_capacity_exceeded(const SplitQueueLimits& limits, std::size_t pending_splits,
+                             std::size_t tracked_splits, std::size_t incoming_splits,
+                             std::uint64_t pending_bytes, std::uint64_t tracked_bytes,
+                             std::uint64_t incoming_bytes)
+{
+    throw SplitQueueCapacityExceeded(
+        "Split queue capacity exceeded", pending_splits, tracked_splits, incoming_splits,
+        limits.max_pending_splits, limits.max_tracked_splits, pending_bytes, tracked_bytes, incoming_bytes,
+        limits.max_pending_metadata_bytes, limits.max_tracked_metadata_bytes);
+}
+
 }
 
 // 用 Fragment 中出现的 planNodeId 集合初始化来源状态。
-SplitQueue::SplitQueue(std::unordered_set<std::string> sources)
+SplitQueue::SplitQueue(std::unordered_set<std::string> sources, SplitQueueLimits limits)
+    : limits_(limits)
 {
     for (const auto& source : sources) {
         sources_.try_emplace(source);
@@ -68,6 +130,7 @@ void SplitQueue::apply(const protocol::TaskUpdate& update)
     // 同一 planNode 在一个请求中出现多次也按合同拒绝，避免“最后一个 assignment 覆盖”的歧义。
     std::unordered_set<std::string> updated_sources;
     std::deque<WorkItem> pending;
+    std::uint64_t incoming_metadata = 0;
     for (const auto& assignment : update.assignments) {
         const auto it = sources_.find(assignment.plan_node);
         if (it == sources_.end() || !updated_sources.insert(assignment.plan_node).second) {
@@ -89,9 +152,30 @@ void SplitQueue::apply(const protocol::TaskUpdate& update)
                 if (source.no_more_splits) {
                     throw std::invalid_argument("New Trino split after noMoreSplits");
                 }
+                incoming_metadata = add_metadata_bytes(incoming_metadata, metadata_bytes(split));
                 pending.push_back({assignment.plan_node, split});
             }
         }
+    }
+
+    // 所有来源、sequence 和内容都已校验后再检查容量，保证超限错误不会产生部分提交。
+    if (limits_.max_pending_splits != 0 && work_.size() + pending.size() > limits_.max_pending_splits) {
+        throw_capacity_exceeded(limits_, work_.size(), tracked_splits_, pending.size(), pending_metadata_bytes_,
+                               tracked_metadata_bytes_, incoming_metadata);
+    }
+    if (limits_.max_tracked_splits != 0 && tracked_splits_ + pending.size() > limits_.max_tracked_splits) {
+        throw_capacity_exceeded(limits_, work_.size(), tracked_splits_, pending.size(), pending_metadata_bytes_,
+                               tracked_metadata_bytes_, incoming_metadata);
+    }
+    if (limits_.max_pending_metadata_bytes != 0 &&
+        add_metadata_bytes(pending_metadata_bytes_, incoming_metadata) > limits_.max_pending_metadata_bytes) {
+        throw_capacity_exceeded(limits_, work_.size(), tracked_splits_, pending.size(), pending_metadata_bytes_,
+                               tracked_metadata_bytes_, incoming_metadata);
+    }
+    if (limits_.max_tracked_metadata_bytes != 0 &&
+        add_metadata_bytes(tracked_metadata_bytes_, incoming_metadata) > limits_.max_tracked_metadata_bytes) {
+        throw_capacity_exceeded(limits_, work_.size(), tracked_splits_, pending.size(), pending_metadata_bytes_,
+                               tracked_metadata_bytes_, incoming_metadata);
     }
 
     if (!fragment_) {
@@ -101,6 +185,9 @@ void SplitQueue::apply(const protocol::TaskUpdate& update)
         sources_.at(item.plan_node).seen.emplace(sequence(item.split), item.split);
         work_.push_back(std::move(item));
     }
+    tracked_splits_ += pending.size();
+    pending_metadata_bytes_ = add_metadata_bytes(pending_metadata_bytes_, incoming_metadata);
+    tracked_metadata_bytes_ = add_metadata_bytes(tracked_metadata_bytes_, incoming_metadata);
     for (const auto& assignment : update.assignments) {
         if (assignment.no_more_splits) {
             sources_.at(assignment.plan_node).no_more_splits = true;
@@ -117,8 +204,10 @@ std::optional<WorkItem> SplitQueue::try_pop()
     if (work_.empty()) {
         return std::nullopt;
     }
+    const auto released_metadata = metadata_bytes(work_.front().split);
     auto item = std::move(work_.front());
     work_.pop_front();
+    pending_metadata_bytes_ -= std::min(pending_metadata_bytes_, released_metadata);
     return item;
 }
 
@@ -131,7 +220,7 @@ SplitQueueSnapshot SplitQueue::snapshot() const
         queued_weight = protocol::accumulate_split_weight(
             queued_weight, protocol::split_weight(item.split));
     }
-    return {work_.size(), queued_weight};
+    return {work_.size(), queued_weight, pending_metadata_bytes_, tracked_metadata_bytes_};
 }
 
 // 判断所有来源均封口且队列为空；已取出但仍在执行的 split 不影响该队列口径。
@@ -167,6 +256,9 @@ void SplitQueue::cancel()
     sources_.clear();
     work_.clear();
     fragment_.reset();
+    pending_metadata_bytes_ = 0;
+    tracked_metadata_bytes_ = 0;
+    tracked_splits_ = 0;
 }
 
 }

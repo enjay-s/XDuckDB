@@ -233,11 +233,11 @@ ScanTask::ScanTask(_duckdb_connection* connection, std::string catalog_id, std::
                    std::string_view first_update, std::size_t buffer_bytes, std::string task_id, FetchRemote fetch,
                    std::string s3_prefix, duckdb_database database, bool scan_aggregation, bool final_aggregation,
                    bool join_pipeline, std::size_t hash_output_buffer_bytes, bool exchange_prefetch,
-                   QueryMemoryLimit query_memory_limit)
+                   QueryMemoryLimit query_memory_limit, SplitQueueLimits split_queue_limits)
     : connection_(connection), database_(database), query_memory_limit_(query_memory_limit),
       catalog_id_(std::move(catalog_id)),
       warehouse_(std::filesystem::canonical(warehouse)), plan_(read_plan(first_update, catalog_id_, !s3_prefix.empty())),
-      splits_(split_sources(plan_)), remaining_rows_(plan_.row_limit),
+      splits_(split_sources(plan_), split_queue_limits), remaining_rows_(plan_.row_limit),
       task_id_(std::move(task_id)), fetch_(std::move(fetch)), s3_prefix_(std::move(s3_prefix)),
       exchange_prefetch_(exchange_prefetch), output_budget_(buffer_bytes)
 {

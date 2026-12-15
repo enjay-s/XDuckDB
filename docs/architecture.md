@@ -149,6 +149,8 @@ POST TaskUpdate 首包
 
 `SplitQueue` 只负责 split 去重、封口和待执行项。已经从队列取出的 split、正在进行的 HTTP 请求和远端 EOS 由 `ScanTask` 跟踪。`input_complete()` 为真不代表 Task 已经完成，只代表没有新的待取 split。
 
+容量保护区分两个集合。`work_` 是尚未弹出的待执行项，容量随 `try_pop()` 释放；`Source.seen` 保存所有已接受且仍用于相同 sequence 重放的 Split，因此累计数量和元数据容量不会在弹出后释放。`SplitQueue::apply()` 先完成来源、sequence、内容和封口校验，再计算本批新增量与容量，最后才提交 `seen` 和 `work_`。超限时整批拒绝，HTTP 层映射为 `503 split_queue_capacity` 并返回 `Retry-After: 1`，Coordinator 可在消费后用同一 TaskUpdate 重试。元数据字节是保守估算，用于限制路径、删除文件和分区 Block 等协议对象，不等同于 Parquet 文件字节或 DuckDB 扫描内存。
+
 调度反馈也沿同一所有权边界生成。`SplitQueue::snapshot()` 在队列锁内复制仍在 deque 中的
 数量；`ScanTask::split_scheduler_snapshot()` 再把已弹出但尚未开始的
 `local_splits_`、正在执行的本地扫描或聚合、等待/重试的 `remotes_`，以及正在接收响应的

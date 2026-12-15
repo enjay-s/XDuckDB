@@ -100,7 +100,8 @@ std::unique_lock<std::mutex> lock_task(std::mutex& mutex, RequestWaitSlot& wait)
 
 class TaskHttpRejections {
 public:
-    enum Reason { active_tasks, retained_tasks, unregistered_task, lock_wait, pending_tasks, stopping };
+    enum Reason { active_tasks, retained_tasks, unregistered_task, lock_wait, pending_tasks, stopping,
+                  split_queue_capacity };
 
     TaskHttpRejections()
     {
@@ -112,6 +113,10 @@ public:
         counts_[reason].fetch_add(1, std::memory_order_relaxed);
         response.status = 503;
         response.set_header("X-XDuckDB-Unavailable-Reason", names_[reason]);
+        if (reason == split_queue_capacity) {
+            // Coordinator 应在 Worker 消费一部分 split 后重试同一幂等 TaskUpdate。
+            response.set_header("Retry-After", "1");
+        }
     }
 
     void send(Response& response, std::uint64_t prefetch_inflight_bytes,
@@ -134,7 +139,8 @@ public:
 
 private:
     static constexpr std::array names_{"active_task_limit", "retained_task_limit", "task_not_registered",
-                                      "task_lock_wait_limit", "pending_task_limit", "worker_shutting_down"};
+                                      "task_lock_wait_limit", "pending_task_limit", "worker_shutting_down",
+                                      "split_queue_capacity"};
     std::array<std::atomic<std::uint64_t>, names_.size()> counts_;
 };
 
@@ -352,12 +358,13 @@ struct TaskEntry {
               std::string_view request, std::string id, std::uint64_t buffer_version, std::int64_t instance,
               task::FetchRemote fetch, const std::string& s3_prefix, bool scan_aggregation, bool final_aggregation,
               bool join_pipeline, const TrinoNode* node, int port, std::size_t hash_output_buffer_bytes,
-              NodePageMemory& node_memory, std::shared_ptr<QueryPageMemory> query_memory, bool exchange_prefetch)
+              NodePageMemory& node_memory, std::shared_ptr<QueryPageMemory> query_memory, bool exchange_prefetch,
+              task::SplitQueueLimits split_queue_limits)
         : connection(database, query_memory ? query_memory->operator_limit : 0),
           scan(connection.handle, catalog_id, warehouse, request, protocol::result_buffer_bytes, id,
                std::move(fetch), s3_prefix, database, scan_aggregation, final_aggregation, join_pipeline,
                hash_output_buffer_bytes, exchange_prefetch,
-               task::QueryMemoryLimit{query_memory ? query_memory->operator_limit : 0}),
+               task::QueryMemoryLimit{query_memory ? query_memory->operator_limit : 0}, split_queue_limits),
           wire{std::move(id), 1, buffer_version}, instance_id(std::to_string(instance)),
           node_id(node ? std::string_view(node->id()) : std::string_view{}),
           worker_uri(node ? node->uri(port) : std::string{}), query_memory(std::move(query_memory)),
@@ -946,7 +953,8 @@ int serve_local(duckdb_database database, std::string catalog_id,
                 std::size_t active_task_limit, std::size_t exchange_request_bytes,
                 std::size_t hash_output_buffer_bytes, const ShutdownConfig& shutdown,
                 const engine::DuckDBMemoryBudget* allocation,
-                bool scan_aggregation, bool final_aggregation, bool join_pipeline, bool exchange_prefetch)
+                bool scan_aggregation, bool final_aggregation, bool join_pipeline, bool exchange_prefetch,
+                task::SplitQueueLimits split_queue_limits)
 {
     if (node || scan_aggregation || final_aggregation || join_pipeline) {
         Connection connection(database);
@@ -1124,7 +1132,7 @@ int serve_local(duckdb_database database, std::string catalog_id,
                     task = std::make_shared<TaskEntry>(database, catalog_id, warehouse, request.body, id, buffer_version,
                                                       instance, fetch, s3_prefix, scan_aggregation, final_aggregation,
                                                       join_pipeline, node, port, hash_output_buffer_bytes, node_memory,
-                                                      query_memory, exchange_prefetch);
+                                                      query_memory, exchange_prefetch, split_queue_limits);
                 } catch (const plan::UnsupportedFragment& error) {
                     // 能力不支持不是请求格式错误。Trino 节点模式必须登记终态，
                     // 让 HttpRemoteTask 的状态轮询和重试读到同一个错误分类。
@@ -1134,6 +1142,10 @@ int serve_local(duckdb_database database, std::string catalog_id,
                     task = std::make_shared<TaskEntry>(id, instance, *node, port, node_memory,
                                                       std::move(query_memory), error.what());
                     std::cerr << "Trino rejected Task request: " + std::string(error.what()) + "\n";
+                } catch (const task::SplitQueueCapacityExceeded&) {
+                    // 首批容量不足时不构造和登记 Task；Coordinator 可稍后用同一首包重试。
+                    rejections.reject(response, TaskHttpRejections::split_queue_capacity);
+                    return;
                 }
                 if (node) {
                     task->publish_readback();
@@ -1155,7 +1167,12 @@ int serve_local(duckdb_database database, std::string catalog_id,
         if (!created && !task->ended()) {
             const auto buffer_version = protocol::decode_output_buffers(request.body).version;
             // 已有 Task 复用首包计划；update() 内部重新解码完整请求并原子应用 split/缓冲变化。
-            task->scan.update(request.body);
+            try {
+                task->scan.update(request.body);
+            } catch (const task::SplitQueueCapacityExceeded&) {
+                rejections.reject(response, TaskHttpRejections::split_queue_capacity);
+                return;
+            }
             task->wire.buffer_version = std::max(task->wire.buffer_version, buffer_version);
             task->changed();
         }

@@ -7,6 +7,8 @@
 #include <signal.h>
 #include <string>
 
+#include "task/split_queue.hpp"
+
 struct _duckdb_database;
 
 namespace xduckdb::engine {
@@ -39,6 +41,7 @@ int serve_local(_duckdb_database* database, std::string catalog_id,
                 std::size_t active_task_limit, std::size_t exchange_request_bytes,
                 std::size_t hash_output_buffer_bytes, const ShutdownConfig& shutdown,
                 const engine::DuckDBMemoryBudget* allocation,
-                bool scan_aggregation, bool final_aggregation, bool join_pipeline, bool exchange_prefetch);
+                bool scan_aggregation, bool final_aggregation, bool join_pipeline, bool exchange_prefetch,
+                task::SplitQueueLimits split_queue_limits);
 
 }

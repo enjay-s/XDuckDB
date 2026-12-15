@@ -318,6 +318,72 @@ void task_splits()
     queue.cancel();
     queue.apply(initial);
     require(queue.input_complete() && !queue.try_pop(), "Canceled inputs must stay closed");
+
+    xduckdb::task::SplitQueueLimits capacity_limits{2, 4, 4096, 16384};
+    xduckdb::task::SplitQueue capacity_queue({"left"}, capacity_limits);
+    const TaskUpdate capacity_first{
+        "{\"id\":\"capacity-1\"}",
+        {{"left", {
+            IcebergSplit{21, 100, {"capacity-1.parquet", 0, 10, 20}},
+            IcebergSplit{22, 100, {"capacity-2.parquet", 0, 10, 20}},
+        }, false}}};
+    capacity_queue.apply(capacity_first);
+    require(capacity_queue.snapshot().queued == 2, "Pending split limit should admit the first batch");
+    const auto capacity_replay = capacity_first;
+    capacity_queue.apply(capacity_replay);
+    require(capacity_queue.snapshot().queued == 2, "Identical replay must not consume another capacity slot");
+    const TaskUpdate capacity_overflow{
+        std::nullopt,
+        {{"left", {IcebergSplit{23, 100, {"capacity-3.parquet", 0, 10, 20}}}, false}}};
+    try {
+        capacity_queue.apply(capacity_overflow);
+        throw std::runtime_error("Pending split capacity was not enforced");
+    } catch (const xduckdb::task::SplitQueueCapacityExceeded& error) {
+        require(error.queued_splits() == 2 && error.incoming_splits() == 1 && error.split_limit() == 2,
+                "Capacity error must expose pending counts and limit");
+    }
+    require(capacity_queue.snapshot().queued == 2, "Rejected batch must not partially enqueue splits");
+    require(capacity_queue.try_pop().has_value(), "First queued split should be consumable");
+    require(capacity_queue.snapshot().queued == 1, "Pop should release pending capacity");
+    capacity_queue.apply(capacity_overflow);
+    require(capacity_queue.snapshot().queued == 2, "Retry after consumption should admit the split");
+
+    xduckdb::task::SplitQueueLimits tracked_limits{0, 2, 0, 0};
+    xduckdb::task::SplitQueue tracked_queue({"left"}, tracked_limits);
+    tracked_queue.apply({"{\"id\":\"tracked\"}", {{"left", {
+        IcebergSplit{31, 100, {"tracked-1.parquet", 0, 10, 20}},
+        IcebergSplit{32, 100, {"tracked-2.parquet", 0, 10, 20}},
+    }, false}}});
+    require(tracked_queue.try_pop().has_value() && tracked_queue.try_pop().has_value(),
+            "Tracked splits remain available for execution after pending pop");
+    try {
+        tracked_queue.apply({std::nullopt, {{"left", {
+            IcebergSplit{33, 100, {"tracked-3.parquet", 0, 10, 20}},
+        }, false}}});
+        throw std::runtime_error("Tracked split capacity was not enforced after pop");
+    } catch (const xduckdb::task::SplitQueueCapacityExceeded& error) {
+        require(error.tracked_splits() == 2 && error.tracked_split_limit() == 2,
+                "Tracked capacity must count seen splits after pop");
+    }
+    tracked_queue.apply({std::nullopt, {{"left", {
+        IcebergSplit{31, 100, {"tracked-1.parquet", 0, 10, 20}},
+        IcebergSplit{32, 100, {"tracked-2.parquet", 0, 10, 20}},
+    }, false}}});
+    require(tracked_queue.snapshot().tracked_metadata_bytes > 0,
+            "Snapshot must expose estimated tracked metadata bytes");
+
+    xduckdb::task::SplitQueueLimits metadata_limits{0, 0, 1, 0};
+    xduckdb::task::SplitQueue metadata_queue({"left"}, metadata_limits);
+    try {
+        metadata_queue.apply({"{\"id\":\"metadata\"}", {{"left", {
+            IcebergSplit{41, 100, {"metadata.parquet", 0, 10, 20}},
+        }, false}}});
+        throw std::runtime_error("Pending metadata capacity was not enforced");
+    } catch (const xduckdb::task::SplitQueueCapacityExceeded& error) {
+        require(error.metadata_limit() == 1 && error.incoming_metadata_bytes() > 1,
+                "Metadata capacity error must expose conservative estimate");
+    }
+    require(metadata_queue.snapshot().queued == 0, "Oversized metadata batch must remain atomic");
 }
 
 void partitioned_join(duckdb_database database)

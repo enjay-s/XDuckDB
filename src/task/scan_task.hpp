@@ -111,7 +111,8 @@ public:
              std::string_view first_update, std::size_t buffer_bytes, std::string task_id = {}, FetchRemote fetch = {},
              std::string s3_prefix = {}, _duckdb_database* database = nullptr, bool scan_aggregation = false,
              bool final_aggregation = false, bool join_pipeline = false, std::size_t hash_output_buffer_bytes = 0,
-             bool exchange_prefetch = false, QueryMemoryLimit query_memory_limit = {});
+             bool exchange_prefetch = false, QueryMemoryLimit query_memory_limit = {},
+             SplitQueueLimits split_queue_limits = {});
     // TaskUpdate 前到达的取消只保留终态，尚无计划、连接或数据缓冲。
     explicit ScanTask(ScanState state);
     // 释放 Task 拥有的 DuckDB 连接、算子状态和输出缓冲；调用方必须先停止调度并保证没有 step 或取页回调在执行。

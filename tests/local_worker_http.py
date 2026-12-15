@@ -2141,6 +2141,50 @@ def check_node_physical_stats(executable, directory):
         print("Node TaskInfo physical Parquet metrics: PASS")
 
 
+def check_split_queue_capacity(executable, directory):
+    """验证首批和增量 Split 超容量均返回可重试 503，且拒绝批次保持原子。"""
+    document = request(directory / "http-fixture.parquet")
+    open_document = copy.deepcopy(document)
+    open_document["splitAssignments"][0]["noMoreSplits"] = False
+    env = dict(os.environ, XDUCKDB_MAX_PENDING_SPLITS_PER_TASK="1",
+               XDUCKDB_MAX_TRACKED_SPLITS_PER_TASK="1")
+    with running_worker(executable, CATALOG, directory, env=env) as (port, _):
+        task = TASK
+        limited = copy.deepcopy(open_document)
+        limited["splitAssignments"][0]["splits"] = [
+            copy.deepcopy(limited["splitAssignments"][0]["splits"][0]),
+            copy.deepcopy(limited["splitAssignments"][0]["splits"][0]),
+        ]
+        limited["splitAssignments"][0]["splits"][0]["sequenceId"] = 1
+        limited["splitAssignments"][0]["splits"][1]["sequenceId"] = 2
+        code, headers, body = fetch(port, "POST", task, limited)
+        require(code == 503, f"Initial oversized split batch returned {code}: {body!r}")
+        require(headers.get("x-xduckdb-unavailable-reason") == "split_queue_capacity",
+                "Capacity rejection must expose the stable reason header")
+        require(headers.get("retry-after") == "1", "Capacity rejection must suggest retry after one second")
+        require(fetch(port, "GET", task)[0] == 404, "Rejected initial batch must not register a Task")
+
+        code, _, body = fetch(port, "POST", task, open_document)
+        require(code == 200, f"Single split after rejection must be admitted: {body!r}")
+        replay = copy.deepcopy(open_document)
+        require(fetch(port, "POST", task, replay)[0] == 200,
+                "Identical split replay must remain idempotent under capacity")
+        overflow = copy.deepcopy(open_document)
+        overflow["splitAssignments"][0]["splits"] = [
+            copy.deepcopy(overflow["splitAssignments"][0]["splits"][0])
+        ]
+        overflow["splitAssignments"][0]["splits"][0]["sequenceId"] = 2
+        code, headers, body = fetch(port, "POST", task, overflow)
+        require(code == 503, f"Incremental oversized split returned {code}: {body!r}")
+        require(headers.get("x-xduckdb-unavailable-reason") == "split_queue_capacity",
+                "Incremental capacity rejection must use the same reason")
+        status = json.loads(fetch(port, "GET", task + "/status")[2])
+        require(status["state"] == "RUNNING",
+                f"Rejected incremental batch must leave the Task usable: {status['state']}")
+        require(fetch(port, "DELETE", task)[0] == 200, "Capacity test Task cleanup failed")
+    print("HTTP split queue capacity backpressure: PASS")
+
+
 def main():
     """解析 Worker 可执行文件、fixture 目录和可选 httpfs 路径，依次运行 HTTP、Exchange、内存和生命周期合同检查。"""
     with tempfile.TemporaryDirectory(prefix="local-http-", dir=os.getcwd()) as name:
@@ -2154,6 +2198,9 @@ def main():
                 return
             if sys.argv[3] == "--node-query-memory":
                 check_node_query_memory(sys.argv[1], Path(name))
+                return
+            if sys.argv[3] == "--split-capacity":
+                check_split_queue_capacity(sys.argv[1], Path(name))
                 return
             if sys.argv[3] == "--node-exchange-memory":
                 check_node_exchange_memory(sys.argv[1], Path(name))
@@ -2187,6 +2234,7 @@ def main():
         with running_worker(sys.argv[1], CATALOG, name) as (port, _):
             check(port, Path(name) / "http-fixture.parquet")
         check_node_physical_stats(sys.argv[1], Path(name))
+        check_split_queue_capacity(sys.argv[1], Path(name))
         with running_worker(sys.argv[1], CATALOG, name) as (port, _):
             check_partitioned_task(port, Path(name) / "http-fixture.parquet")
         check_hash_output_capacity(sys.argv[1], Path(name))
