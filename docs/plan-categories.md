@@ -17,6 +17,23 @@ Trino 的 `PlanFragment` 同时包含协议 JSON、逻辑计划语义、函数�
 | 类型映射 | Trino 逻辑类型、Iceberg 类型和 Page Block 如何对应 | `ColumnProjection`、`BlockType` | 不把共享 Block 当成相同逻辑类型 |
 | 执行 lowering | 已绑定计划由哪条 C++/DuckDB 路径执行 | pipeline、专用算子、Page 输出 | 不在执行期重新猜 JSON 语义 |
 
+## 协议 `@type` 标签字典
+
+`@type` 是 Trino Jackson 多态序列化标签，不是 DuckWorker 的能力注册表。下表列出当前源码精确识别的标签；同名节点是否可执行仍取决于上层布局、签名、阶段和物理 Exchange 合同。
+
+| 分类 | 精确标签 | 当前归属 |
+|---|---|---|
+| Fragment 根节点 | `output`、`limit`、`topN`、`assignUniqueId`、`project`、`filter`、`join`、`aggregation`、`window`、`values`、`sort`、`tableScan` | [`fragment.cpp`](../src/plan/fragment.cpp) 与 [`src/plan/node`](../src/plan/node) |
+| 远程和交换节点 | `remoteSource`、`exchange` | RemoteSource 投影、LOCAL exchange、REPARTITION/REPLICATE/GATHER 与 Direct Exchange 输入 |
+| 表达式和常量 | `reference`、`constant`、`call`、`row` | [`expression/parser.cpp`](../src/plan/expression/parser.cpp)、函数层和聚合参数绑定 |
+| 排序域值 | `sortable` | TableScan 排序域、partition/domain 值的类型与编码校验 |
+| 分区句柄 | `system:io.trino.sql.planner.SystemPartitioningHandle` | Window 本地分区函数、FIXED/HASH 布局和输出分区校验 |
+| Split 协议 | `system:io.trino.split.RemoteSplit`、`direct` | [`task_update.cpp`](../src/protocol/task_update.cpp) 的 RemoteSplit 和 Direct Exchange 解码 |
+| Iceberg 凭据 | `iceberg:io.trino.plugin.iceberg.IcebergTableCredentials` | TableCredentials/extraCredentials 形状和只读 Catalog 身份校验 |
+| 输出缓冲 | `pipelined` | [`decode_output_buffers()`](../src/protocol/task_update.cpp) 的 OutputBuffers 合同 |
+
+新增 `@type` 分支时，必须同时更新本表和对应分类章节，并补接受、拒绝或真实 Fragment 回放测试。仅在源码中增加字符串判断而不说明语义、所有权和测试边界，不能视为企业级合同闭合。
+
 ## 调用链与代码 owner
 
 ```text

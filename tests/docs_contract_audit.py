@@ -465,6 +465,37 @@ def audit_http_reason_contracts(repo_root: Path = DEFAULT_REPO_ROOT) -> list[str
     return failures
 
 
+def audit_wire_type_contracts(repo_root: Path = DEFAULT_REPO_ROOT) -> tuple[list[str], int]:
+    """确认源码识别的 Trino JSON ``@type`` 标签都有 canonical 分类归属。"""
+    failures: list[str] = []
+    source_files = [
+        path
+        for path in (repo_root / "src").rglob("*")
+        if path.suffix in {".cpp", ".hpp", ".h", ".cc"}
+    ]
+    labels: set[str] = set()
+    patterns = (
+        re.compile(r'string_field\([^\n]*?"@type"\s*,\s*"([^"]+)"'),
+        re.compile(r'"@type"\s*\)\s*(?:==|!=)\s*"([^"]+)"'),
+        re.compile(r'"@type"\s*,\s*"([^"]+)"\s*\)'),
+    )
+    for source_path in source_files:
+        source = source_path.read_text(encoding="utf-8")
+        for pattern in patterns:
+            labels.update(pattern.findall(source))
+
+    category_text = (repo_root / "docs" / "plan-categories.md").read_text(encoding="utf-8")
+    parsing_text = (repo_root / "docs" / "plan-parsing.md").read_text(encoding="utf-8")
+    api_text = (repo_root / "docs" / "api.md").read_text(encoding="utf-8")
+    documented_text = "\n".join((category_text, parsing_text, api_text))
+
+    for label in sorted(labels):
+        if label not in documented_text:
+            failures.append(f"missing @type classification for {label}")
+
+    return failures, len(labels)
+
+
 def audit_plan_symbol_contracts(
     repo_root: Path = DEFAULT_REPO_ROOT,
 ) -> tuple[list[str], int]:
@@ -564,6 +595,7 @@ def main(argv: list[str] | None = None) -> int:
     structure_failures = audit_markdown_structure(repo_root)
     inline_path_failures, inline_path_count = audit_inline_source_paths(repo_root)
     plan_symbol_failures, plan_symbol_count = audit_plan_symbol_contracts(repo_root)
+    wire_type_failures, wire_type_count = audit_wire_type_contracts(repo_root)
     svg_failures, svg_count = audit_svg_contracts(repo_root)
     failures = (
         link_failures
@@ -574,6 +606,7 @@ def main(argv: list[str] | None = None) -> int:
         + audit_external_client_contracts(repo_root)
         + audit_http_reason_contracts(repo_root)
         + plan_symbol_failures
+        + wire_type_failures
         + svg_failures
     )
     if failures:
@@ -594,6 +627,7 @@ def main(argv: list[str] | None = None) -> int:
         f"anchor_links={anchor_count}",
         f"inline_source_paths={inline_path_count}",
         f"plan_symbol_contracts={plan_symbol_count}",
+        f"wire_type_labels={wire_type_count}",
         f"routes={len(ROUTE_CONTRACTS)}",
         f"svg={svg_count}",
     )

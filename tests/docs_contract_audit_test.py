@@ -234,6 +234,51 @@ class DocsContractAuditTest(unittest.TestCase):
 
             self.assertEqual(audit.audit_http_reason_contracts(root), [])
 
+    def test_wire_type_contract_reports_unclassified_label(self) -> None:
+        """验证源码识别新的 @type 标签但分类文档遗漏时审计失败。"""
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            source_dir = root / "src" / "plan"
+            docs_dir = root / "docs"
+            source_dir.mkdir(parents=True)
+            docs_dir.mkdir(parents=True)
+            (source_dir / "parser.cpp").write_text(
+                'const auto tag = string_field(node, "@type", "futureNode");\n',
+                encoding="utf-8",
+            )
+            (docs_dir / "plan-categories.md").write_text("# 分类\n", encoding="utf-8")
+            (docs_dir / "plan-parsing.md").write_text("# 解析\n", encoding="utf-8")
+            (docs_dir / "api.md").write_text("# API\n", encoding="utf-8")
+
+            failures, count = audit.audit_wire_type_contracts(root)
+
+            self.assertEqual(count, 1)
+            self.assertTrue(any("missing @type classification for futureNode" in item for item in failures))
+
+    def test_wire_type_contract_accepts_documented_label(self) -> None:
+        """验证所有源码标签都能在 canonical 文档中找到归属时审计通过。"""
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            source_dir = root / "src" / "plan"
+            docs_dir = root / "docs"
+            source_dir.mkdir(parents=True)
+            docs_dir.mkdir(parents=True)
+            (source_dir / "parser.cpp").write_text(
+                'const auto tag = string_field(node, "@type", "tableScan");\n',
+                encoding="utf-8",
+            )
+            (docs_dir / "plan-categories.md").write_text(
+                "# 分类\n\n`tableScan` 已归属。\n",
+                encoding="utf-8",
+            )
+            (docs_dir / "plan-parsing.md").write_text("# 解析\n", encoding="utf-8")
+            (docs_dir / "api.md").write_text("# API\n", encoding="utf-8")
+
+            failures, count = audit.audit_wire_type_contracts(root)
+
+            self.assertEqual(count, 1)
+            self.assertEqual(failures, [])
+
     def test_current_repository_contracts_pass(self) -> None:
         """验证当前仓库全部文档链接、路由和 SVG 合同通过。"""
         failures, relative_link_count = audit.audit_relative_links()
