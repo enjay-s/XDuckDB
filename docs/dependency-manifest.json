@@ -1,55 +1,54 @@
 {
   "schema": "xduckdb.dependency-manifest/v1",
-  "generated_at": "2026-12-15T15:30:00+08:00",
+  "generated_at": "2026-12-15T16:12:00+08:00",
   "status": "partial_direct_dependency_manifest",
   "scope": "Direct source, container, Compose, and CI/test dependencies visible in the repository at the review baseline. This is not a complete SBOM and does not enumerate all transitive packages.",
   "review_baseline": {
     "xduckdb_commit": "82cec68ecef6d3be9b6b829a154fc31ed6edb197",
-    "review_baseline_note": "当前最新已读回并通过 Run208 四件 Artifact 严格语义校验的代码身份是 e8d506c6429d873e639a74826789d75ac0ecaea9；Run191/aeb20ac、Run190/e78510c、Run189/2482cce、Run188/8e45279 与 Run182/769db7b 为相邻或历史严格闭合基线。review_baseline.xduckdb_commit 继续固定 82cec68ecef6d3be9b6b829a154fc31ed6edb197，以保持 direct-dependencies.spdx.json namespace 和 R56 供应链种子合同不变。Run194、Run197、Run198、Run199、Run200、Run204 是后续供应链和材料传输硬化链上的历史失败 SHA，已由 Run201–Run203、Run205–Run208 的成功运行覆盖；Run200 完整失败日志匿名不可得，精确根因保持 BLOCKED_MISSING_FAILED_STEP_LOG。Run208 后的本轮 canonical 文档提交会产生新 SHA 和新 Run；Run208 结论只绑定 e8d506c，不覆盖新文档提交。82cec68 是 R56 供应链人工核对和 SPDX namespace 历史基线，不是当前代码身份。不能把 R56 依赖审计、旧 Run 或当前 Run 的证据互相迁移。SeaweedFS 4.57 pin 已由 debdbb36af26c63701809694ecd47d92bb9a8238 落地并包含在当前 HEAD 中。",
+    "review_baseline_note": "当前最新已读回并通过 Run209 四件 Artifact 严格语义校验的代码身份是 5eabbea256357c078196c92ae66fec3a1504f5d5；Run208/e8d506c、Run191/aeb20ac、Run190/e78510c、Run189/2482cce、Run188/8e45279 与 Run182/769db7b 为相邻或历史严格闭合基线。review_baseline.xduckdb_commit 继续固定 82cec68ecef6d3be9b6b829a154fc31ed6edb197，以保持 direct-dependencies.spdx.json namespace 和 R56 供应链种子合同不变。Run194、Run197、Run198、Run199、Run200、Run204 是后续供应链和材料传输硬化链上的历史失败 SHA，已由 Run201–Run203、Run205–Run208 的成功运行覆盖；Run200 完整失败日志匿名不可得，精确根因保持 BLOCKED_MISSING_FAILED_STEP_LOG。Run208 后的本轮 canonical 文档提交会产生新 SHA 和新 Run；Run208 结论只绑定 e8d506c，不覆盖新文档提交。82cec68 是 R56 供应链人工核对和 SPDX namespace 历史基线，不是当前代码身份。不能把 R56 依赖审计、旧 Run 或当前 Run 的证据互相迁移。SeaweedFS 4.57 pin 已由 debdbb36af26c63701809694ecd47d92bb9a8238 落地并包含在当前 HEAD 中。",
     "trino_commit": "e2d50bb733e193607c44be84ad80ce2430ba1d01",
     "duckdb_commit": "d54cbbe3df17e8e5ce68312f483b4155836112aa"
   },
   "current_verified_baseline": {
-    "xduckdb_commit": "e8d506c6429d873e639a74826789d75ac0ecaea9",
-    "run_id": 49474750718,
-    "run_number": 208,
+    "xduckdb_commit": "5eabbea256357c078196c92ae66fec3a1504f5d5",
+    "run_id": 49488078820,
+    "run_number": 209,
     "run_conclusion": "success_html_terminal_five_jobs_and_four_artifact_semantic_recheck",
-    "platform_readback_cst": "2026-12-15T14:54:00+08:00",
-    "semantic_captured_at_cst": "2026-12-15T14:55:00+08:00",
-    "total_duration": "36m 25s",
+    "platform_readback_cst": "2026-12-15T15:59:10+08:00",
+    "semantic_captured_at_cst": "2026-12-15T16:02:32+08:00",
+    "total_duration": "31m 46s",
     "job_durations": {
-      "supply-chain": "21s",
-      "test": "36m 22s",
-      "native-compose": "17m 31s",
-      "final-image-supply-chain": "18m 43s",
+      "supply-chain": "25s",
+      "test": "28m 14s",
+      "native-compose": "31m 42s",
+      "final-image-supply-chain": "20m 17s",
       "java-reference": "1m 17s"
     },
     "artifact_digest_content_verified": true,
-    "semantic_recheck": "R832_PASS_RUN208_ARTIFACT_SEMANTIC_SCOPE",
-    "reference_query_id": "20261215_055520_00005_t2g4y",
+    "semantic_recheck": "R833_PASS_RUN209_ARTIFACT_SEMANTIC_SCOPE",
+    "reference_query_id": "20261215_072816_00005_9zamn",
     "artifact_ids": {
-      "trino-484-iceberg-reference": 16848343754,
-      "trino-484-xduckdb-final-image-supply-chain": 16850017692,
-      "trino-484-xduckdb-iceberg": 16851010903,
-      "trino-484-xduckdb-native-compose": 16849143291
+      "trino-484-iceberg-reference": 16853529183,
+      "trino-484-xduckdb-final-image-supply-chain": 16855467380,
+      "trino-484-xduckdb-iceberg": 16855972128,
+      "trino-484-xduckdb-native-compose": 16856905223
     },
     "artifact_sha256": {
-      "reference": "d7f0e3531527e8149eb9262a14bc38e1a3da280cc2a873d88c0090f267eed1d0",
-      "final_image_supply_chain": "5c415a5264c3ae7b53e497e99ba51417997e1bbade27feeedece4c8c1a4285e4",
-      "main_test": "f77ce807ea3b16a2b09f78df8d8c013becc437c459a7c0c3840d22d8a3b69866",
-      "native_compose": "83da353603d40ea40077623723c9afc0d4bd93b95380baf8b9e205efc07b51bd"
+      "reference": "9422ecfee99e607c6989c005c20cd558f308bb0108a06914f53a9f7ef60b4725",
+      "final_image_supply_chain": "d7e1b67981b39bb5654557ea88fe7e9d595c9cb091d3fc6d146fa52259433c3e",
+      "main_test": "81894008b98bfdfc9f6c2368712596869dc411af976c5190754d46ff057f7ade",
+      "native_compose": "3dfd778fef0764f985b216384f30d07bc226648c4f2b6429572e4938211a5c33"
     },
     "final_image_identity": {
-      "image_id": "sha256:c5b174e7b717f72cd015808ffc5b04170f363f62884e22157a92a32f2c54c882",
-      "image_tar_sha256": "2b83c278927707dc299b721562340ecdb1e0d23f4fd205b9409d7d6ab26c16b5",
-      "worker_binary_sha256": "96d64133458227e6127ce94d3794e6bad4eb0a9f319703cc33c853c07dfdaf35",
-      "grype_matches": 69,
-      "grype_medium": 60,
+      "image_id": "sha256:06fa4ecf97043ec225966ba1a2848998b5d2b11009a827cf2fc9a77cc4e9bde6",
+      "image_tar_sha256": "9c4567a8603e86a5013a5b8250ff742a253eb4eb2f4be12c6fa34cad81097092",
+      "grype_matches": 65,
+      "grype_medium": 56,
       "grype_low": 7,
       "grype_negligible": 2,
-      "grype_critical_high_extraction": "NOT_REPORTED_IN_RUN208_ACCEPTANCE_FIELDS",
+      "grype_critical_high_extraction": "NOT_REPORTED_IN_RUN209_ACCEPTANCE_FIELDS",
       "fix_state_counts": {
-        "not-fixed": 52,
+        "not-fixed": 48,
         "wont-fix": 17
       }
     },
@@ -63,18 +62,17 @@
       "raw_packages": 95,
       "raw_files": 3847,
       "raw_relationships": 2915,
+      "raw_noassertion_license_packages": 84,
       "enriched_packages": 98,
       "enriched_files": 3847,
       "enriched_relationships": 2921,
-      "noassertion_license_packages": 84,
-      "noassertion_license_concluded_packages": 84,
       "runtime_owner_bindings": "3/3"
     },
     "build_provenance": "NOT_AUTHENTICATED",
     "legal_acceptance": "NOT_ASSESSED",
-    "artifact_payload_scan": "R832_RUN208_FOUR_ARTIFACT_STRICT_SEMANTIC_RECHECK_PASS_LIMITED_SCOPE",
-    "local_gates": "R832_E8D506C_212_PRODUCT_PYTHON_TESTS_OK_CONTRACT_AUDITS_OK",
-    "final_image_sbom_grype": "RUN208_PASS_LIMITED_SCOPE_RUNTIME_OWNER_3_OF_3_MEDIUM_LOW_REMAIN",
+    "artifact_payload_scan": "R833_RUN209_FOUR_ARTIFACT_STRICT_SEMANTIC_RECHECK_PASS_LIMITED_SCOPE",
+    "local_gates": "R833_5EABBEA_212_PRODUCT_PYTHON_TESTS_OK_CONTRACT_AUDITS_OK",
+    "final_image_sbom_grype": "RUN209_PASS_LIMITED_SCOPE_RUNTIME_OWNER_3_OF_3_MEDIUM_LOW_REMAIN",
     "enterprise_overall": "PARTIAL_NO_GO",
     "semantic_scope_summary": {
       "tpch_tiny_pass": 22,
@@ -90,18 +88,17 @@
       "reference_rows_equal": true
     },
     "worker_loss": {
-      "original_query_id": "20261215_062245_00040_ncjrq",
+      "original_query_id": "20261215_074917_00041_y6bqx",
       "original_error": "TOO_MANY_REQUESTS_FAILED",
-      "failure_seconds": 10.419,
-      "recovered_query_id": "20261215_062307_00064_ncjrq",
+      "recovered_query_id": "20261215_074942_00071_y6bqx",
       "recovered_task_states": {
         "FINISHED": 6
       },
       "recovered_rows": 6
     },
     "github_history": {
-      "total_runs": 208,
-      "success_runs": 184,
+      "total_runs": 209,
+      "success_runs": 185,
       "failure_runs": 24,
       "recent_failed_runs": [
         194,
@@ -123,7 +120,8 @@
         205,
         206,
         207,
-        208
+        208,
+        209
       ]
     }
   },
@@ -3235,6 +3233,124 @@
       "last_failed_commit": "091171e",
       "fix_commit": "9fbaf297bc5f58e96e2ea6dad75631c6dd12b57e",
       "consecutive_success_runs_since_fix": 34
+    }
+  },
+  "run208_verified_baseline": {
+    "xduckdb_commit": "e8d506c6429d873e639a74826789d75ac0ecaea9",
+    "run_id": 49474750718,
+    "run_number": 208,
+    "run_conclusion": "success_html_terminal_five_jobs_and_four_artifact_semantic_recheck",
+    "platform_readback_cst": "2026-12-15T14:54:00+08:00",
+    "semantic_captured_at_cst": "2026-12-15T14:55:00+08:00",
+    "total_duration": "36m 25s",
+    "job_durations": {
+      "supply-chain": "21s",
+      "test": "36m 22s",
+      "native-compose": "17m 31s",
+      "final-image-supply-chain": "18m 43s",
+      "java-reference": "1m 17s"
+    },
+    "artifact_digest_content_verified": true,
+    "semantic_recheck": "R832_PASS_RUN208_ARTIFACT_SEMANTIC_SCOPE",
+    "reference_query_id": "20261215_055520_00005_t2g4y",
+    "artifact_ids": {
+      "trino-484-iceberg-reference": 16848343754,
+      "trino-484-xduckdb-final-image-supply-chain": 16850017692,
+      "trino-484-xduckdb-iceberg": 16851010903,
+      "trino-484-xduckdb-native-compose": 16849143291
+    },
+    "artifact_sha256": {
+      "reference": "d7f0e3531527e8149eb9262a14bc38e1a3da280cc2a873d88c0090f267eed1d0",
+      "final_image_supply_chain": "5c415a5264c3ae7b53e497e99ba51417997e1bbade27feeedece4c8c1a4285e4",
+      "main_test": "f77ce807ea3b16a2b09f78df8d8c013becc437c459a7c0c3840d22d8a3b69866",
+      "native_compose": "83da353603d40ea40077623723c9afc0d4bd93b95380baf8b9e205efc07b51bd"
+    },
+    "final_image_identity": {
+      "image_id": "sha256:c5b174e7b717f72cd015808ffc5b04170f363f62884e22157a92a32f2c54c882",
+      "image_tar_sha256": "2b83c278927707dc299b721562340ecdb1e0d23f4fd205b9409d7d6ab26c16b5",
+      "worker_binary_sha256": "96d64133458227e6127ce94d3794e6bad4eb0a9f319703cc33c853c07dfdaf35",
+      "grype_matches": 69,
+      "grype_medium": 60,
+      "grype_low": 7,
+      "grype_negligible": 2,
+      "grype_critical_high_extraction": "NOT_REPORTED_IN_RUN208_ACCEPTANCE_FIELDS",
+      "fix_state_counts": {
+        "not-fixed": 52,
+        "wont-fix": 17
+      }
+    },
+    "runtime_fingerprints": {
+      "/usr/local/bin/xduckdb-local-worker": "96d64133458227e6127ce94d3794e6bad4eb0a9f319703cc33c853c07dfdaf35",
+      "/usr/local/lib/libduckdb.so": "04ca90d6aeb04f1705a3e96c13f687a82d601b10e5cfa3272b301d7aeea65aae",
+      "/usr/local/lib/httpfs.duckdb_extension": "77e6c429aa04f25da7962572f12b19113e0ce46080fa1365ad66017aadcdb68d"
+    },
+    "spdx_summary": {
+      "spdx_version": "SPDX-2.3",
+      "raw_packages": 95,
+      "raw_files": 3847,
+      "raw_relationships": 2915,
+      "enriched_packages": 98,
+      "enriched_files": 3847,
+      "enriched_relationships": 2921,
+      "noassertion_license_packages": 84,
+      "noassertion_license_concluded_packages": 84,
+      "runtime_owner_bindings": "3/3"
+    },
+    "build_provenance": "NOT_AUTHENTICATED",
+    "legal_acceptance": "NOT_ASSESSED",
+    "artifact_payload_scan": "R832_RUN208_FOUR_ARTIFACT_STRICT_SEMANTIC_RECHECK_PASS_LIMITED_SCOPE",
+    "local_gates": "R832_E8D506C_212_PRODUCT_PYTHON_TESTS_OK_CONTRACT_AUDITS_OK",
+    "final_image_sbom_grype": "RUN208_PASS_LIMITED_SCOPE_RUNTIME_OWNER_3_OF_3_MEDIUM_LOW_REMAIN",
+    "enterprise_overall": "PARTIAL_NO_GO",
+    "semantic_scope_summary": {
+      "tpch_tiny_pass": 22,
+      "tpch_sf1_pass": 22,
+      "sf1_concurrent_pass": 32,
+      "jdbc_row_multiset_comparisons": 39,
+      "jdbc_row_mismatches": 0,
+      "s3_row_multiset_comparisons": 40,
+      "s3_row_mismatches": 0,
+      "differential_task_total_finished": 138,
+      "native_compose_tpch_pass": 22,
+      "native_compose_row_multiset_comparisons": 15,
+      "reference_rows_equal": true
+    },
+    "worker_loss": {
+      "original_query_id": "20261215_062245_00040_ncjrq",
+      "original_error": "TOO_MANY_REQUESTS_FAILED",
+      "failure_seconds": 10.419,
+      "recovered_query_id": "20261215_062307_00064_ncjrq",
+      "recovered_task_states": {
+        "FINISHED": 6
+      },
+      "recovered_rows": 6
+    },
+    "github_history": {
+      "total_runs": 208,
+      "success_runs": 184,
+      "failure_runs": 24,
+      "recent_failed_runs": [
+        194,
+        197,
+        198,
+        199,
+        200,
+        204
+      ],
+      "recent_failed_commits": [
+        "8764c5f",
+        "dc56567",
+        "3e71a90",
+        "234793d",
+        "f9f729e",
+        "40ed39c"
+      ],
+      "latest_consecutive_success_runs": [
+        205,
+        206,
+        207,
+        208
+      ]
     }
   }
 }
