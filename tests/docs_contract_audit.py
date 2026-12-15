@@ -196,6 +196,26 @@ FUNCTION_SIGNATURE_CONTRACTS = (
         "src/plan/operator/binary.cpp",
         'function_name == "$operator$divide"',
     ),
+    FunctionSignatureContract(
+        "row_number():bigint",
+        "src/plan/node/window.cpp",
+        'string_field(resolved, "functionId") == std::string(function) + "():bigint"',
+    ),
+    FunctionSignatureContract(
+        "rank():bigint",
+        "src/plan/node/window.cpp",
+        'string_field(resolved, "functionId") == std::string(function) + "():bigint"',
+    ),
+    FunctionSignatureContract(
+        "dense_rank():bigint",
+        "src/plan/node/window.cpp",
+        'string_field(resolved, "functionId") == std::string(function) + "():bigint"',
+    ),
+    FunctionSignatureContract(
+        "count<t>(t):bigint",
+        "src/plan/node/window.cpp",
+        'string_field(resolved, "functionId") == "count<t>(t):bigint"',
+    ),
 )
 
 

@@ -352,7 +352,21 @@ class DocsContractAuditTest(unittest.TestCase):
         function_failures, function_count = audit.audit_function_signature_contracts()
         self.assertEqual(function_failures, [])
         self.assertEqual(function_count, len(audit.FUNCTION_SIGNATURE_CONTRACTS))
-        self.assertEqual(function_count, 23)
+        self.assertEqual(function_count, 27)
+        window_contracts = [
+            contract
+            for contract in audit.FUNCTION_SIGNATURE_CONTRACTS
+            if contract.source_path == "src/plan/node/window.cpp"
+        ]
+        self.assertEqual(
+            [contract.function_id for contract in window_contracts],
+            [
+                "row_number():bigint",
+                "rank():bigint",
+                "dense_rank():bigint",
+                "count<t>(t):bigint",
+            ],
+        )
 
     def test_function_signature_contract_reports_missing_document_id(self) -> None:
         """验证完整 functionId 未登记到签名文档时会报告漂移。"""
