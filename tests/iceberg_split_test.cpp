@@ -224,7 +224,7 @@ void task_splits()
     xduckdb::task::SplitQueue queue({"left", "right"});
     const TaskUpdate initial{
         "{\"id\":\"1\"}",
-        {{"left", {IcebergSplit{7, {"data.parquet", 0, 100, 200}}}, false}}};
+        {{"left", {IcebergSplit{7, 100, {"data.parquet", 0, 100, 200}}}, false}}};
     queue.apply(initial);
     queue.apply(initial);
     require(std::get<IcebergSplit>(queue.try_pop()->split).sequence == 7 && !queue.try_pop(),
@@ -233,7 +233,7 @@ void task_splits()
 
     const TaskUpdate invalid{
         std::nullopt,
-        {{"left", {IcebergSplit{8, {"data.parquet", 100, 100, 200}}}, true}, {"unexpected", {}, true}}};
+        {{"left", {IcebergSplit{8, 100, {"data.parquet", 100, 100, 200}}}, true}, {"unexpected", {}, true}}};
     try {
         queue.apply(invalid);
         throw std::runtime_error("Unknown source was accepted");
@@ -242,10 +242,77 @@ void task_splits()
     require(!queue.try_pop() && !queue.input_complete() && !queue.source_sealed("left"),
             "Failed updates must not publish splits or seal a source");
     queue.apply({std::nullopt,
-                 {{"left", {IcebergSplit{8, {"data.parquet", 100, 100, 200}}}, true}, {"right", {}, true}}});
+                 {{"left", {IcebergSplit{8, 100, {"data.parquet", 100, 100, 200}}}, true}, {"right", {}, true}}});
     require(queue.source_sealed("left") && queue.source_sealed("right") &&
             std::get<IcebergSplit>(queue.try_pop()->split).sequence == 8 && queue.input_complete(),
             "Final split and empty second source must close input");
+
+    xduckdb::task::SplitQueue weighted_queue({"left"});
+    const TaskUpdate weighted{"{\"id\":\"weighted\"}", {{{"left", {
+        IcebergSplit{9, 250, {"weighted.parquet", 0, 10, 20}},
+        IcebergSplit{10, 50, {"other.parquet", 0, 10, 20}},
+    }, false}}}};
+    weighted_queue.apply(weighted);
+    const auto weighted_snapshot = weighted_queue.snapshot();
+    require(weighted_snapshot.queued == 2 && weighted_snapshot.queued_weight == 300,
+            "SplitQueue must sum custom raw weights");
+    require(xduckdb::protocol::accumulate_split_weight(
+                std::numeric_limits<std::int64_t>::max() - 1, 2) ==
+                std::numeric_limits<std::int64_t>::max(),
+            "Scheduler weight sums must saturate at int64 max");
+    const TaskUpdate changed_weight{std::nullopt, {{{"left", {
+        IcebergSplit{9, 200, {"weighted.parquet", 0, 10, 20}},
+    }, false}}}};
+    try {
+        weighted_queue.apply(changed_weight);
+        throw std::runtime_error("A replay with a different split weight was accepted");
+    } catch (const std::invalid_argument&) {
+    }
+
+    const auto outer_weight_json = R"json({
+        "extraCredentials":{},"tableCredentials":{},"dynamicFilterDomains":{},"speculative":false,
+        "fragment":{"id":"outer-weight"},
+        "splitAssignments":[{"planNodeId":"17","noMoreSplits":true,"splits":[{
+            "sequenceId":11,"planNodeId":"17","split":{
+                "catalogHandle":"lake:normal:fixture","splitWeight":350,
+                "connectorSplit":{"fileFormat":"PARQUET","path":"outer.parquet","start":0,
+                    "fileSize":10,"length":10,"partitionValues":[],"deletes":[]}
+            }}]}]})json";
+    const auto outer_weight_update = xduckdb::protocol::decode_iceberg_task_update(
+        outer_weight_json, "lake:normal:fixture");
+    xduckdb::task::SplitQueue outer_queue({"17"});
+    outer_queue.apply(outer_weight_update);
+    require(outer_queue.snapshot().queued_weight == 350, "Outer splitWeight was not accepted");
+
+    const auto conflicting_weight_json = R"json({
+        "extraCredentials":{},"tableCredentials":{},"dynamicFilterDomains":{},"speculative":false,
+        "splitAssignments":[{"planNodeId":"17","noMoreSplits":true,"splits":[{
+            "sequenceId":12,"planNodeId":"17","split":{
+                "catalogHandle":"lake:normal:fixture","splitWeight":350,
+                "connectorSplit":{"fileFormat":"PARQUET","splitWeight":450,"path":"conflict.parquet",
+                    "start":0,"fileSize":10,"length":10,"partitionValues":[],"deletes":[]}
+            }}]}]})json";
+    try {
+        xduckdb::protocol::decode_iceberg_task_update(conflicting_weight_json, "lake:normal:fixture");
+        throw std::runtime_error("Conflicting splitWeight values were accepted");
+    } catch (const std::invalid_argument&) {
+    }
+
+    const auto null_outer_weight_json = R"json({
+        "extraCredentials":{},"tableCredentials":{},"dynamicFilterDomains":{},"speculative":false,
+        "fragment":{"id":"null-outer-weight"},
+        "splitAssignments":[{"planNodeId":"18","noMoreSplits":true,"splits":[{
+            "sequenceId":13,"planNodeId":"18","split":{
+                "catalogHandle":"lake:normal:fixture","splitWeight":null,
+                "connectorSplit":{"fileFormat":"PARQUET","splitWeight":420,"path":"null-outer.parquet",
+                    "start":0,"fileSize":10,"length":10,"partitionValues":[],"deletes":[]}
+            }}]}]})json";
+    const auto null_outer_update = xduckdb::protocol::decode_iceberg_task_update(
+        null_outer_weight_json, "lake:normal:fixture");
+    xduckdb::task::SplitQueue null_outer_queue({"18"});
+    null_outer_queue.apply(null_outer_update);
+    require(null_outer_queue.snapshot().queued_weight == 420,
+            "A null outer splitWeight must not hide a valid connector weight");
     queue.apply(initial);
     require(queue.input_complete() && !queue.try_pop(), "A stale update must not reopen a completed source");
     queue.cancel();

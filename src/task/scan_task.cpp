@@ -345,16 +345,30 @@ std::vector<std::string_view> ScanTask::sources() const
 // 移出，因此分别补算为 running，避免网络 I/O 期间漏计。
 ScanTask::SplitSchedulerSnapshot ScanTask::split_scheduler_snapshot() const
 {
-    constexpr std::int64_t standard_weight = 100;
-    const auto queue = splits_.snapshot().queued;
-    const auto waiting_local = local_splits_.size();
-    const auto active_local = (scan_ || scan_aggregation_) ? 1 : 0;
-    const auto active_remote = remotes_.size() + (remote_response_ ? 1 : 0) +
-                                (prefetched_response_ ? 1 : 0);
-    const std::int64_t queued_drivers = static_cast<std::int64_t>(queue + waiting_local);
-    const std::int64_t running_drivers = static_cast<std::int64_t>(active_local + active_remote);
-    return {queued_drivers, running_drivers, queued_drivers * standard_weight,
-            running_drivers * standard_weight};
+    const auto queue_snapshot = splits_.snapshot();
+    std::int64_t waiting_local_weight = 0;
+    for (const auto& split : local_splits_) {
+        waiting_local_weight = protocol::accumulate_split_weight(waiting_local_weight, split.weight);
+    }
+    std::int64_t running_weight = active_local_weight_;
+    for (const auto& remote : remotes_) {
+        running_weight = protocol::accumulate_split_weight(running_weight, remote.split.weight);
+    }
+    if (remote_response_) {
+        running_weight = protocol::accumulate_split_weight(
+            running_weight, remote_response_->input.split.weight);
+    }
+    if (prefetched_response_) {
+        running_weight = protocol::accumulate_split_weight(
+            running_weight, prefetched_response_->input.split.weight);
+    }
+    const std::int64_t queued_drivers = static_cast<std::int64_t>(queue_snapshot.queued + local_splits_.size());
+    const std::int64_t running_drivers = static_cast<std::int64_t>(
+        (scan_ || scan_aggregation_) ? 1 : 0) + static_cast<std::int64_t>(remotes_.size()) +
+        (remote_response_ ? 1 : 0) + (prefetched_response_ ? 1 : 0);
+    const auto queued_weight = protocol::accumulate_split_weight(
+        queue_snapshot.queued_weight, waiting_local_weight);
+    return {queued_drivers, running_drivers, queued_weight, running_weight};
 }
 
 // 惰性创建指定 Join 执行对象。调用方持有 Task 状态锁，索引必须来自已绑定计划且不能在 Task 外保存引用。
@@ -1083,7 +1097,14 @@ bool ScanTask::publish_ordered()
     return false;
 }
 
-void ScanTask::open_scan(iceberg::Split split)
+void ScanTask::close_active_scan()
+{
+    scan_.reset();
+    scan_aggregation_.reset();
+    active_local_weight_ = 0;
+}
+
+void ScanTask::open_scan(iceberg::Split split, std::int64_t weight)
 {
     // 先绑定分区值并校验所有数据/删除文件授权，再创建扫描器。
     // Join 场景使用独立 scan_connection_，避免扫描流和 Join 临时表互相中断。
@@ -1096,10 +1117,12 @@ void ScanTask::open_scan(iceberg::Split split)
     if (scan_aggregation_plan_) {
         scan_aggregation_ = std::make_unique<ScanAggregationPipeline>(
             connection, split, plan_, partitions, *scan_aggregation_plan_);
+        active_local_weight_ = weight;
         return;
     }
     const ScopedElapsed elapsed{timing_.parquet};
     scan_ = std::make_unique<iceberg::ParquetScan>(connection, split, plan_.columns, plan_.predicate, partitions, plan_.like);
+    active_local_weight_ = weight;
 }
 
 std::optional<iceberg::ProjectedRows> ScanTask::read_scan_columns(std::size_t limit)
@@ -1184,7 +1207,7 @@ ScanState ScanTask::step_join_pipeline()
             if (!scan_ && !local_splits_.empty()) {
                 auto split = std::move(local_splits_.front());
                 local_splits_.pop_front();
-                open_scan(std::move(split));
+                open_scan(std::move(split.file), split.weight);
             }
             if (scan_) {
                 if (auto rows = read_scan_columns(protocol::result_buffer_bytes)) {
@@ -1193,7 +1216,7 @@ ScanState ScanTask::step_join_pipeline()
                     }
                     if (rows->count != 0) stream.push(std::move(*rows));
                 } else {
-                    scan_.reset();
+                    close_active_scan();
                 }
                 return ScanState::running;
             }
@@ -1239,7 +1262,7 @@ ScanState ScanTask::step()
         }
         if (remaining_rows_ && *remaining_rows_ == 0) {
             // 输出页仍由下游确认。Coordinator 在本 Stage 开始排空后取消未读完的上游。
-            scan_.reset();
+            close_active_scan();
             remotes_.clear();
             splits_.cancel();
             return finish_output();
@@ -1256,7 +1279,7 @@ ScanState ScanTask::step()
             !plan_.grouped_remote_inputs.empty()) {
             while (auto next = splits_.try_pop()) {
                 if (auto* local = std::get_if<protocol::IcebergSplit>(&next->split)) {
-                    local_splits_.push_back(std::move(local->file));
+                    local_splits_.push_back(std::move(*local));
                     continue;
                 }
                 auto remote = std::get<protocol::RemoteSplit>(std::move(next->split));
@@ -1325,11 +1348,12 @@ ScanState ScanTask::step()
             if (!scan_ && !local_splits_.empty()) {
                 auto split = std::move(local_splits_.front());
                 local_splits_.pop_front();
-                open_scan(std::move(split));
+                open_scan(std::move(split.file), split.weight);
             }
         } else if (!scan_ && !scan_aggregation_) {
             if (auto next = splits_.try_pop()) {
-                open_scan(std::get<protocol::IcebergSplit>(std::move(next->split)).file);
+                auto split = std::get<protocol::IcebergSplit>(std::move(next->split));
+                open_scan(std::move(split.file), split.weight);
             }
         }
         if (scan_aggregation_) {
@@ -1342,7 +1366,7 @@ ScanState ScanTask::step()
                     return state_ = flush_pages() ? ScanState::running : ScanState::blocked_on_output;
                 case Status::finished:
                     if (scan_aggregation_->submitted()) ++scan_aggregation_splits_;
-                    scan_aggregation_.reset();
+                    close_active_scan();
                     return state_ = ScanState::running;
             }
         }
@@ -1359,7 +1383,7 @@ ScanState ScanTask::step()
                         join_at(0).append(true, rows->columns);
                     }
                 } else {
-                    scan_.reset();
+                    close_active_scan();
                 }
                 return state_ = ScanState::running;
             }
@@ -1367,7 +1391,7 @@ ScanState ScanTask::step()
                 if (const auto rows = read_scan_columns(results_.front()->limit)) {
                     grouped_aggregation_->add(*rows);
                 } else {
-                    scan_.reset();
+                    close_active_scan();
                 }
                 return state_ = ScanState::running;
             }
@@ -1375,7 +1399,7 @@ ScanState ScanTask::step()
                 if (const auto rows = read_scan_columns(results_.front()->limit)) {
                     decimal_sum_.add(*plan_.decimal_partial, *rows);
                 } else {
-                    scan_.reset();
+                    close_active_scan();
                 }
                 return state_ = ScanState::running;
             }
@@ -1387,7 +1411,7 @@ ScanState ScanTask::step()
                         publish_projection(project_rows(*rows, plan_.scan_projection));
                     }
                 } else {
-                    scan_.reset();
+                    close_active_scan();
                 }
                 return state_ = flush_pages() ? ScanState::running : ScanState::blocked_on_output;
             }
@@ -1404,7 +1428,7 @@ ScanState ScanTask::step()
                         consume_bigint_scan(page);
                     }
                 } else {
-                    scan_.reset();
+                    close_active_scan();
                 }
                 return state_ = flush_pages() ? ScanState::running : ScanState::blocked_on_output;
             }
@@ -1412,13 +1436,13 @@ ScanState ScanTask::step()
                 if (const auto rows = read_scan_columns(results_.front()->limit)) {
                     publish_projection(*rows);
                 } else {
-                    scan_.reset();
+                    close_active_scan();
                 }
                 return state_ = flush_pages() ? ScanState::running : ScanState::blocked_on_output;
             }
             const auto rows = read_scan_bigints();
             if (!rows) {
-                scan_.reset();
+                close_active_scan();
             } else {
                 consume_bigint_scan(*rows);
             }
@@ -1699,8 +1723,7 @@ void ScanTask::release()
     if (broadcast_) {
         broadcast_->abort();
     }
-    scan_.reset();
-    scan_aggregation_.reset();
+    close_active_scan();
     if (remote_pipeline_) timing_.remote_page_work += remote_pipeline_->input().work();
     if (join_pipeline_) timing_.remote_page_work += join_pipeline_->input_work();
     remote_pipeline_.reset();

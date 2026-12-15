@@ -1005,10 +1005,14 @@ def check_partial_limit(executable, directory):
                         "partial": True, "tiesResolvingScheme": None, "preSortedInputs": []}
     assignment = document["splitAssignments"][0]
     assignment["noMoreSplits"] = False
+    assignment["splits"][0]["split"]["connectorSplit"]["splitWeight"] = 150
     unread = copy.deepcopy(assignment["splits"][0])
     unread["sequenceId"] = 2
     unread["split"]["connectorSplit"]["path"] = str(directory / "unread.parquet")
+    unread["split"]["connectorSplit"]["splitWeight"] = 250
     assignment["splits"].append(unread)
+    invalid_weight = copy.deepcopy(document)
+    invalid_weight["splitAssignments"][0]["splits"][0]["split"]["connectorSplit"]["splitWeight"] = 0
 
     with running_worker(executable, CATALOG, directory, ("1", "native-limit", "fixture"), env) as (port, _):
         def call(method, path, body=None):
@@ -1017,6 +1021,8 @@ def check_partial_limit(executable, directory):
 
         task = "/v1/task/plain_limit.1.0.0"
         output = task + "/results/0"
+        code, _, body = call("POST", "/v1/task/weight_invalid.1.0.0", invalid_weight)
+        require(code == 400, f"Non-positive splitWeight was accepted: {code} {body}")
         for field, value in (("count", -1), ("preSortedInputs", [{"name": "id", "type": "bigint"}])):
             unsupported = copy.deepcopy(document)
             unsupported["fragment"]["root"][field] = value
@@ -1031,8 +1037,8 @@ def check_partial_limit(executable, directory):
         # 因此状态必须反映真实待执行数量，而不是继续输出全零占位值。
         require(created["queuedPartitionedDrivers"] == 2,
                 f"Initial LIMIT Task status lost queued split count: {created}")
-        require(created["queuedPartitionedSplitsWeight"] == 200,
-                f"Initial LIMIT Task status lost standard split weight: {created}")
+        require(created["queuedPartitionedSplitsWeight"] == 400,
+                f"Initial LIMIT Task status lost custom split weight: {created}")
         code, page, payload = call("GET", output + "/0")
         require(code == 200 and list(rows_in_response(payload)) == [0, 1],
                 "LIMIT did not retain exactly the requested prefix")

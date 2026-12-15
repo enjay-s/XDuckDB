@@ -91,10 +91,14 @@ HTTP 入站请求体上限为 1 MiB。`invalid_argument` 和 token 越界映射�
 包含 `SplitQueue` 中尚未弹出的 split，以及已经弹出但仍在 `local_splits_` 等待打开
 Parquet 或聚合执行器的本地 split。`runningPartitionedDrivers` 包含正在执行的本地
 `scan_`/`scan_aggregation_`、等待或取页的 `remotes_`，以及已从 `remotes_` 移出但仍在
-网络响应中的 `remote_response_`/`prefetched_response_`。当前协议层未解析自定义
-`splitWeight`，因此每个原生 split 按 Trino 484 `SplitWeight.standard()` 的 raw value
-`100` 计算 weight。Coordinator 的 `HttpRemoteTask` 还会叠加自身未确认 split，不能把
-Worker 上报值与 Coordinator 侧计数重复相加。
+网络响应中的 `remote_response_`/`prefetched_response_`。协议层读取
+`connectorSplit.splitWeight` 的裸整数 raw value；缺失时按 Trino 484
+`SplitWeight.standard()` 的 `100` 处理。metadata `Split.splitWeight` 与
+`connectorSplit.splitWeight` 同时出现时必须一致，非正整数或非整数按请求合同错误处理。
+状态快照累加值超过 `long` 上限时饱和为 `Long.MAX_VALUE`，避免溢出成负数；同一
+sequence 的权重重放一致性仍按精确值校验。
+Coordinator 的 `HttpRemoteTask` 还会叠加自身未确认 split，不能把 Worker 上报值与
+Coordinator 侧计数重复相加。
 
 完整 `TaskInfo.stats` 当前真实输出输出阻塞时间。`outputBlockedTime` 累计
 `TaskWire.output_blocked` 和当前仍处于 output blocked 的连续区间；`totalBlockedTime`

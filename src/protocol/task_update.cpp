@@ -51,6 +51,50 @@ std::uint64_t data_size(std::string_view text)
     return std::min<std::uint64_t>(static_cast<std::uint64_t>(rounded), INT64_MAX);
 }
 
+// 解析一个非 null 的 SplitWeight JSON 值。Trino 484 的 @JsonValue 输出裸整数
+// raw value，标准权重为 100；小数、负数或零都属于协议错误，null 由调用方按缺失处理。
+std::int64_t parse_split_weight_value(yyjson_val* value)
+{
+    if (!value || yyjson_is_null(value)) {
+        return standard_split_weight;
+    }
+    if (!yyjson_is_int(value)) {
+        throw std::invalid_argument("Expected an integer Trino splitWeight raw value");
+    }
+    const std::int64_t weight = yyjson_get_sint(value);
+    if (weight <= 0) {
+        throw std::invalid_argument("Trino splitWeight must be greater than zero");
+    }
+    return weight;
+}
+
+// 读取 TaskUpdate 中一个 metadata Split 的权重。Iceberg 的 connectorSplit 显式携带
+// 该字段，外层 io.trino.metadata.Split 的 getter 也会序列化同值；RemoteSplit 自身
+// 不覆盖默认权重，但外层仍可能出现该字段。两个位置都存在时必须一致，防止协议对象
+// 在边界上被改写成不同权重。
+std::int64_t split_weight(yyjson_val* metadata_split, yyjson_val* connector_split)
+{
+    const auto outer_value = yyjson_obj_get(metadata_split, "splitWeight");
+    const auto inner_value = yyjson_obj_get(connector_split, "splitWeight");
+    const bool has_outer = outer_value && !yyjson_is_null(outer_value);
+    const bool has_inner = inner_value && !yyjson_is_null(inner_value);
+    if (has_outer && has_inner) {
+        const auto outer = parse_split_weight_value(outer_value);
+        const auto inner = parse_split_weight_value(inner_value);
+        if (outer != inner) {
+            throw std::invalid_argument("Conflicting Trino splitWeight values");
+        }
+        return outer;
+    }
+    if (has_outer) {
+        return parse_split_weight_value(outer_value);
+    }
+    if (has_inner) {
+        return parse_split_weight_value(inner_value);
+    }
+    return standard_split_weight;
+}
+
 // 解码 Iceberg 物理 split，校验 catalog、planNode、文件边界、分区值和 position delete 预算。
 // 返回值持有路径、删除文件和分区块的独立字符串存储；yyjson 文档可在本函数返回后释放。
 // 这里只验证线协议形状和 split 自身边界，文件是否位于 warehouse、大小是否匹配由 Task 授权层复核。
@@ -113,7 +157,7 @@ IcebergSplit read_split(yyjson_val* scheduled, std::string_view node, std::strin
         total_rows += rows;
         file.position_deletes.push_back({std::string(path), size, rows});
     }
-    return {uint_field(scheduled, "sequenceId"), std::move(file)};
+    return {uint_field(scheduled, "sequenceId"), split_weight(split, input), std::move(file)};
 }
 
 // 解码 Direct Exchange split，把上游 location 中的协议、主机和端口转换为 Worker 出站连接参数。
@@ -155,7 +199,8 @@ RemoteSplit read_remote_split(yyjson_val* scheduled, std::string_view node)
         buffer >= max_output_partitions || std::to_string(buffer) != buffer_text) {
         throw std::invalid_argument("Invalid Trino RemoteSplit buffer");
     }
-    return {uint_field(scheduled, "sequenceId"), std::string(producer), port, buffer, host, tls};
+    return {uint_field(scheduled, "sequenceId"), split_weight(split, input), std::string(producer),
+            port, buffer, host, tls};
 }
 
 }

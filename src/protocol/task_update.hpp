@@ -4,6 +4,7 @@
 
 #include <bitset>
 #include <cstdint>
+#include <limits>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -15,16 +16,20 @@ namespace xduckdb::protocol {
 inline constexpr std::string_view trino_release = "484";
 // Trino pipelined output buffer 的数量上限，协议解析、bitset 和分区编码共用该合同。
 inline constexpr std::uint32_t max_output_partitions = 32;
+// Trino 484 SplitWeight 的标准 raw value；线协议使用内部整数，比例 1.0 对应 100。
+inline constexpr std::int64_t standard_split_weight = 100;
 
 // Iceberg split 的协议序号和文件范围，sequence 用于重复更新去重。
 struct IcebergSplit {
     std::uint64_t sequence;
+    std::int64_t weight = standard_split_weight;
     iceberg::Split file;
 };
 
 // Direct Exchange split；host/port 访问前还要经过 TrinoNode 的 peer 白名单校验。
 struct RemoteSplit {
     std::uint64_t sequence;
+    std::int64_t weight = standard_split_weight;
     std::string producer;
     std::uint16_t port;
     std::uint32_t buffer;
@@ -33,12 +38,28 @@ struct RemoteSplit {
 
     bool operator==(const RemoteSplit& other) const
     {
-        return sequence == other.sequence && producer == other.producer && port == other.port &&
+        return sequence == other.sequence && weight == other.weight && producer == other.producer && port == other.port &&
                buffer == other.buffer && host == other.host && tls == other.tls;
     }
 };
 
 using Split = std::variant<IcebergSplit, RemoteSplit>;
+
+// 返回两种 split 变体共有的权重 raw value。
+inline std::int64_t split_weight(const Split& split)
+{
+    return std::visit([](const auto& value) { return value.weight; }, split);
+}
+
+// 累加 Trino raw weight。TaskStatus 字段是非负 long；极端权重总和超界时饱和到
+// long 上限，避免有符号溢出产生负数，也避免状态发布线程被统计异常打断。
+inline std::int64_t accumulate_split_weight(std::int64_t total, std::int64_t weight)
+{
+    if (weight > 0 && total > std::numeric_limits<std::int64_t>::max() - weight) {
+        return std::numeric_limits<std::int64_t>::max();
+    }
+    return total + weight;
+}
 
 // 一个 planNodeId 对应的 split 批次；no_more_splits 封住该节点的后续输入。
 struct SplitAssignment {

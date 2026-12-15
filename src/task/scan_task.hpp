@@ -298,7 +298,9 @@ private:
     // 处理已取回的 RemoteSource 页，推进 DuckDB 输入、聚合和输出发布。
     ScanState consume_remote();
     // 校验并打开一个本地 Iceberg split，创建对应 DuckDB 扫描或聚合管线；异常保持由 step 统一收口。
-    void open_scan(iceberg::Split split);
+    void open_scan(iceberg::Split split, std::int64_t weight);
+    // 关闭当前本地扫描或聚合 pipeline，并清除对应的在途权重。
+    void close_active_scan();
     // 读取并编码下一批多类型投影列；nullopt 表示当前 split 已读完。
     std::optional<iceberg::ProjectedRows> read_scan_columns(std::size_t limit);
     // 读取并编码下一批历史 BIGINT 扫描页；该路径保留给旧计划和字节对照测试。
@@ -385,7 +387,8 @@ private:
     std::optional<std::size_t> prefetch_channel_;
     std::chrono::steady_clock::time_point prefetch_retry_at_{};
     const bool exchange_prefetch_;
-    std::deque<iceberg::Split> local_splits_;
+    std::deque<protocol::IcebergSplit> local_splits_;
+    std::int64_t active_local_weight_ = 0;
     std::unordered_set<std::optional<std::int64_t>> distinct_;
     std::unordered_map<std::optional<std::int64_t>, std::optional<std::int64_t>> groups_;
     std::optional<std::int64_t> sum_;

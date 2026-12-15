@@ -20,6 +20,7 @@ struct WorkItem {
 // 另外统计已弹出但尚未完成的 split，避免把队列长度误当成全部调度中输入。
 struct SplitQueueSnapshot {
     std::size_t queued = 0;
+    std::int64_t queued_weight = 0;
 };
 
 // 保存一个 Task 内各 planNode 的 split 去重状态和待执行队列。

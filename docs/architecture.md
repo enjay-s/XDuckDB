@@ -153,8 +153,10 @@ POST TaskUpdate 首包
 数量；`ScanTask::split_scheduler_snapshot()` 再把已弹出但尚未开始的
 `local_splits_`、正在执行的本地扫描或聚合、等待/重试的 `remotes_`，以及正在接收响应的
 `remote_response_`/`prefetched_response_` 合并成 TaskStatus 快照。每个工作项按一个
-partitioned driver 计数，weight 使用 Trino 484 标准 split 的 raw value `100`；自定义
-`splitWeight` 尚未进入协议模型，所以非标准权重仍是已登记边界。输出阻塞时间由
+partitioned driver 计数，weight 累加协议解析出的 Trino 484 raw value，缺失时使用标准值
+`100`。同一 sequence 重放若权重变化会被 `SplitQueue` 拒绝；远端响应从 `remotes_`
+移到 `RemoteResponse` 后仍随输入保留权重。快照总和超过 `long` 上限时饱和到
+`INT64_MAX`，防止有符号溢出；该边界不改变重放冲突判断。输出阻塞时间由
 `TaskWire` 记录累计区间和当前连续区间，HTTP 状态输出时再叠加尚未结算的时间段。
 
 ## 线程和锁边界

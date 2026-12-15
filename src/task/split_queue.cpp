@@ -25,6 +25,9 @@ bool same_split(const protocol::Split& a, const protocol::Split& b)
     if (a.index() != b.index()) {
         return false;
     }
+    if (protocol::split_weight(a) != protocol::split_weight(b)) {
+        return false;
+    }
     if (const auto file = std::get_if<protocol::IcebergSplit>(&a)) {
         return same_file(file->file, std::get<protocol::IcebergSplit>(b).file);
     }
@@ -123,7 +126,12 @@ std::optional<WorkItem> SplitQueue::try_pop()
 SplitQueueSnapshot SplitQueue::snapshot() const
 {
     const std::lock_guard<std::mutex> lock(mutex_);
-    return {work_.size()};
+    std::int64_t queued_weight = 0;
+    for (const auto& item : work_) {
+        queued_weight = protocol::accumulate_split_weight(
+            queued_weight, protocol::split_weight(item.split));
+    }
+    return {work_.size(), queued_weight};
 }
 
 // 判断所有来源均封口且队列为空；已取出但仍在执行的 split 不影响该队列口径。
