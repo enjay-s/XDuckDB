@@ -6,15 +6,26 @@ XDuckDB 在原版 Trino 484 的专用只读集群中替换计算 Worker。客户
 
 本文保存兼容性与 CI/Artifact 时间线。最新已推送身份、提交后的新 Run 和实时状态以 [发布准出清单](release-readiness.md) 与 [供应链审计入口](supply-chain.md) 为准。
 
-## 当前内容闭合基线（R834，Run209，2026-12-15 回写）
+## 当前内容闭合基线（Run222，2026-12-16 回写）
 
-当前最新已读回并完成四件 Artifact 严格语义闭合的身份是 [`5eabbea256357c078196c92ae66fec3a1504f5d5`](https://github.com/enjay-s/XDuckDB/commit/5eabbea256357c078196c92ae66fec3a1504f5d5)，标题为 `docs: Refresh Run208 readiness identity`。Run209 [`49488078820`](https://github.com/enjay-s/XDuckDB/actions/runs/49488078820) 五个 Job 均成功，总时长 `31m 46s`，Job 耗时为 `supply-chain 25s`、`test 28m 14s`、`native-compose 31m 42s`、`final-image-supply-chain 20m 17s`、`java-reference 1m 17s`。本轮完成四件 Artifact ID、ZIP SHA256、ZIP 完整性、identity 和语义复算，结果为 `PASS_RUN209_ARTIFACT_SEMANTIC_SCOPE`。
+当前最新已读回并完成四件 Artifact 严格语义闭合的身份是 [`964192eed4c5fc0dc6163caed8eb4b68e58028ad`](https://github.com/enjay-s/XDuckDB/commit/964192eed4c5fc0dc6163caed8eb4b68e58028ad)，标题为 `Guard window function signatures`。Run222 [`49651374643`](https://github.com/enjay-s/XDuckDB/actions/runs/49651374643) 五个 Job 均成功，总时长 `28m 38s`，Job 耗时为 `supply-chain 15s`、`test 28m 35s`、`native-compose 26m 0s`、`final-image-supply-chain 25m 44s`、`java-reference 1m 17s`。本轮完成四件 Artifact ID、ZIP SHA256、ZIP 完整性、identity 和语义复算，结果为 `PASS_RUN222_ARTIFACT_SEMANTIC_SCOPE`。
 
-Run209 的 Reference QueryId `20261215_072816_00005_9zamn` 两行相等；Tiny/SF1 TPC-H 各 `22/22 PASS`，SF1 并发 `32/32 PASS`，JDBC 39 组和 S3 40 组行多重集 `0 mismatch`，各 138 Task `FINISHED`。Worker-loss 原查询 `20261215_074917_00041_y6bqx` 按合同失败 `TOO_MANY_REQUESTS_FAILED`，恢复查询 `20261215_074942_00071_y6bqx` 为 `6/6 FINISHED` 且 6 行匹配。Native Compose `22/22 PASS`、15 组比较通过、三个 LIMIT 合同通过、写操作 `PERMISSION_DENIED`、双 Worker 退出码 0。Final image 绑定 `5eabbea`、`worker_source_dirty=false`，Grype 顶层 65 matches（Medium 56、Low 7、Negligible 2）。Run209 结论只绑定 `5eabbea`，不能迁移给本轮文档提交、Run210 或后续身份。它仍只覆盖公开 GitHub Actions 单宿主机、fixture/Compose 拓扑和 Artifact 语义范围，企业生产替换保持 `PARTIAL_NO_GO`。
+Run222 的 Reference QueryId `20261215_212725_00005_5tb9p` 两行相等；Tiny/SF1 TPC-H 各 `22/22 PASS`，SF1 并发 `32/32 PASS`，JDBC 39 组和 S3 40 组行多重集 `0 mismatch`，各 138 Task `FINISHED`。Worker-loss 原查询 `20261215_214848_00041_3ximt` 按合同失败 `TOO_MANY_REQUESTS_FAILED`，恢复查询 `20261215_214914_00071_3ximt` 为 `6/6 FINISHED` 且 6 行匹配。Native Compose `22/22 PASS`、15 组比较通过、三个 LIMIT 合同通过、写操作 `PERMISSION_DENIED`、双 Worker 退出码 0。Final image 绑定 `964192e`、`worker_source_dirty=false`，Grype 顶层 65 matches（Critical/High 0、Medium 56、Low 7、Negligible 2）。Run222 结论只绑定 `964192e`，不能迁移给本轮文档提交、Run223 或后续身份。它仍只覆盖公开 GitHub Actions 单宿主机、fixture/Compose 拓扑和 Artifact 语义范围，企业生产替换保持 `PARTIAL_NO_GO`。
 
-## 相邻内容闭合基线（R832，Run208，2026-12-15 回写）
+| Run222 Artifact | ID / 来源 | ZIP SHA256 | 内容闭合 |
+|---|---:|---|---|
+| `trino-484-iceberg-reference` | `16931848042` | `504f71c537e127188d08f47f8be8d8737e7e16ce1261b37e2509e25d8906503b` | QueryId `20261215_212725_00005_5tb9p`，2 行多重集相等。 |
+| `trino-484-xduckdb-iceberg` | `16934881625` | `0a54cbdd0ff7453d1a0e9c47dd3d3be91512501d14d933dc95ef2f4a0cdc7f25` | `worker_source_commit=964192e`、`dirty=false`，Tiny/SF1 TPC-H 各 `22/22 PASS`，SF1 并发 `32/32 PASS`，JDBC 39 组与 S3 40 组行多重集 `0 mismatch`，各 138 Task `FINISHED`。 |
+| `trino-484-xduckdb-native-compose` | `16933573572` | `2e3ffe3910c8da2ea0ad80269b4d68e6a3fcb24bc831f25d8df1682593e717f0` | TPC-H `22/22 PASS`、15 组行多重集通过、3 个 LIMIT 合同通过、写操作 `PERMISSION_DENIED`，双 Worker 退出码 0。 |
+| `trino-484-xduckdb-final-image-supply-chain` | `16932759253` | `4391565d55334253b7b222972b345f95a7440cbef376fe8720cd0018fb6e1491` | Image ID `sha256:dd0297c73cdacbb039e4e8f2f73216bc76402233c13ffd6a2101fa582d7c5392`；Artifact 内 image tar SHA256 `dc6e8e1eed2712c73e7d33cd83fe3e24b836ac1eb731ebb9ae4e2246a3119840`；Grype 65 matches，Critical/High 0，Medium `56`、Low `7`、Negligible `2`，48 not-fixed、17 wont-fix；raw license gate `FAIL`，enriched gate `PASS_LIMITED_SCOPE`。 |
 
-Run208 / [`e8d506c6429d873e639a74826789d75ac0ecaea9`](https://github.com/enjay-s/XDuckDB/commit/e8d506c6429d873e639a74826789d75ac0ecaea9) 保留为相邻完整 Artifact 闭合基线，标题为 `Add configuration documentation contract gate`。Run208 [`49474750718`](https://github.com/enjay-s/XDuckDB/actions/runs/49474750718) 五个 Job 均成功，总时长 `36m 25s`，Job 耗时为 `supply-chain 21s`、`test 36m 22s`、`native-compose 17m 31s`、`final-image-supply-chain 18m 43s`、`java-reference 1m 17s`。完成四件 Artifact ID、ZIP SHA256、ZIP 完整性、identity 和语义复算，结果为 `PASS_RUN208_ARTIFACT_SEMANTIC_SCOPE`。
+## 相邻内容闭合基线（Run209，2026-12-15 回写）
+
+Run209 / [`5eabbea256357c078196c92ae66fec3a1504f5d5`](https://github.com/enjay-s/XDuckDB/commit/5eabbea256357c078196c92ae66fec3a1504f5d5) 保留为相邻完整 Artifact 闭合基线，标题为 `docs: Refresh Run208 readiness identity`。Run209 [`49488078820`](https://github.com/enjay-s/XDuckDB/actions/runs/49488078820) 五个 Job 均成功，结果为 `PASS_RUN209_ARTIFACT_SEMANTIC_SCOPE`；Run209 结论只绑定 `5eabbea`，不能迁移给 Run222。
+
+## 更早内容闭合基线（R832，Run208，2026-12-15 回写）
+
+Run208 / [`e8d506c6429d873e639a74826789d75ac0ecaea9`](https://github.com/enjay-s/XDuckDB/commit/e8d506c6429d873e639a74826789d75ac0ecaea9) 保留为历史完整 Artifact 闭合基线，标题为 `Add configuration documentation contract gate`。Run208 [`49474750718`](https://github.com/enjay-s/XDuckDB/actions/runs/49474750718) 五个 Job 均成功，总时长 `36m 25s`，Job 耗时为 `supply-chain 21s`、`test 36m 22s`、`native-compose 17m 31s`、`final-image-supply-chain 18m 43s`、`java-reference 1m 17s`。完成四件 Artifact ID、ZIP SHA256、ZIP 完整性、identity 和语义复算，结果为 `PASS_RUN208_ARTIFACT_SEMANTIC_SCOPE`。
 
 | Run209 Artifact | ID / 来源 | ZIP SHA256 | 内容闭合 |
 |---|---:|---|---|
