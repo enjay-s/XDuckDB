@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import importlib.util
+import json
 import sys
 import tempfile
 import unittest
@@ -99,6 +100,46 @@ class ArtifactRedactionTest(unittest.TestCase):
 
         self.assertEqual(report["status"], "missing")
         self.assertEqual(report["gate"], "PASS")
+
+    def test_report_root_is_redacted_before_publication(self) -> None:
+        """报告自身不得通过 root 字段回传 Runner 工作区绝对路径。"""
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary) / RUNNER_WORKSPACE.lstrip("/")
+            root.mkdir(parents=True)
+            env = {"GITHUB_WORKSPACE": RUNNER_WORKSPACE}
+
+            report = MODULE.redact_directory(root, env)
+            serialized = json.dumps(report)
+
+            self.assertNotIn(RUNNER_WORKSPACE, report["root"])
+            self.assertNotIn(RUNNER_HOME, serialized)
+            self.assertIn("<CI_GITHUB_WORKSPACE>", report["root"])
+
+    def test_file_summary_path_is_redacted(self) -> None:
+        """文件摘要中的 path 也不能携带被扫描文件的绝对路径。"""
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / RUNNER_WORKSPACE.lstrip("/") / "ci.log"
+            path.parent.mkdir(parents=True)
+            path.write_text("safe\n", encoding="utf-8")
+            env = {"GITHUB_WORKSPACE": RUNNER_WORKSPACE}
+
+            summary = MODULE.redact_file(path, env)
+
+            self.assertNotIn(RUNNER_HOME, summary["path"])
+            self.assertIn("<CI_GITHUB_WORKSPACE>/ci.log", summary["path"])
+
+    def test_missing_report_root_is_redacted(self) -> None:
+        """缺失目录分支的 root 字段也必须使用同一隐私合同。"""
+        missing = Path(RUNNER_WORKSPACE) / "does-not-exist"
+
+        report = MODULE.redact_directory(
+            missing,
+            {"GITHUB_WORKSPACE": RUNNER_WORKSPACE},
+            allow_missing=True,
+        )
+
+        self.assertNotIn(RUNNER_WORKSPACE, report["root"])
+        self.assertEqual(report["root"], "<CI_GITHUB_WORKSPACE>/does-not-exist")
 
 
 if __name__ == "__main__":

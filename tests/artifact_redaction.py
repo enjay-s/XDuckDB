@@ -76,6 +76,12 @@ def is_text_candidate(path: Path) -> bool:
     return ".log-" in name or ".log." in name
 
 
+def redact_report_path(path: str | Path, env: dict[str, str] | None = None) -> str:
+    """把报告中的路径字段转换为不含本机身份的稳定文本。"""
+    raw = os.fsencode(path)
+    return redact_bytes(raw, env).decode("utf-8", "surrogateescape")
+
+
 def redact_file(path: Path, env: dict[str, str] | None = None) -> dict[str, object]:
     """原地重写一个受约束的文本证据文件，并返回字节变化摘要。"""
     raw = path.read_bytes()
@@ -83,7 +89,7 @@ def redact_file(path: Path, env: dict[str, str] | None = None) -> dict[str, obje
     if redacted != raw:
         path.write_bytes(redacted)
     return {
-        "path": str(path),
+        "path": redact_report_path(path, env),
         "bytes_before": len(raw),
         "bytes_after": len(redacted),
         "changed": redacted != raw,
@@ -106,7 +112,7 @@ def redact_directory(
         if allow_missing:
             return {
                 "schema": "xduckdb.artifact-redaction/v1",
-                "root": str(root),
+                "root": redact_report_path(root, env),
                 "status": "missing",
                 "files_scanned": 0,
                 "files_changed": 0,
@@ -138,7 +144,7 @@ def redact_directory(
             errors.append("read_or_write_failed")
     return {
         "schema": "xduckdb.artifact-redaction/v1",
-        "root": str(root),
+        "root": redact_report_path(root, env),
         "files_scanned": files,
         "files_changed": changed,
         "bytes_scanned": bytes_scanned,

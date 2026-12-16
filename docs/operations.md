@@ -77,7 +77,7 @@ xduckdb-local-worker <worker-port> <catalog-id> <warehouse> \
 
 四个上传 Artifact 的 Job 都在 `actions/upload-artifact` 前执行 `tests/artifact_redaction.py`。该工具递归处理日志、JSON、JSONL、YAML 和 properties 等文本证据，把 GitHub Runner、Windows 用户目录和显式工作区赋值统一替换为 `<WORKSPACE>` 或 `<CI_*>` 占位符。它只改写待上传的证据副本，不影响测试运行中的原始日志、查询语义比较和本地诊断。
 
-主测试 Job 分别覆盖 `ci-iceberg-jdbc`、`ci-iceberg-s3`、`ci-tpch-tiny` 和 `ci-tpch-sf1-rest`；Native Compose、Final Image Supply Chain 和 Java Reference 分别覆盖自己的输出目录。每个新 Artifact 都包含 `artifact-redaction.json`，记录扫描文件数、变更文件数、字节数和错误类别。Final Image 的 `SHA256SUMS` 继续只覆盖既有合同成员，不把脱敏报告自身加入总清单；路径脱敏后会重建总清单以及 runtime SBOM、owner binding、license sources、license enrichment 和 license content 五类 sidecar，使校验和绑定实际上传字节。
+主测试 Job 分别覆盖 `ci-iceberg-jdbc`、`ci-iceberg-s3`、`ci-tpch-tiny` 和 `ci-tpch-sf1-rest`；Native Compose、Final Image Supply Chain 和 Java Reference 分别覆盖自己的输出目录。每个新 Artifact 都包含 `artifact-redaction.json`，记录扫描文件数、变更文件数、字节数和错误类别。报告中的扫描根路径也经过同一套环境路径和个人目录规则脱敏，避免审计 JSON 自身回传 Runner workspace。Final Image 的 `SHA256SUMS` 继续只覆盖既有合同成员，不把脱敏报告自身加入总清单；路径脱敏后会重建总清单以及 runtime SBOM、owner binding、license sources、license enrichment 和 license content 五类 sidecar，使校验和绑定实际上传字节。
 
 历史 Run235 Iceberg Artifact 仍保留 42 个公开 Runner 路径命中；历史 ZIP 不可改写，该结果只绑定 Run235。新提交产生的 Run 必须重新下载 Artifact 并复算隐私，新 Artifact 的 `home_path` 与 `public_runner_paths` 都应为 0。
 
