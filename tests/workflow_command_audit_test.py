@@ -248,6 +248,44 @@ class WorkflowCommandAuditTest(unittest.TestCase):
             self.assertLess(redaction_position, upload_position, job_name)
             self.assertIn("artifact-redaction.json", job, job_name)
 
+
+    def test_final_image_redaction_rebuilds_sidecars_without_checksum_report(self) -> None:
+        """Final Image 脱敏后必须重建 sidecar，且不能把脱敏报告写入总清单。"""
+        workflow_text = WORKFLOW_PATH.read_text(encoding="utf-8")
+        job = workflow_text.split("  final-image-supply-chain:", 1)[1].split(
+            "\n  java-reference:", 1
+        )[0]
+        redaction_step = job.split("- name: 上传前脱敏最终镜像证据路径", 1)[1].split(
+            "- uses: actions/upload-artifact@", 1
+        )[0]
+        manifest_command = redaction_step.split(
+            "sha256sum identity.json", 1
+        )[1].split("> SHA256SUMS", 1)[0]
+        self.assertNotIn("artifact-redaction.json", manifest_command)
+        self.assertIn(
+            "sha256sum runtime-sbom-gate.json > runtime-sbom-gate.sha256",
+            redaction_step,
+        )
+        self.assertIn(
+            "sha256sum runtime-owner-binding.json > runtime-owner-binding.sha256",
+            redaction_step,
+        )
+        self.assertIn(
+            "sha256sum license-sources.json > license-sources.sha256",
+            redaction_step,
+        )
+        self.assertIn(
+            "sha256sum final-image.license-enriched.spdx.json license-enrichment.json",
+            redaction_step,
+        )
+        self.assertIn(
+            "sha256sum license-content-gate.json > license-content-gate.sha256",
+            redaction_step,
+        )
+        redaction_position = redaction_step.index("tests/artifact_redaction.py")
+        sidecar_position = redaction_step.index("sha256sum runtime-sbom-gate.json")
+        self.assertLess(redaction_position, sidecar_position)
+
     def test_current_workflow_pins_every_external_action(self) -> None:
         """验证当前 workflow 的全部外部 Action 都固定到完整 commit SHA。"""
         workflow_text = WORKFLOW_PATH.read_text(encoding="utf-8")

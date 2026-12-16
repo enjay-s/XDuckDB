@@ -540,18 +540,19 @@ jobs:
             test/localrun/ci-final-image-supply-chain > \
             test/localrun/ci-final-image-supply-chain/artifact-redaction.json
           cd test/localrun/ci-final-image-supply-chain
+          # artifact-redaction.json 是上传隐私审计，不进入产品证据总清单，避免报告自引用。
           sha256sum identity.json image-inspect.json image-id.txt image-tar.sha256 runtime-fingerprints.txt \
             source-snapshot.json build-materials.json image-binding.json runtime-sbom-gate.json \
             final-image.spdx.json final-image.license-enriched.spdx.json \
             final-image.enriched.spdx.json runtime-owner-binding.json \
             license-enrichment.json final-image-grype.json license-content-gate.json \
-            license-sources.json artifact-redaction.json > SHA256SUMS
-      - name: 记录许可证正文门禁摘要校验和
-        if: ${{ !cancelled() }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          cd test/localrun/ci-final-image-supply-chain
+            license-sources.json > SHA256SUMS
+          # 脱敏可能改写 JSON 或日志；在改写后重建所有相关 sidecar，防止摘要绑定旧字节。
+          sha256sum runtime-sbom-gate.json > runtime-sbom-gate.sha256
+          sha256sum runtime-owner-binding.json > runtime-owner-binding.sha256
+          sha256sum license-sources.json > license-sources.sha256
+          sha256sum final-image.license-enriched.spdx.json license-enrichment.json \
+            > license-enrichment.sha256
           sha256sum license-content-gate.json > license-content-gate.sha256
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
