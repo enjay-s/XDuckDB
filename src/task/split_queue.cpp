@@ -3,8 +3,11 @@
 
 #include "task/split_queue.hpp"
 
+#include <openssl/evp.h>
+
 #include <algorithm>
 #include <limits>
+#include <memory>
 #include <stdexcept>
 #include <type_traits>
 #include <utility>
@@ -12,29 +15,92 @@
 namespace xduckdb::task {
 namespace {
 
-// 比较 Iceberg split 的全部执行相关字段，确保同一 sequence 不能复用为不同输入。
-// sequence 只在单个 planNode 的更新流中标识一个 split；任何物理位置、删除文件或分区值变化
-// 都意味着 Coordinator 不能把它当作同一 split 重放。
-bool same_file(const iceberg::Split& a, const iceberg::Split& b)
+// 长度前缀写入避免相邻字符串或数组字段在哈希输入中产生歧义。
+void write_digest_bytes(EVP_MD_CTX* context, const void* data, std::size_t size)
 {
-    return a.path == b.path && a.start == b.start && a.length == b.length && a.file_size == b.file_size &&
-           a.position_deletes == b.position_deletes && a.record_count == b.record_count && a.data_location == b.data_location &&
-           a.spec_id == b.spec_id && a.partition_blocks == b.partition_blocks;
+    if (size != 0) {
+        EVP_DigestUpdate(context, data, size);
+    }
 }
 
-// 按 split 变体比较内容，Iceberg 与 Remote split 即使 sequence 相同也不能混用。
-bool same_split(const protocol::Split& a, const protocol::Split& b)
+void write_digest_size(EVP_MD_CTX* context, std::uint64_t value)
 {
-    if (a.index() != b.index()) {
-        return false;
+    write_digest_bytes(context, &value, sizeof(value));
+}
+
+void write_digest_string(EVP_MD_CTX* context, const std::string& value)
+{
+    write_digest_size(context, value.size());
+    write_digest_bytes(context, value.data(), value.size());
+}
+
+void write_digest_optional_spec(EVP_MD_CTX* context, const std::optional<std::uint32_t>& value)
+{
+    write_digest_size(context, value.has_value() ? 1 : 0);
+    if (value) {
+        write_digest_size(context, *value);
     }
-    if (protocol::split_weight(a) != protocol::split_weight(b)) {
-        return false;
+}
+
+void write_digest_position_deletes(EVP_MD_CTX* context,
+                                  const std::vector<iceberg::PositionDelete>& deletes)
+{
+    write_digest_size(context, deletes.size());
+    for (const auto& delete_file : deletes) {
+        write_digest_string(context, delete_file.path);
+        write_digest_size(context, delete_file.file_size);
+        write_digest_size(context, delete_file.record_count);
     }
-    if (const auto file = std::get_if<protocol::IcebergSplit>(&a)) {
-        return same_file(file->file, std::get<protocol::IcebergSplit>(b).file);
+}
+
+void write_digest_partition_blocks(EVP_MD_CTX* context, const std::vector<std::string>& blocks)
+{
+    write_digest_size(context, blocks.size());
+    for (const auto& block : blocks) {
+        write_digest_string(context, block);
     }
-    return std::get<protocol::RemoteSplit>(a) == std::get<protocol::RemoteSplit>(b);
+}
+
+// 计算全部执行相关字段的 SHA-256。sequence 本身由 Source 的键保存，不进入内容指纹；
+// 任何物理位置、删除文件、分区值、远端 producer 或权重变化都会改变指纹。
+SplitFingerprint split_fingerprint(const protocol::Split& split)
+{
+    std::unique_ptr<EVP_MD_CTX, decltype(&EVP_MD_CTX_free)> context(EVP_MD_CTX_new(), EVP_MD_CTX_free);
+    if (!context || EVP_DigestInit_ex(context.get(), EVP_sha256(), nullptr) != 1) {
+        throw std::runtime_error("Could not initialize Split content fingerprint");
+    }
+
+    write_digest_size(context.get(), split.index());
+    write_digest_size(context.get(), static_cast<std::uint64_t>(protocol::split_weight(split)));
+    std::visit([&](const auto& value) {
+        using Value = std::decay_t<decltype(value)>;
+        if constexpr (std::is_same_v<Value, protocol::IcebergSplit>) {
+            const auto& file = value.file;
+            write_digest_string(context.get(), file.path);
+            write_digest_size(context.get(), file.start);
+            write_digest_size(context.get(), file.length);
+            write_digest_size(context.get(), file.file_size);
+            write_digest_position_deletes(context.get(), file.position_deletes);
+            write_digest_size(context.get(), file.record_count);
+            write_digest_string(context.get(), file.data_location);
+            write_digest_optional_spec(context.get(), file.spec_id);
+            write_digest_partition_blocks(context.get(), file.partition_blocks);
+        } else {
+            write_digest_string(context.get(), value.producer);
+            write_digest_size(context.get(), value.port);
+            write_digest_size(context.get(), value.buffer);
+            write_digest_string(context.get(), value.host);
+            write_digest_size(context.get(), value.tls ? 1 : 0);
+        }
+    }, split);
+
+    SplitFingerprint digest{};
+    unsigned int digest_length = 0;
+    if (EVP_DigestFinal_ex(context.get(), digest.data(), &digest_length) != 1 ||
+        digest_length != digest.size()) {
+        throw std::runtime_error("Could not finalize Split content fingerprint");
+    }
+    return digest;
 }
 
 // 读取不同 split 变体共有的 sequenceId。
@@ -89,6 +155,9 @@ std::uint64_t metadata_bytes(const protocol::Split& split)
         }
     }, split);
 }
+
+// 指纹表项按保守的节点、键和 32 字节摘要估算，避免把哈希表实现细节当成精确 malloc 数。
+constexpr std::uint64_t fingerprint_entry_bytes = 128;
 
 void throw_capacity_exceeded(const SplitQueueLimits& limits, std::size_t pending_splits,
                              std::size_t tracked_splits, std::size_t incoming_splits,
@@ -145,7 +214,7 @@ void SplitQueue::apply(const protocol::TaskUpdate& update)
             }
             const auto seen = source.seen.find(id);
             if (seen != source.seen.end()) {
-                if (!same_split(seen->second, split)) {
+                if (seen->second != split_fingerprint(split)) {
                     throw std::invalid_argument("Trino split sequence was reused for different input");
                 }
             } else {
@@ -159,6 +228,7 @@ void SplitQueue::apply(const protocol::TaskUpdate& update)
     }
 
     // 所有来源、sequence 和内容都已校验后再检查容量，保证超限错误不会产生部分提交。
+    const auto tracked_incoming_bytes = static_cast<std::uint64_t>(pending.size()) * fingerprint_entry_bytes;
     if (limits_.max_pending_splits != 0 && work_.size() + pending.size() > limits_.max_pending_splits) {
         throw_capacity_exceeded(limits_, work_.size(), tracked_splits_, pending.size(), pending_metadata_bytes_,
                                tracked_metadata_bytes_, incoming_metadata);
@@ -173,7 +243,8 @@ void SplitQueue::apply(const protocol::TaskUpdate& update)
                                tracked_metadata_bytes_, incoming_metadata);
     }
     if (limits_.max_tracked_metadata_bytes != 0 &&
-        add_metadata_bytes(tracked_metadata_bytes_, incoming_metadata) > limits_.max_tracked_metadata_bytes) {
+        add_metadata_bytes(tracked_metadata_bytes_, tracked_incoming_bytes) >
+            limits_.max_tracked_metadata_bytes) {
         throw_capacity_exceeded(limits_, work_.size(), tracked_splits_, pending.size(), pending_metadata_bytes_,
                                tracked_metadata_bytes_, incoming_metadata);
     }
@@ -182,12 +253,12 @@ void SplitQueue::apply(const protocol::TaskUpdate& update)
         fragment_ = update.fragment;
     }
     for (auto& item : pending) {
-        sources_.at(item.plan_node).seen.emplace(sequence(item.split), item.split);
+        sources_.at(item.plan_node).seen.emplace(sequence(item.split), split_fingerprint(item.split));
         work_.push_back(std::move(item));
     }
     tracked_splits_ += pending.size();
     pending_metadata_bytes_ = add_metadata_bytes(pending_metadata_bytes_, incoming_metadata);
-    tracked_metadata_bytes_ = add_metadata_bytes(tracked_metadata_bytes_, incoming_metadata);
+    tracked_metadata_bytes_ = add_metadata_bytes(tracked_metadata_bytes_, tracked_incoming_bytes);
     for (const auto& assignment : update.assignments) {
         if (assignment.no_more_splits) {
             sources_.at(assignment.plan_node).no_more_splits = true;

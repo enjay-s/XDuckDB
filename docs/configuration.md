@@ -58,9 +58,9 @@ TaskUpdate 中的 Query 内存合同先用于 Exchange Page 份额；当前实�
 | `XDUCKDB_EXCHANGE_REQUEST_BYTES` | `65536` | 1 到 1048576，出站单次响应大小提示。实际服务端页缓冲上限为 1 MiB。 |
 | `XDUCKDB_HASH_OUTPUT_BUFFER_BYTES` | `1048576` | 1048576 到 16777216，HASH 输出页缓冲相关额度。 |
 | `XDUCKDB_MAX_PENDING_SPLITS_PER_TASK` | `100000` | 0 到 1000000。限制单个 Task 的 `work_` 待执行 split 数量；弹出后释放名额，超限整批返回 503。 |
-| `XDUCKDB_MAX_TRACKED_SPLITS_PER_TASK` | `1000000` | 0 到 10000000。限制 `seen` 为幂等重放保留的累计唯一 split 数量；弹出不释放该额度。 |
+| `XDUCKDB_MAX_TRACKED_SPLITS_PER_TASK` | `1000000` | 0 到 10000000。限制 `seen` 为幂等重放保留的累计唯一 split 指纹数量；弹出不释放该额度。 |
 | `XDUCKDB_MAX_PENDING_SPLIT_METADATA_BYTES` | `67108864` | 0 到 `INT64_MAX`。限制待执行 split 元数据的保守估算字节，不等同 Parquet 数据或 DuckDB 扫描内存。 |
-| `XDUCKDB_MAX_TRACKED_SPLIT_METADATA_BYTES` | `268435456` | 0 到 `INT64_MAX`。限制幂等去重保留的累计 split 元数据估算字节。 |
+| `XDUCKDB_MAX_TRACKED_SPLIT_METADATA_BYTES` | `268435456` | 0 到 `INT64_MAX`。限制幂等去重保留的累计 SHA-256 指纹和哈希表项估算字节。 |
 
 HTTP 线程池固定 8 个线程，任务队列容量 32。最多 4 个请求可进入阻塞等待，POST 更新额外保留 1 个等待名额。请求体上限为 1 MiB，读写超时为 5 秒，keep-alive 最大复用次数为 1。
 

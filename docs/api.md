@@ -75,7 +75,7 @@ HTTP 入站请求体上限为 1 MiB。`invalid_argument` 和 token 越界映射�
 
 相同 `taskId` 的重复 POST 复用已登记 Task。重复发送 `fragment` 时，协议层要求内容一致。更新通过 Task 状态锁串行应用，随后调度器安排执行。
 
-Split 容量采用两层保护。待执行容量随 `try_pop()` 释放，用于限制 Coordinator 瞬时下发速度和慢消费积压。已见 Split 的数量与元数据容量保留到 Task 取消或终态清理，因为相同 `sequenceId` 和内容的 TaskUpdate 重放仍依赖 `seen` 去重。容量检查在整批校验之后、任何 `seen` 或 `work` 提交之前执行，因此超限批次不会部分入队。Coordinator 应在 `Retry-After` 后用同一 TaskUpdate 幂等重试；重复且内容一致的 Split 不重复计数。
+Split 容量采用两层保护。待执行容量随 `try_pop()` 释放，用于限制 Coordinator 瞬时下发速度和慢消费积压。已见 Split 的数量与 SHA-256 内容指纹容量保留到 Task 取消或终态清理，因为相同 `sequenceId` 和内容的 TaskUpdate 重放仍依赖 `seen` 去重。完整 Split 只在待执行队列和执行路径中保留，`seen` 不继续持有路径、删除文件或分区 Block 字符串。容量检查在整批校验之后、任何 `seen` 或 `work` 提交之前执行，因此超限批次不会部分入队。Coordinator 应在 `Retry-After` 后用同一 TaskUpdate 幂等重试；重复且内容一致的 Split 不重复计数。
 
 已识别为 Trino Fragment、但当前 Worker 不具备执行语义的计划不在首包同步返回 `400`。注册模式会返回 `200 TaskInfo`，并把 Task 登记为 `FAILED`；`TaskStatus.failures[0].errorCode` 固定为 `REMOTE_TASK_ERROR` / `65542` / `INTERNAL_ERROR`，失败类型使用 `XDuckDBUnsupportedFragment`。这样 Coordinator 的状态轮询和重试看到的是同一个终态，不会把计划能力缺口误判成请求格式错误。本地 `/v1/task/local` 回放模式仍保留同步 `400`，方便开发时直接看到绑定异常。
 

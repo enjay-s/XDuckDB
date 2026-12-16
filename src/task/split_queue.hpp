@@ -8,9 +8,14 @@
 #include <mutex>
 #include <unordered_map>
 #include <unordered_set>
+#include <array>
 #include <string>
 
 namespace xduckdb::task {
+
+// Split 内容的 SHA-256 紧凑指纹。指纹只用于相同 sequence 的重放一致性判断，
+// 不参与执行；完整 Split 仍只在 work_ 或 ScanTask 执行路径中短暂持有。
+using SplitFingerprint = std::array<unsigned char, 32>;
 
 // SplitQueue 的有界准入配置。零值表示不启用对应维度的限制，主要用于单元测试和
 // 特殊本地回放；生产入口应同时设置数量和元数据字节上限，避免慢消费导致内存无界增长。
@@ -19,13 +24,13 @@ struct SplitQueueLimits {
     // 弹出后会释放 pending 名额；已弹出但未完成的 split 由 ScanTask 另行统计。
     std::size_t max_pending_splits = 0;
     // Source.seen 为幂等重放保留的累计唯一 split 数量。即使 split 已弹出，重放合同仍
-    // 需要 seen 内容，因此该维度防止海量唯一 split 长期占用元数据内存。
+    // 需要内容指纹，因此该维度防止海量唯一 split 长期占用指纹表内存。
     std::size_t max_tracked_splits = 0;
     // work_ 中 split 元数据的估算字节上限。该值保护路径、删除文件和分区值等
     // 协议对象的堆内存，不等同于 Parquet 数据文件的逻辑字节或 DuckDB 扫描内存。
     std::uint64_t max_pending_metadata_bytes = 0;
-    // Source.seen 中全部唯一 split 元数据的估算字节上限。弹出只减少 pending 字节，
-    // 不减少 tracked 字节，因此重放能力和内存保留都在该限制内。
+    // Source.seen 中全部唯一 split 的保守指纹与表项估算字节上限。弹出只减少 pending
+    // 字节，不减少 tracked 字节，因此重放能力和内存保留都在该限制内。
     std::uint64_t max_tracked_metadata_bytes = 0;
 };
 
@@ -82,7 +87,7 @@ struct SplitQueueSnapshot {
     std::int64_t queued_weight = 0;
     // 当前 work_ 中 split 元数据的估算字节数，便于诊断容量配置和慢消费积压。
     std::uint64_t queued_metadata_bytes = 0;
-    // Source.seen 中仍用于幂等重放的全部唯一 split 元数据估算字节数。
+    // Source.seen 中仍用于幂等重放的全部唯一 split 指纹表项估算字节数。
     std::uint64_t tracked_metadata_bytes = 0;
 };
 
@@ -116,7 +121,7 @@ public:
 
 private:
     struct Source {
-        std::unordered_map<std::uint64_t, protocol::Split> seen;
+        std::unordered_map<std::uint64_t, SplitFingerprint> seen;
         bool no_more_splits = false;
     };
 

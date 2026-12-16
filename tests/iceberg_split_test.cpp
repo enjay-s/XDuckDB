@@ -372,6 +372,29 @@ void task_splits()
     require(tracked_queue.snapshot().tracked_metadata_bytes > 0,
             "Snapshot must expose estimated tracked metadata bytes");
 
+    // 指纹表只保存固定大小摘要，因此长路径不会把累计 seen 表项重新放大成完整 Split 元数据。
+    xduckdb::task::SplitQueue fingerprint_queue({"left"});
+    const std::string long_path(4096, 'a');
+    const TaskUpdate fingerprint_first{
+        "{\"id\":\"fingerprint\"}",
+        {{"left", {IcebergSplit{51, 100, {long_path, 0, 10, 20}}}, false}}};
+    fingerprint_queue.apply(fingerprint_first);
+    require(fingerprint_queue.snapshot().tracked_metadata_bytes == 128,
+            "Tracked seen state must charge the compact fingerprint entry rather than full strings");
+    fingerprint_queue.apply(fingerprint_first);
+    require(fingerprint_queue.snapshot().queued == 1,
+            "Identical long-path replay must remain idempotent with compact fingerprints");
+    const TaskUpdate fingerprint_conflict{
+        std::nullopt,
+        {{"left", {IcebergSplit{51, 100, {long_path + "-changed", 0, 10, 20}}}, false}}};
+    try {
+        fingerprint_queue.apply(fingerprint_conflict);
+        throw std::runtime_error("Changed split content after fingerprint compaction was accepted");
+    } catch (const std::invalid_argument&) {
+    }
+    require(fingerprint_queue.snapshot().queued == 1,
+            "Conflict after fingerprint compaction must not add a work item");
+
     xduckdb::task::SplitQueueLimits metadata_limits{0, 0, 1, 0};
     xduckdb::task::SplitQueue metadata_queue({"left"}, metadata_limits);
     try {
