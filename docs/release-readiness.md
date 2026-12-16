@@ -2,11 +2,40 @@
 
 本文把 DuckWorker 从“公开 CI 可演示”到“企业生产替换 TrinoWorker”的验收条件拆成独立 Gate。能力说明见[兼容性矩阵](compatibility.md)，协议合同见 [HTTP 接口](api.md)和[架构合同](architecture.md)，部署与回滚见[运维指南](operations.md)，安全漏洞处置见[安全政策](../SECURITY.md)。供应链 SBOM、依赖清单和审计入口由独立 owner 维护，本文只定义准出 Gate，不把尚未进入当前提交的文档作为已发布事实源。
 
+## 2026-12-16 13:35 Coordinator 租约 `86ecbc9` 与文档 HEAD `ba0ddfc` CI/Artifact 已闭合
+
+`86ecbc98d98b21f95bf9b561d0ac7b235ca8e70c`（`Add Coordinator task lease recovery`）的
+Run232 [`49721441388`](https://github.com/enjay-s/XDuckDB/actions/runs/49721441388)
+终态为 `completed/success`，五个 Job 全部成功。当前文档提交
+`ba0ddfc58263115e5d34aaf8adaf7615b2557c96` 的 Run233
+[`49722205201`](https://github.com/enjay-s/XDuckDB/actions/runs/49722205201)
+同样为 `completed/success`，五个 Job 全部成功。13:28 CST 专用 SSH 读回
+`enjay-s/XDuckDB:main=ba0ddfc...`，产品仓本地 HEAD 与远端一致。
+
+Run232 四件 Artifact 的 `--apply` 验收全部 exit 0：reference QueryId
+`20261216_045132_00005_wim4i` 两行相等；native-compose TPC-H `22/22 PASS`；Iceberg
+Tiny/SF1 各 `22/22 PASS`、并发 `32/32`、JDBC 39 组与 S3 40 组零 mismatch；Final Image
+`PASS_FINAL_IMAGE_ARTIFACT_SCOPE`，Image ID
+`sha256:70aa128961bd0d9eda7a0998b01642c48d2c8b539e08c3e8a706f85bd746777a`。
+
+Run233 四件 Artifact 也独立完成相同验收并全部 exit 0：reference QueryId
+`20261216_045714_00005_fyv9j` 两行相等；native-compose TPC-H `22/22 PASS`；Iceberg
+Tiny/SF1 各 `22/22 PASS`、并发 `32/32`、JDBC 39 组与 S3 40 组零 mismatch；Final Image
+Image ID `sha256:906225b88c3b190e0713d4192864d981c34d365b57b8792cf9ccc608d391c845`。
+两个 Final Image 的 Grype 均为 65 matches、Critical/High 0；raw license gate 仍
+`FAIL`，缺 57 个 license text，因此 `legal_acceptance=NOT_ASSESSED`、
+`build_provenance=NOT_AUTHENTICATED`。
+
+页面最新红叉仍是 Run228 / `d2ce278` 与 Run227 / `b2d9a37` 的 SeaweedFS 端口冲突，
+已由 `d0d8b95` 修复，Run229–Run233 连续成功。Run232/Run233 闭合的是公开 CI 和 Artifact
+语义范围；真实 Java Coordinator 长稳、跨主机网络分区、十万级 Split、等资源性能、
+法律接受、provenance、canary 和自动回滚仍未闭合，整体状态继续为 `PARTIAL_NO_GO`。
+
 ## 2026-12-16 12:56 Coordinator 租约候选 `86ecbc9`
 
 `86ecbc98d98b21f95bf9b561d0ac7b235ca8e70c`（`Add Coordinator task lease recovery`）已推送至 `enjay-s/XDuckDB:main`，专用 GitHub SSH 读回一致。该提交新增 `XDUCKDB_TASK_CONTROL_LEASE_TIMEOUT_SECONDS`，默认 120 秒并对齐 Trino 484 `task.client-timeout`；Coordinator 控制面请求续租，数据面结果请求不续租。超时 Task 进入 `FAILED`，错误码为 `ABANDONED_TASK` / `65553`，释放 DuckDB 连接、Split、算子和页面资源，并增加 `task_lifecycle.abandoned_tasks`。
 
-提交前本地 Gate 为：Release 增量构建 exit 0；`--control-lease` HTTP 合同 PASS；Python `Ran 222 tests ... OK`；配置、文档、隐私合同审计 PASS；CTest `6/6 tests passed`，总时长 156.11s；`git diff --check` PASS。推送后的 Run232 [`49721441388`](https://github.com/enjay-s/XDuckDB/actions/runs/49721441388) 在 12:54 CST 仍为 `IN_PROGRESS`，精确 SHA 的公开 CI 和 Artifact 尚未终态确认，因此该身份的公开准出状态为 `PENDING`，不能继承 Run231 / `9015f27` 的成功结论。
+提交前本地 Gate 为：Release 增量构建 exit 0；`--control-lease` HTTP 合同 PASS；Python `Ran 222 tests ... OK`；配置、文档、隐私合同审计 PASS；CTest `6/6 tests passed`，总时长 156.11s；`git diff --check` PASS。Run232 的终态和 Artifact 结果已在上方 13:35 段落闭合。
 
 该修复闭合的是控制面失联后的孤儿 Task 确定性回收和本地合同。真实 Java Coordinator 长稳、跨主机网络分区、Coordinator 错误预算、十万级 Split、长稳内存泄漏、等资源性能、签名/provenance、法律接受、canary 和自动回滚仍为生产准出缺口，整体状态继续为 `PARTIAL_NO_GO`。
 
