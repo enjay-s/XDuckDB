@@ -341,6 +341,9 @@ void task_splits()
     } catch (const xduckdb::task::SplitQueueCapacityExceeded& error) {
         require(error.queued_splits() == 2 && error.incoming_splits() == 1 && error.split_limit() == 2,
                 "Capacity error must expose pending counts and limit");
+        require(error.kind() == xduckdb::task::SplitQueueCapacityKind::pending_backpressure_retryable &&
+                    error.retryable(),
+                "Pending occupancy overflow must remain retryable backpressure");
     }
     require(capacity_queue.snapshot().queued == 2, "Rejected batch must not partially enqueue splits");
     require(capacity_queue.try_pop().has_value(), "First queued split should be consumable");
@@ -364,6 +367,9 @@ void task_splits()
     } catch (const xduckdb::task::SplitQueueCapacityExceeded& error) {
         require(error.tracked_splits() == 2 && error.tracked_split_limit() == 2,
                 "Tracked capacity must count seen splits after pop");
+        require(error.kind() == xduckdb::task::SplitQueueCapacityKind::tracked_limit_permanent &&
+                    !error.retryable(),
+                "Tracked lifetime capacity overflow must be permanent for the same update");
     }
     tracked_queue.apply({std::nullopt, {{"left", {
         IcebergSplit{31, 100, {"tracked-1.parquet", 0, 10, 20}},
@@ -405,8 +411,26 @@ void task_splits()
     } catch (const xduckdb::task::SplitQueueCapacityExceeded& error) {
         require(error.metadata_limit() == 1 && error.incoming_metadata_bytes() > 1,
                 "Metadata capacity error must expose conservative estimate");
+        require(error.kind() == xduckdb::task::SplitQueueCapacityKind::batch_exceeds_pending_limit_permanent &&
+                    !error.retryable(),
+                "Single batch larger than an empty metadata limit must be permanent");
     }
     require(metadata_queue.snapshot().queued == 0, "Oversized metadata batch must remain atomic");
+
+    xduckdb::task::SplitQueueLimits batch_count_limits{1, 0, 0, 0};
+    xduckdb::task::SplitQueue batch_count_queue({"left"}, batch_count_limits);
+    try {
+        batch_count_queue.apply({"{\"id\":\"batch-count\"}", {{"left", {
+            IcebergSplit{61, 100, {"batch-1.parquet", 0, 10, 20}},
+            IcebergSplit{62, 100, {"batch-2.parquet", 0, 10, 20}},
+        }, false}}});
+        throw std::runtime_error("Oversized count batch was not enforced");
+    } catch (const xduckdb::task::SplitQueueCapacityExceeded& error) {
+        require(error.kind() == xduckdb::task::SplitQueueCapacityKind::batch_exceeds_pending_limit_permanent &&
+                    !error.retryable(),
+                "Batch larger than an empty count limit must be permanent");
+    }
+    require(batch_count_queue.snapshot().queued == 0, "Oversized count batch must remain atomic");
 }
 
 void partitioned_join(duckdb_database database)

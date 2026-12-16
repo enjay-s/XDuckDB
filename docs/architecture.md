@@ -149,7 +149,7 @@ POST TaskUpdate 首包
 
 `SplitQueue` 只负责 split 去重、封口和待执行项。已经从队列取出的 split、正在进行的 HTTP 请求和远端 EOS 由 `ScanTask` 跟踪。`input_complete()` 为真不代表 Task 已经完成，只代表没有新的待取 split。
 
-容量保护区分两个集合。`work_` 是尚未弹出的待执行项，容量随 `try_pop()` 释放；`Source.seen` 保存所有已接受 Split 的 sequence 到 SHA-256 内容指纹，因此累计指纹数量和表项容量不会在弹出后释放。完整 Split 对象在弹出后由 `ScanTask` 的在途结构接管，`seen` 不继续复制长路径、删除文件和分区 Block。`SplitQueue::apply()` 先完成来源、sequence、内容指纹和封口校验，再计算本批新增量与容量，最后才提交 `seen` 和 `work_`。超限时整批拒绝，HTTP 层映射为 `503 split_queue_capacity` 并返回 `Retry-After: 1`，Coordinator 可在消费后用同一 TaskUpdate 重试。pending 元数据字节是保守估算，用于限制路径、删除文件和分区 Block 等协议对象；tracked 字节按固定指纹表项估算，二者都不等同于 Parquet 文件字节或 DuckDB 扫描内存。
+容量保护区分两个集合。`work_` 是尚未弹出的待执行项，容量随 `try_pop()` 释放；`Source.seen` 保存所有已接受 Split 的 sequence 到 SHA-256 内容指纹，因此累计指纹数量和表项容量不会在弹出后释放。完整 Split 对象在弹出后由 `ScanTask` 的在途结构接管，`seen` 不继续复制长路径、删除文件和分区 Block。`SplitQueue::apply()` 先完成来源、sequence、内容指纹和封口校验，再计算本批新增量与容量，最后才提交 `seen` 和 `work_`。超限时整批拒绝，并按恢复语义分型：当前积压导致的 pending 拥塞映射为 `503 split_queue_capacity`、`Retry-After: 1`，Coordinator 可在消费后用同一 TaskUpdate 重试；单批超过空队列上限或 tracked 生命周期额度映射为 `413 split_queue_batch_too_large` 或 `413 split_queue_tracked_limit`，不返回 `Retry-After`。pending 元数据字节是保守估算，用于限制路径、删除文件和分区 Block 等协议对象；tracked 字节按固定指纹表项估算，二者都不等同于 Parquet 文件字节或 DuckDB 扫描内存。
 
 调度反馈也沿同一所有权边界生成。`SplitQueue::snapshot()` 在队列锁内复制仍在 deque 中的
 数量；`ScanTask::split_scheduler_snapshot()` 再把已弹出但尚未开始的

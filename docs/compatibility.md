@@ -915,7 +915,7 @@ Run83 证据闭合 `93faf62` 精确提交的公开 CI、三个 Artifact digest�
 | 消费者 → 生产者 | `GET .../results/{buffer}/{token}/acknowledge` | 确认 token 之前的页。下一次取页请求也会确认已消费的前缀。 |
 | 消费者 → 生产者 | `DELETE .../results/{buffer}` | 关闭结果缓冲，成功返回 `204`。 |
 | Trino → Worker | `DELETE /v1/task/{taskId}` | 取消 Task 并返回状态。 |
-| 运维 → Worker | `GET /v1/xduckdb/metrics` | 使用内部认证，读取 `task_http_503` 的分类累计计数。 |
+| 运维 → Worker | `GET /v1/xduckdb/metrics` | 使用内部认证，读取 `task_http_503` 和 `task_http_413` 的分类累计计数。 |
 
 每个 Task 实例的结果页 token 从 0 开始。注册模式可能先收到取页再收到 TaskUpdate。Worker 可以先用稳定实例身份返回未完成空页，首包创建时沿用该身份。下游仅在消费成功后推进 token，读取 EOS 后关闭上游缓冲。HTTP 认证、路由及响应实现见 [local_worker.cpp](../src/server/local_worker.cpp) 和 [direct_exchange_client.cpp](../src/exchange/direct_exchange_client.cpp)。
 

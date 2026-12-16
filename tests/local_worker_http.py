@@ -996,7 +996,7 @@ def check_early_partition_close(executable, directory):
 
 
 def check_early_buffer_close_retry(executable, directory):
-    """验证首包容量拒绝不会消费早到关闭意图，后续合法 TaskUpdate 重试仍销毁 Buffer。"""
+    """验证永久批次拒绝不会消费早到关闭意图，后续合法 TaskUpdate 仍销毁 Buffer。"""
     headers, env = fixture_auth()
     env["XDUCKDB_MAX_PENDING_SPLITS_PER_TASK"] = "1"
     env["XDUCKDB_MAX_TRACKED_SPLITS_PER_TASK"] = "1"
@@ -1013,15 +1013,15 @@ def check_early_buffer_close_retry(executable, directory):
         second_split["sequenceId"] = 2
         splits.append(second_split)
         code, response_headers, body = fetch(port, "POST", task, overflow, headers)
-        require(code == 503 and response_headers.get("x-xduckdb-unavailable-reason") == "split_queue_capacity",
-                f"Oversized first TaskUpdate must be rejected with 503, got {code}: {body!r}")
+        require(code == 413 and response_headers.get("x-xduckdb-unavailable-reason") == "split_queue_batch_too_large",
+                f"Oversized first TaskUpdate must be rejected with 413, got {code}: {body!r}")
         require(fetch(port, "POST", task, document, headers)[0] == 200,
-                "A valid retry must admit the Task after capacity rejection")
+                "A valid smaller update must admit the Task after batch rejection")
 
         code, result_headers, payload = fetch(port, "GET", buffer_path + "/0", headers=headers)
         require(code == 204 and payload == b"", "Retried TaskUpdate must preserve the early close")
         require(result_headers["x-trino-buffer-complete"] == "true",
-                "Early close must survive a split-capacity retry")
+                "Early close must survive a rejected oversized batch")
         code, _, body = fetch(port, "DELETE", task + "?abort=false", headers=headers)
         require(code == 200 and json.loads(body)["taskStatus"]["state"] == "CANCELED",
                 "Closed single buffer must converge the retried Task to CANCELED")
@@ -2350,12 +2350,12 @@ def check_node_physical_stats(executable, directory):
 
 
 def check_split_queue_capacity(executable, directory):
-    """验证首批和增量 Split 超容量均返回可重试 503，且拒绝批次保持原子。"""
+    """验证 pending 拥塞返回可重试 503，单批超过空队列上限返回永久 413。"""
     document = request(directory / "http-fixture.parquet")
     open_document = copy.deepcopy(document)
     open_document["splitAssignments"][0]["noMoreSplits"] = False
     env = dict(os.environ, XDUCKDB_MAX_PENDING_SPLITS_PER_TASK="1",
-               XDUCKDB_MAX_TRACKED_SPLITS_PER_TASK="1")
+               XDUCKDB_MAX_TRACKED_SPLITS_PER_TASK="100")
     with running_worker(executable, CATALOG, directory, env=env) as (port, _):
         task = TASK
         limited = copy.deepcopy(open_document)
@@ -2366,10 +2366,11 @@ def check_split_queue_capacity(executable, directory):
         limited["splitAssignments"][0]["splits"][0]["sequenceId"] = 1
         limited["splitAssignments"][0]["splits"][1]["sequenceId"] = 2
         code, headers, body = fetch(port, "POST", task, limited)
-        require(code == 503, f"Initial oversized split batch returned {code}: {body!r}")
-        require(headers.get("x-xduckdb-unavailable-reason") == "split_queue_capacity",
-                "Capacity rejection must expose the stable reason header")
-        require(headers.get("retry-after") == "1", "Capacity rejection must suggest retry after one second")
+        require(code == 413, f"Initial oversized split batch returned {code}: {body!r}")
+        require(headers.get("x-xduckdb-unavailable-reason") == "split_queue_batch_too_large",
+                "Permanent batch rejection must expose the stable reason header")
+        require("retry-after" not in headers, "Permanent rejection must not suggest retry")
+        require(json.loads(body)["retryable"] is False, "Permanent rejection body must mark retryable false")
         require(fetch(port, "GET", task)[0] == 404, "Rejected initial batch must not register a Task")
 
         code, _, body = fetch(port, "POST", task, open_document)
@@ -2377,19 +2378,50 @@ def check_split_queue_capacity(executable, directory):
         replay = copy.deepcopy(open_document)
         require(fetch(port, "POST", task, replay)[0] == 200,
                 "Identical split replay must remain idempotent under capacity")
+        blocked = copy.deepcopy(open_document)
+        blocked["splitAssignments"][0]["splits"][0]["sequenceId"] = 2
+        require(fetch(port, "POST", task, blocked)[0] == 200,
+                "Second split must fill the pending occupancy limit")
         overflow = copy.deepcopy(open_document)
         overflow["splitAssignments"][0]["splits"] = [
             copy.deepcopy(overflow["splitAssignments"][0]["splits"][0])
         ]
-        overflow["splitAssignments"][0]["splits"][0]["sequenceId"] = 2
+        overflow["splitAssignments"][0]["splits"][0]["sequenceId"] = 3
         code, headers, body = fetch(port, "POST", task, overflow)
         require(code == 503, f"Incremental oversized split returned {code}: {body!r}")
         require(headers.get("x-xduckdb-unavailable-reason") == "split_queue_capacity",
                 "Incremental capacity rejection must use the same reason")
+        require(headers.get("retry-after") == "1",
+                "Pending occupancy rejection must suggest retry after one second")
+        require(json.loads(body)["retryable"] is True,
+                "Pending occupancy rejection body must mark retryable true")
         status = json.loads(fetch(port, "GET", task + "/status")[2])
         require(status["state"] == "RUNNING",
                 f"Rejected incremental batch must leave the Task usable: {status['state']}")
         require(fetch(port, "DELETE", task)[0] == 200, "Capacity test Task cleanup failed")
+    tracked_headers, tracked_auth_env = fixture_auth()
+    tracked_env = {**tracked_auth_env, "XDUCKDB_MAX_PENDING_SPLITS_PER_TASK": "100",
+                   "XDUCKDB_MAX_TRACKED_SPLITS_PER_TASK": "1"}
+    with running_worker(executable, CATALOG, directory, ("1", "native-capacity", "fixture"),
+                        env=tracked_env) as (tracked_port, _):
+        tracked_task = "/v1/task/trackedcapacity.0.0.0"
+        tracked_document = copy.deepcopy(open_document)
+        code, _, body = fetch(tracked_port, "POST", tracked_task, tracked_document, tracked_headers)
+        require(code == 200, f"First tracked split must be admitted: {code} {body!r}")
+        next_tracked = copy.deepcopy(open_document)
+        next_tracked["splitAssignments"][0]["splits"][0]["sequenceId"] = 3
+        code, headers, body = fetch(tracked_port, "POST", tracked_task, next_tracked, tracked_headers)
+        require(code == 413, f"Tracked lifetime overflow returned {code}: {body!r}")
+        require(headers.get("x-xduckdb-unavailable-reason") == "split_queue_tracked_limit",
+                "Tracked capacity rejection must expose the stable reason header")
+        require("retry-after" not in headers, "Tracked lifetime rejection must not suggest retry")
+        require(json.loads(body)["retryable"] is False,
+                "Tracked rejection body must mark retryable false")
+        metrics = json.loads(fetch(tracked_port, "GET", "/v1/xduckdb/metrics", headers=tracked_headers)[2])
+        require(metrics["task_http_413"]["split_queue_tracked_limit"] >= 1,
+                f"Tracked rejection must increment task_http_413: {metrics}")
+        require(fetch(tracked_port, "DELETE", tracked_task, headers=tracked_headers)[0] == 200,
+                "Tracked capacity test Task cleanup failed")
     print("HTTP split queue capacity backpressure: PASS")
 
 

@@ -101,22 +101,52 @@ std::unique_lock<std::mutex> lock_task(std::mutex& mutex, RequestWaitSlot& wait)
 
 class TaskHttpRejections {
 public:
-    enum Reason { active_tasks, retained_tasks, unregistered_task, lock_wait, pending_tasks, stopping,
-                  split_queue_capacity };
+    enum Reason {
+        active_tasks,
+        retained_tasks,
+        unregistered_task,
+        lock_wait,
+        pending_tasks,
+        stopping,
+        split_queue_capacity,
+        split_queue_batch_too_large,
+        split_queue_tracked_limit,
+    };
 
     TaskHttpRejections()
     {
         for (auto& count : counts_) std::atomic_init(&count, std::uint64_t{0});
     }
 
-    void reject(Response& response, Reason reason)
+    void reject(
+        Response& response,
+        Reason reason,
+        task::SplitQueueCapacityKind capacity_kind = task::SplitQueueCapacityKind::pending_backpressure_retryable)
     {
-        counts_[reason].fetch_add(1, std::memory_order_relaxed);
+        Reason metric_reason = reason;
+        if (reason == split_queue_capacity &&
+            capacity_kind != task::SplitQueueCapacityKind::pending_backpressure_retryable) {
+            metric_reason = capacity_kind == task::SplitQueueCapacityKind::batch_exceeds_pending_limit_permanent
+                                ? split_queue_batch_too_large
+                                : split_queue_tracked_limit;
+        }
+        counts_[metric_reason].fetch_add(1, std::memory_order_relaxed);
+        if (reason == split_queue_capacity &&
+            capacity_kind != task::SplitQueueCapacityKind::pending_backpressure_retryable) {
+            response.status = 413;
+            response.set_header("X-XDuckDB-Unavailable-Reason",
+                                capacity_names_[static_cast<std::size_t>(capacity_kind)]);
+            response.set_content(R"({"error":"split queue admission rejected","retryable":false})",
+                                 "application/json");
+            return;
+        }
         response.status = 503;
         response.set_header("X-XDuckDB-Unavailable-Reason", names_[reason]);
         if (reason == split_queue_capacity) {
-            // Coordinator 应在 Worker 消费一部分 split 后重试同一幂等 TaskUpdate。
+            // pending 积压会随消费释放；Coordinator 可稍后用同一幂等 TaskUpdate 重试。
             response.set_header("Retry-After", "1");
+            response.set_content(R"({"error":"split queue capacity exceeded","retryable":true})",
+                                 "application/json");
         }
     }
 
@@ -125,11 +155,17 @@ public:
     {
         std::ostringstream body;
         body << R"({"task_http_503":{)";
-        for (std::size_t index = 0; index < names_.size(); ++index) {
+        constexpr std::size_t retryable_limit = static_cast<std::size_t>(split_queue_capacity) + 1;
+        for (std::size_t index = 0; index < retryable_limit; ++index) {
             if (index != 0) body << ',';
             body << std::quoted(names_[index]) << ':' << counts_[index].load(std::memory_order_relaxed);
         }
-        body << "},\"exchange_prefetch_inflight_bytes\":" << prefetch_inflight_bytes;
+        body << R"(},"task_http_413":{)";
+        for (std::size_t index = retryable_limit; index < names_.size(); ++index) {
+            if (index != retryable_limit) body << ',';
+            body << std::quoted(names_[index]) << ':' << counts_[index].load(std::memory_order_relaxed);
+        }
+        body << R"(},"exchange_prefetch_inflight_bytes":)" << prefetch_inflight_bytes;
         if (allocation) {
             body << ",\"duckdb_allocation_limit_bytes\":" << allocation->limit()
                  << ",\"duckdb_allocation_reserved_bytes\":" << allocation->reserved();
@@ -139,9 +175,22 @@ public:
     }
 
 private:
-    static constexpr std::array names_{"active_task_limit", "retained_task_limit", "task_not_registered",
-                                      "task_lock_wait_limit", "pending_task_limit", "worker_shutting_down",
-                                      "split_queue_capacity"};
+    static constexpr std::array names_{
+        "active_task_limit",
+        "retained_task_limit",
+        "task_not_registered",
+        "task_lock_wait_limit",
+        "pending_task_limit",
+        "worker_shutting_down",
+        "split_queue_capacity",
+        "split_queue_batch_too_large",
+        "split_queue_tracked_limit",
+    };
+    static constexpr std::array capacity_names_{
+        "split_queue_capacity",
+        "split_queue_batch_too_large",
+        "split_queue_tracked_limit",
+    };
     std::array<std::atomic<std::uint64_t>, names_.size()> counts_;
 };
 
@@ -1150,9 +1199,9 @@ int serve_local(duckdb_database database, std::string catalog_id,
                     task = std::make_shared<TaskEntry>(id, instance, *node, port, node_memory,
                                                       std::move(query_memory), error.what());
                     std::cerr << "Trino rejected Task request: " + std::string(error.what()) + "\n";
-                } catch (const task::SplitQueueCapacityExceeded&) {
+                } catch (const task::SplitQueueCapacityExceeded& error) {
                     // 首批容量不足时不构造和登记 Task；Coordinator 可稍后用同一首包重试。
-                    rejections.reject(response, TaskHttpRejections::split_queue_capacity);
+                    rejections.reject(response, TaskHttpRejections::split_queue_capacity, error.kind());
                     return;
                 }
                 if (node) {
@@ -1177,8 +1226,8 @@ int serve_local(duckdb_database database, std::string catalog_id,
             // 已有 Task 复用首包计划；update() 内部重新解码完整请求并原子应用 split/缓冲变化。
             try {
                 task->scan.update(request.body);
-            } catch (const task::SplitQueueCapacityExceeded&) {
-                rejections.reject(response, TaskHttpRejections::split_queue_capacity);
+            } catch (const task::SplitQueueCapacityExceeded& error) {
+                rejections.reject(response, TaskHttpRejections::split_queue_capacity, error.kind());
                 return;
             }
             task->wire.buffer_version = std::max(task->wire.buffer_version, buffer_version);

@@ -591,13 +591,27 @@ def audit_http_reason_contracts(repo_root: Path = DEFAULT_REPO_ROOT) -> list[str
     if names_match is None:
         return ["missing TaskHttpRejections names_ enumeration"]
 
-    reasons = re.findall(r'"([a-z_]+)"', names_match.group(1))
+    names_block = names_match.group(1)
+    reasons = re.findall(r'"([a-z_]+)"', names_block)
     if len(reasons) != len(set(reasons)):
         failures.append("duplicate HTTP 503 reason in names_ enumeration")
 
     for reason in reasons:
         if f"`{reason}`" not in api_text:
             failures.append(f"docs/api.md missing HTTP 503 reason {reason}")
+
+    capacity_names_match = re.search(
+        r"static constexpr std::array capacity_names_\{(.*?)\};",
+        source,
+        re.S,
+    )
+    if capacity_names_match is None:
+        failures.append("missing split capacity rejection reason enumeration")
+    else:
+        capacity_reasons = re.findall(r'"([a-z_]+)"', capacity_names_match.group(1))
+        for reason in capacity_reasons:
+            if f"`{reason}`" not in api_text:
+                failures.append(f"docs/api.md missing split capacity reason {reason}")
 
     if 'response.set_header("Retry-After", "1")' not in source:
         failures.append("missing Retry-After header for split queue capacity")
@@ -609,6 +623,10 @@ def audit_http_reason_contracts(repo_root: Path = DEFAULT_REPO_ROOT) -> list[str
         failures.append("missing task_http_503 metrics serialization")
     if "`task_http_503`" not in api_text:
         failures.append("docs/api.md missing task_http_503 metrics contract")
+    if 'body << R"(},"task_http_413":{)' not in source:
+        failures.append("missing task_http_413 metrics serialization")
+    if "`task_http_413`" not in api_text:
+        failures.append("docs/api.md missing task_http_413 metrics contract")
 
     return failures
 

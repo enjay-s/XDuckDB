@@ -15,7 +15,16 @@ namespace xduckdb::task {
 
 // Split 内容的 SHA-256 紧凑指纹。指纹只用于相同 sequence 的重放一致性判断，
 // 不参与执行；完整 Split 仍只在 work_ 或 ScanTask 执行路径中短暂持有。
+// 该机制按 SHA-256 实际碰撞概率处理冲突；若发生碰撞，不同内容可能被视为相同重放。
 using SplitFingerprint = std::array<unsigned char, 32>;
+
+// 容量拒绝的恢复语义。pending 拥塞会随 Worker 消费释放；批次超过空队列上限或
+// tracked 累计额度时，同一 TaskUpdate 原样重试不会恢复。
+enum class SplitQueueCapacityKind {
+    pending_backpressure_retryable,
+    batch_exceeds_pending_limit_permanent,
+    tracked_limit_permanent,
+};
 
 // SplitQueue 的有界准入配置。零值表示不启用对应维度的限制，主要用于单元测试和
 // 特殊本地回放；生产入口应同时设置数量和元数据字节上限，避免慢消费导致内存无界增长。
@@ -36,19 +45,27 @@ struct SplitQueueLimits {
 
 // 新批次会使待处理队列超过准入上限。HTTP 层将它映射为 503，Coordinator 可在
 // Worker 消费后用同一 TaskUpdate 幂等重试；队列不会提交该批中的任何新 split。
+// tracked 或单批永久超限由 kind 标明，HTTP 层不能继续附加可重试语义。
 class SplitQueueCapacityExceeded : public std::runtime_error {
 public:
-    SplitQueueCapacityExceeded(std::string message, std::size_t pending_splits, std::size_t tracked_splits,
+    SplitQueueCapacityExceeded(SplitQueueCapacityKind kind, std::string message,
+                               std::size_t pending_splits, std::size_t tracked_splits,
                                std::size_t incoming_splits, std::size_t pending_split_limit,
                                std::size_t tracked_split_limit, std::uint64_t pending_metadata_bytes,
                                std::uint64_t tracked_metadata_bytes, std::uint64_t incoming_metadata_bytes,
                                std::uint64_t pending_metadata_limit, std::uint64_t tracked_metadata_limit)
-        : std::runtime_error(std::move(message)), queued_splits_(pending_splits), tracked_splits_(tracked_splits),
+        : std::runtime_error(std::move(message)), kind_(kind), queued_splits_(pending_splits),
+          tracked_splits_(tracked_splits),
           incoming_splits_(incoming_splits), split_limit_(pending_split_limit),
           tracked_split_limit_(tracked_split_limit), queued_metadata_bytes_(pending_metadata_bytes),
           tracked_metadata_bytes_(tracked_metadata_bytes), incoming_metadata_bytes_(incoming_metadata_bytes),
           metadata_limit_(pending_metadata_limit), tracked_metadata_limit_(tracked_metadata_limit) {}
 
+    SplitQueueCapacityKind kind() const { return kind_; }
+    bool retryable() const
+    {
+        return kind_ == SplitQueueCapacityKind::pending_backpressure_retryable;
+    }
     std::size_t queued_splits() const { return queued_splits_; }
     std::size_t tracked_splits() const { return tracked_splits_; }
     std::size_t incoming_splits() const { return incoming_splits_; }
@@ -61,6 +78,7 @@ public:
     std::uint64_t tracked_metadata_limit() const { return tracked_metadata_limit_; }
 
 private:
+    SplitQueueCapacityKind kind_;
     std::size_t queued_splits_;
     std::size_t tracked_splits_;
     std::size_t incoming_splits_;

@@ -63,6 +63,7 @@ void write_digest_partition_blocks(EVP_MD_CTX* context, const std::vector<std::s
 
 // 计算全部执行相关字段的 SHA-256。sequence 本身由 Source 的键保存，不进入内容指纹；
 // 任何物理位置、删除文件、分区值、远端 producer 或权重变化都会改变指纹。
+// 长度前缀防止相邻字段拼接歧义；SHA-256 碰撞仍按其概率作为已知残余风险。
 SplitFingerprint split_fingerprint(const protocol::Split& split)
 {
     std::unique_ptr<EVP_MD_CTX, decltype(&EVP_MD_CTX_free)> context(EVP_MD_CTX_new(), EVP_MD_CTX_free);
@@ -162,10 +163,10 @@ constexpr std::uint64_t fingerprint_entry_bytes = 128;
 void throw_capacity_exceeded(const SplitQueueLimits& limits, std::size_t pending_splits,
                              std::size_t tracked_splits, std::size_t incoming_splits,
                              std::uint64_t pending_bytes, std::uint64_t tracked_bytes,
-                             std::uint64_t incoming_bytes)
+                             std::uint64_t incoming_bytes, SplitQueueCapacityKind kind)
 {
     throw SplitQueueCapacityExceeded(
-        "Split queue capacity exceeded", pending_splits, tracked_splits, incoming_splits,
+        kind, "Split queue capacity exceeded", pending_splits, tracked_splits, incoming_splits,
         limits.max_pending_splits, limits.max_tracked_splits, pending_bytes, tracked_bytes, incoming_bytes,
         limits.max_pending_metadata_bytes, limits.max_tracked_metadata_bytes);
 }
@@ -230,23 +231,31 @@ void SplitQueue::apply(const protocol::TaskUpdate& update)
     // 所有来源、sequence 和内容都已校验后再检查容量，保证超限错误不会产生部分提交。
     const auto tracked_incoming_bytes = static_cast<std::uint64_t>(pending.size()) * fingerprint_entry_bytes;
     if (limits_.max_pending_splits != 0 && work_.size() + pending.size() > limits_.max_pending_splits) {
+        const auto kind = pending.size() > limits_.max_pending_splits
+                              ? SplitQueueCapacityKind::batch_exceeds_pending_limit_permanent
+                              : SplitQueueCapacityKind::pending_backpressure_retryable;
         throw_capacity_exceeded(limits_, work_.size(), tracked_splits_, pending.size(), pending_metadata_bytes_,
-                               tracked_metadata_bytes_, incoming_metadata);
+                               tracked_metadata_bytes_, incoming_metadata, kind);
     }
     if (limits_.max_tracked_splits != 0 && tracked_splits_ + pending.size() > limits_.max_tracked_splits) {
         throw_capacity_exceeded(limits_, work_.size(), tracked_splits_, pending.size(), pending_metadata_bytes_,
-                               tracked_metadata_bytes_, incoming_metadata);
+                               tracked_metadata_bytes_, incoming_metadata,
+                               SplitQueueCapacityKind::tracked_limit_permanent);
     }
     if (limits_.max_pending_metadata_bytes != 0 &&
         add_metadata_bytes(pending_metadata_bytes_, incoming_metadata) > limits_.max_pending_metadata_bytes) {
+        const auto kind = incoming_metadata > limits_.max_pending_metadata_bytes
+                              ? SplitQueueCapacityKind::batch_exceeds_pending_limit_permanent
+                              : SplitQueueCapacityKind::pending_backpressure_retryable;
         throw_capacity_exceeded(limits_, work_.size(), tracked_splits_, pending.size(), pending_metadata_bytes_,
-                               tracked_metadata_bytes_, incoming_metadata);
+                               tracked_metadata_bytes_, incoming_metadata, kind);
     }
     if (limits_.max_tracked_metadata_bytes != 0 &&
         add_metadata_bytes(tracked_metadata_bytes_, tracked_incoming_bytes) >
             limits_.max_tracked_metadata_bytes) {
         throw_capacity_exceeded(limits_, work_.size(), tracked_splits_, pending.size(), pending_metadata_bytes_,
-                               tracked_metadata_bytes_, incoming_metadata);
+                               tracked_metadata_bytes_, incoming_metadata,
+                               SplitQueueCapacityKind::tracked_limit_permanent);
     }
 
     if (!fragment_) {

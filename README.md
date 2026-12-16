@@ -274,7 +274,7 @@ Join 用例设置 `join_distribution_type=PARTITIONED`，要求三个 Stage、�
 
 远端结果连续 30 秒未成功应答时，Task 返回 `PAGE_TRANSPORT_TIMEOUT`，附上生产者 Task ID、缓冲区编号、token 和最后一次失败类别。正常的未完成空页会重置传输失败时间，后续仍按同一 token 读页。
 
-注册模式下，`GET /v1/xduckdb/metrics` 使用 Trino 内部认证，返回进程内按固定原因累计的 `task_http_503`。Worker 生成的 Task 503 同时带 `X-XDuckDB-Unavailable-Reason`，可区分活跃 Task 上限、终态记录上限、未登记、锁等待上限、预留实例上限和停机。计数随进程重启清零。
+注册模式下，`GET /v1/xduckdb/metrics` 使用 Trino 内部认证，返回进程内按固定原因累计的 `task_http_503` 和 `task_http_413`。Worker 生成的 503 带 `X-XDuckDB-Unavailable-Reason`，可区分活跃 Task 上限、终态记录上限、未登记、锁等待上限、预留实例上限、停机和可恢复 Split 积压；不可恢复的单批过大或 tracked 生命周期额度返回 413。计数随进程重启清零。
 
 认证后的 `GET /v1/task/{taskId}` 在 `X-XDuckDB-Task-Timing` 返回固定字段的 JSON。`scan_ns` 累计常规 Parquet 读取器的初始化和取块墙钟。`partition_encode_ns` 累计常规输出路径的分区及 Page 编码墙钟。`output_blocked_ns` 累计输出阻塞至下一次计算步骤或 Task 结束的时长。`fetch_ns` 累计远端取页调用的墙钟，包括该调用内的状态读回和 EOS 关闭。`fetch_attempts`、`fetch_empty`、`fetch_retries` 分别记录取页调用、正常未完成空响应和可重试响应。`input_first_ns` 和 `input_last_ns` 是首尾非空远端响应进入 Task 处理的时间，相对 Task 登记时刻，无此事件时为 `null`。终态计时在取消或完成时冻结。TPC-H Runner 的 `--capture-task-timing` 将数据 Task 的计时保存到逐条查询证据。
 

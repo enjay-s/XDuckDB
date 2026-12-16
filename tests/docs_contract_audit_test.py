@@ -194,6 +194,7 @@ class DocsContractAuditTest(unittest.TestCase):
                 };
                 response.set_header("Retry-After", "1");
                 body << R"({"task_http_503":{)";
+                body << R"(},"task_http_413":{)";
                 ''',
                 encoding="utf-8",
             )
@@ -219,16 +220,20 @@ class DocsContractAuditTest(unittest.TestCase):
             (source_dir / "local_worker.cpp").write_text(
                 '''
                 static constexpr std::array names_{"active_task_limit"};
+                static constexpr std::array capacity_names_{"split_queue_capacity"};
                 response.set_header("Retry-After", "1");
                 body << R"({"task_http_503":{)";
+                body << R"(},"task_http_413":{)";
                 ''',
                 encoding="utf-8",
             )
             (docs_dir / "api.md").write_text(
                 "# API\n\n"
                 "`active_task_limit`\n"
+                "`split_queue_capacity`\n"
                 "`Retry-After: 1`\n"
-                "`task_http_503`\n",
+                "`task_http_503`\n"
+                "`task_http_413`\n",
                 encoding="utf-8",
             )
 
