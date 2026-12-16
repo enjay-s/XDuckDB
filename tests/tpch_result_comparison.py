@@ -54,6 +54,26 @@ class TrinoProcessCleanupTest(unittest.TestCase):
 
 class ObjectStoreCleanupTest(unittest.TestCase):
     """验证 SeaweedFS 新旧就绪日志兼容、优雅停止、超时 SIGKILL、非零退出以及查询异常优先保留。"""
+    def test_choose_ports_uses_ports_below_seaweedfs_ephemeral_warning_threshold(self):
+        """验证测试端口避开 32768 以上的临时端口范围，并保持本次端口集合唯一。"""
+        ports = local_iceberg.choose_ports(["127.0.0.1"] * 11)
+        self.assertEqual(len(ports), 11)
+        self.assertEqual(len(set(ports)), 11)
+        self.assertTrue(all(20000 <= port < 32768 for port in ports))
+
+    def test_object_store_failure_message_includes_exit_code_and_log_tail(self):
+        """验证进程提前退出时，失败信息直接携带退出码和有限日志尾部。"""
+        service = Mock()
+        service.poll.return_value = 255
+        service.returncode = 255
+        with TemporaryDirectory() as directory:
+            log_path = Path(directory) / "object-store.log"
+            log_path.write_text("master failed\nbind conflict\n", encoding="utf-8")
+            message = local_iceberg.object_store_failure_message(log_path, service)
+        self.assertIn("退出码 255", message)
+        self.assertIn("master failed", message)
+        self.assertIn("bind conflict", message)
+
     def test_object_store_ready_accepts_old_and_seaweedfs_457_logs(self):
         self.assertTrue(local_iceberg.object_store_ready("Iceberg service is ready\n"))
         self.assertTrue(local_iceberg.object_store_ready("  Iceberg      ready     0.0s\n"))

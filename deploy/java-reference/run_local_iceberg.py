@@ -21,12 +21,52 @@ ENVIRONMENT = "xduckdb_fixture"
 
 
 def choose_ports(hosts):
-    """选择一组当前可用端口，减少并行测试的端口冲突。"""
+    """选择一组当前可用且避开常见出站临时端口段的端口。
+
+    SeaweedFS 4.57 会警告 32768 及以上的 gRPC 端口可能被出站连接提前占用。
+    测试端口统一从 20000 到 32767 中选择，避免取号 socket 释放后、
+    服务进程绑定前被临时出站连接抢占。
+    """
+    low_port_start = 20000
+    low_port_end = 32767
+    selected = []
     with ExitStack() as stack:
-        listeners = [stack.enter_context(socket.socket()) for _ in hosts]
-        for listener, host in zip(listeners, hosts):
-            listener.bind((host, 0))
-        return [listener.getsockname()[1] for listener in listeners]
+        for host in hosts:
+            for candidate in range(low_port_start, low_port_end + 1):
+                if candidate in selected:
+                    continue
+                listener = socket.socket()
+                try:
+                    listener.bind((host, candidate))
+                except OSError:
+                    listener.close()
+                    continue
+                stack.enter_context(listener)
+                selected.append(candidate)
+                break
+            else:
+                raise RuntimeError(f"无法在 {low_port_start}-{low_port_end} 范围内为 {host} 分配测试端口")
+    return selected
+
+
+def object_store_failure_message(log_path, service):
+    """汇总 SeaweedFS 启动失败状态和有限日志尾部，避免 Action 只看到抽象超时。"""
+    if service.poll() is not None:
+        state = f"SeaweedFS 在就绪前退出，退出码 {service.returncode}"
+    else:
+        state = "SeaweedFS 在 30 秒内未报告 Iceberg ready"
+
+    try:
+        log_text = log_path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        log_text = ""
+    lines = log_text.splitlines()
+    tail = "\n".join(lines[-120:])
+    if len(tail.encode("utf-8", errors="replace")) > 16384:
+        tail = tail.encode("utf-8", errors="replace")[-16384:].decode("utf-8", errors="replace")
+    if tail:
+        return f"{state}。object-store.log 尾部:\n{tail}"
+    return f"{state}。object-store.log 为空或不可读: {log_path}"
 
 
 def make_tls_fixture(root, hosts):
@@ -223,7 +263,8 @@ def start_object_store(stack, root, weed, host, env, httpfs):
     master, master_grpc, volume, volume_grpc, filer, filer_grpc, s3, s3_grpc, iceberg, admin, admin_grpc = ports
     data = root / "object-store"
     data.mkdir()
-    log = stack.enter_context((root / "object-store.log").open("w"))
+    log_path = root / "object-store.log"
+    log = stack.enter_context(log_path.open("w", encoding="utf-8"))
     service = subprocess.Popen(
         [str(weed), "mini", f"-dir={data}", f"-ip={host}", f"-ip.bind={host}",
          f"-master.port={master}", f"-master.port.grpc={master_grpc}", f"-volume.port={volume}",
@@ -240,8 +281,8 @@ def start_object_store(stack, root, weed, host, env, httpfs):
         if object_store_ready((root / "object-store.log").read_text()):
             break
         time.sleep(0.2)
-    else:
-        raise RuntimeError("SeaweedFS REST Catalog did not start. See object-store.log")
+    if service.poll() is not None or not object_store_ready(log_path.read_text(encoding="utf-8", errors="replace")):
+        raise RuntimeError(object_store_failure_message(log_path, service))
     for key in ("AWS_SESSION_TOKEN", "AWS_SECURITY_TOKEN"):
         env.pop(key, None)
     env.update(AWS_ACCESS_KEY_ID=reader["accessKey"], AWS_SECRET_ACCESS_KEY=reader["secretKey"],
