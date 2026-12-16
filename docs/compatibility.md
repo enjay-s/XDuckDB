@@ -6,11 +6,22 @@ XDuckDB 在原版 Trino 484 的专用只读集群中替换计算 Worker。客户
 
 本文保存兼容性与 CI/Artifact 时间线。最新已推送身份、提交后的新 Run 和实时状态以 [发布准出清单](release-readiness.md) 与 [供应链审计入口](supply-chain.md) 为准。
 
-## 当前内容闭合基线（Run225，2026-12-16 回写）
+## 当前内容闭合基线（Run226，2026-12-16 回写）
 
-当前最新已读回并完成四件 Artifact 严格语义闭合的身份是 [`4e5f9535f29bd89a8f32ad8e97161a65f26009fe`](https://github.com/enjay-s/XDuckDB/commit/4e5f9535f29bd89a8f32ad8e97161a65f26009fe)，标题为 `docs: Record Run224 artifact acceptance`。Run225 [`49677080898`](https://github.com/enjay-s/XDuckDB/actions/runs/49677080898) 五个 Job 均成功，总时长 `28m 49s`，Job 耗时为 `supply-chain 24s`、`test 28m 45s`、`native-compose 25m 55s`、`final-image-supply-chain 24m 56s`、`java-reference 1m 16s`。本轮完成四件 Artifact ID、ZIP SHA256、ZIP 完整性、identity 和语义复算，结果为 `PASS_RUN225_ARTIFACT_SEMANTIC_SCOPE`。
+当前最新已读回并完成四件 Artifact 严格语义闭合的身份是 [`c11bd6d5b3b3ebee5276974b6955671ec5a8fa3f`](https://github.com/enjay-s/XDuckDB/commit/c11bd6d5b3b3ebee5276974b6955671ec5a8fa3f)，标题为 `docs: Record Run225 artifact acceptance`。Run226 [`49683623384`](https://github.com/enjay-s/XDuckDB/actions/runs/49683623384) 五个 Job 均成功，总时长 `28m 24s`，Job 耗时为 `supply-chain 26s`、`test 28m 20s`、`native-compose 19m 32s`、`final-image-supply-chain 23m 55s`、`java-reference 1m 20s`。本轮完成四件 Artifact ID、ZIP SHA256、ZIP 完整性、identity 和语义复算，结果为 `PASS_RUN226_ARTIFACT_SEMANTIC_SCOPE`。
 
-Run225 的 Reference QueryId `20261215_234759_00005_ust35` 两行相等；Tiny/SF1 TPC-H 各 `22/22 PASS`，SF1 并发 `32/32 PASS`，JDBC 39 组和 S3 40 组行多重集 `0 mismatch`，各 138 Task `FINISHED`。Worker-loss 原查询 `20261216_000940_00041_ir2tx` 按合同失败 `TOO_MANY_REQUESTS_FAILED`，恢复查询 `20261216_001005_00070_ir2tx` 为 `6/6 FINISHED` 且 6 行匹配。Native Compose `22/22 PASS`、15 组比较通过、三个 LIMIT 合同通过、写操作 `PERMISSION_DENIED`、双 Worker 退出码 0。Final image 绑定 `4e5f953`、`source_drift=false`，Grype 顶层 65 matches（Critical/High 0、Medium 56、Low 7、Negligible 2）。Run225 结论只绑定 `4e5f953`，不能迁移给本轮文档提交或后续身份。它仍只覆盖公开 GitHub Actions 单宿主机、fixture/Compose 拓扑和 Artifact 语义范围，企业生产替换保持 `PARTIAL_NO_GO`。
+Run226 的 Reference QueryId `20261216_002919_00005_dceus` 两行相等；Tiny/SF1 TPC-H 各 `22/22 PASS`，SF1 并发 `32/32 PASS`，JDBC 39 组和 S3 40 组行多重集 `0 mismatch`，各 138 Task `FINISHED`。Worker-loss 原查询 `20261216_005025_00041_w2ti3` 按合同失败 `TOO_MANY_REQUESTS_FAILED`，恢复查询 `20261216_005050_00071_w2ti3` 为 `6/6 FINISHED` 且 6 行匹配。Native Compose `22/22 PASS`、15 组比较通过、三个 LIMIT 合同通过、写操作 `PERMISSION_DENIED`、双 Worker 退出码 0。Final image 绑定 `c11bd6d`、`source_drift=false`，Grype 顶层 65 matches（Critical/High 0、Medium 56、Low 7、Negligible 2）。Run226 结论只绑定 `c11bd6d`，不能迁移给本轮文档提交或后续身份。它仍只覆盖公开 GitHub Actions 单宿主机、fixture/Compose 拓扑和 Artifact 语义范围，企业生产替换保持 `PARTIAL_NO_GO`。
+
+| Run226 Artifact | ID / 来源 | ZIP SHA256 | 内容闭合 |
+|---|---:|---|---|
+| `trino-484-iceberg-reference` | `16946048286` | `143b16ac3ed087c885a92ce1dcad1a0bf67dc74b247f8e76be1f8b0ceefd0834` | QueryId `20261216_002919_00005_dceus`，2 行多重集相等。 |
+| `trino-484-xduckdb-iceberg` | `16948272679` | `d8965182c16c6971aa2d2110ca2010dd384da823f7aa8f5065c578c3057bcdcc` | `worker_source_commit=c11bd6d`、`source_drift=false`，Tiny/SF1 TPC-H 各 `22/22 PASS`，SF1 并发 `32/32 PASS`，JDBC 39 组与 S3 40 组行多重集 `0 mismatch`，各 138 Task `FINISHED`。 |
+| `trino-484-xduckdb-native-compose` | `16949087055` | `a799f3abc59ee9575bacac05cceb922807e4aafdd7e50ff41b2b5c772f239f2b` | TPC-H `22/22 PASS`、15 组行多重集通过、3 个 LIMIT 合同通过、写操作 `PERMISSION_DENIED`，双 Worker 退出码 0。 |
+| `trino-484-xduckdb-final-image-supply-chain` | `16949531172` | `91d1dec1ac5608a49198eaa5c74750eebfee6eedc107d544e773f5c1b292f337` | Image ID `sha256:5ec46cfa39884799874a31d7c38b893451382980a2ee075cc9d6606ba1e28b4b`；Artifact 内 image tar SHA256 `4d6344a8d3aaee0572db5d450234c2daa2eae5885f2a8686486ddc4af6d59739`；Grype 65 matches，Critical/High 0，Medium `56`、Low `7`、Negligible `2`，48 not-fixed、17 wont-fix；raw license gate `FAIL`，enriched gate `PASS_LIMITED_SCOPE`。 |
+
+## 相邻内容闭合基线（Run225，2026-12-16 回写）
+
+Run225 / [`4e5f9535f29bd89a8f32ad8e97161a65f26009fe`](https://github.com/enjay-s/XDuckDB/commit/4e5f9535f29bd89a8f32ad8e97161a65f26009fe) 保留为相邻完整 Artifact 闭合基线，标题为 `docs: Record Run224 artifact acceptance`。Run225 [`49677080898`](https://github.com/enjay-s/XDuckDB/actions/runs/49677080898) 五个 Job 均成功，结果为 `PASS_RUN225_ARTIFACT_SEMANTIC_SCOPE`；Run225 结论只绑定 `4e5f953`，不能迁移给 Run226。
 
 | Run225 Artifact | ID / 来源 | ZIP SHA256 | 内容闭合 |
 |---|---:|---|---|
