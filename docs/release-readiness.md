@@ -2,6 +2,14 @@
 
 本文把 DuckWorker 从“公开 CI 可演示”到“企业生产替换 TrinoWorker”的验收条件拆成独立 Gate。能力说明见[兼容性矩阵](compatibility.md)，协议合同见 [HTTP 接口](api.md)和[架构合同](architecture.md)，部署与回滚见[运维指南](operations.md)，安全漏洞处置见[安全政策](../SECURITY.md)。供应链 SBOM、依赖清单和审计入口由独立 owner 维护，本文只定义准出 Gate，不把尚未进入当前提交的文档作为已发布事实源。
 
+## 2026-12-16 12:56 Coordinator 租约候选 `86ecbc9`
+
+`86ecbc98d98b21f95bf9b561d0ac7b235ca8e70c`（`Add Coordinator task lease recovery`）已推送至 `enjay-s/XDuckDB:main`，专用 GitHub SSH 读回一致。该提交新增 `XDUCKDB_TASK_CONTROL_LEASE_TIMEOUT_SECONDS`，默认 120 秒并对齐 Trino 484 `task.client-timeout`；Coordinator 控制面请求续租，数据面结果请求不续租。超时 Task 进入 `FAILED`，错误码为 `ABANDONED_TASK` / `65553`，释放 DuckDB 连接、Split、算子和页面资源，并增加 `task_lifecycle.abandoned_tasks`。
+
+提交前本地 Gate 为：Release 增量构建 exit 0；`--control-lease` HTTP 合同 PASS；Python `Ran 222 tests ... OK`；配置、文档、隐私合同审计 PASS；CTest `6/6 tests passed`，总时长 156.11s；`git diff --check` PASS。推送后的 Run232 [`49721441388`](https://github.com/enjay-s/XDuckDB/actions/runs/49721441388) 在 12:54 CST 仍为 `IN_PROGRESS`，精确 SHA 的公开 CI 和 Artifact 尚未终态确认，因此该身份的公开准出状态为 `PENDING`，不能继承 Run231 / `9015f27` 的成功结论。
+
+该修复闭合的是控制面失联后的孤儿 Task 确定性回收和本地合同。真实 Java Coordinator 长稳、跨主机网络分区、Coordinator 错误预算、十万级 Split、长稳内存泄漏、等资源性能、签名/provenance、法律接受、canary 和自动回滚仍为生产准出缺口，整体状态继续为 `PARTIAL_NO_GO`。
+
 ## 当前判定
 
 当前状态是 `PARTIAL_NO_GO`。Run226 / `c11bd6d5b3b3ebee5276974b6955671ec5a8fa3f` 是当前最新完成四件 Artifact 严格内容闭合的精确身份。Run226 [`49683623384`](https://github.com/enjay-s/XDuckDB/actions/runs/49683623384) 绑定 GitHub `main` HEAD `c11bd6d`，提交标题为 `docs: Record Run225 artifact acceptance`。2026-12-16 08:28–08:59 CST 通过公开 Actions HTML、专用 SSH `ls-remote`、Artifact 下载和本地验收器读回五个 Job 全部成功，并完成四件 Artifact digest 绑定、ZIP 完整性和产物内语义复算。终态摘要捕获于 08:58:40 CST，深验结果落盘于 08:59:40 CST；09:01 CST 专用 SSH 再次读回 GitHub `main=c11bd6d`，新鲜 Actions 页确认总 Run 数为 226。Run 页面总时长为 `28m 24s`，Job 耗时为 `supply-chain 26s`、`test 28m 20s`、`native-compose 19m 32s`、`final-image-supply-chain 23m 55s`、`java-reference 1m 20s`。
@@ -486,7 +494,7 @@ image digest and loaded libduckdb digest
 | 路由证据 | 每个数据 Stage 和 Task 记录实际 Worker、实例、终态、split 数和交换量。 | 单机双 Worker 和 Compose 已验证；跨物理主机待验收。 |
 | 协议兼容 | TaskUpdate、output buffers、TaskStatus、Page token、ACK、DELETE、失败头和 JWT/TLS 与 Trino 484 一致。 | 有 Java Page oracle、HTTP 组件测试、token gap 测试和真实 Coordinator 差分。 |
 | 资源与背压 | Query/Node Exchange 额度、Connection-local `operator_memory_limit`、DuckDB memory limit、spill、RSS、HTTP 副本和 cgroup 口径分别测量。 | `a69fc37` 已把 TaskUpdate Query 份额映射到各 DuckDB Connection 的算子额度，并有 Connection 隔离、OOM 恢复和 HTTP 资源错误合同；该额度按 Connection 独立计算且不覆盖全部分配路径。TaskStats 已真实反馈 output blocked time、Worker 本地 queued/running partitioned driver、协议解析的自定义 split weight，以及 Parquet footer/fetch 有限口径的 physical input bytes/positions/read time。该物理字节只统计选中 row group 的目标叶子列压缩块，读取时间在扫描聚合路径包含 pipeline step；processed input、spill、GC、memory waiting `BlockedReason`、Trino DataSource 全口径读字节、完整 Query 物理内存硬隔离、等资源、等规格和长期内存曲线仍待补。 |
-| 稳定性 | 并发、慢消费者、网络中断、Worker 掉线、Task 取消、SIGTERM/SIGINT、重复 POST 和迟到 DELETE 均有确定终态。 | 多项故障注入和排空测试已通过；完整故障矩阵和长稳泄漏未闭合。 |
+| 稳定性 | 并发、慢消费者、网络中断、Worker 掉线、Task 取消、SIGTERM/SIGINT、重复 POST、迟到 DELETE 和 Coordinator 控制面失联均有确定终态。 | 多项故障注入和排空测试已通过；`86ecbc9` 的租约超时、错误码、资源释放和心跳保活有回环 HTTP 合同与 CTest 覆盖。真实跨主机网络分区、Coordinator 长稳、完整故障矩阵和长稳泄漏仍未闭合。 |
 | 性能 | 固定快照、硬件、CPU 绑定、缓存、并发和资源配置下与 Java Worker 配对，报告墙钟、CPU、RSS、交换量和 P50/P95/P99。 | 有小型配对和 SF1/SF10 结果；不等同于企业等资源性能准出。 |
 | 安全 | JWT、TLS、Exchange peer 白名单、只读访问控制、凭据注入、日志脱敏和私钥扫描通过。 | 有 HTTPS/白名单/写入拒绝测试；生产安全评审、密钥管理和认证审计未闭合。 |
 | 供应链 | 源码 SBOM、镜像层 SBOM、漏洞分诊、许可证归集、依赖签名/provenance、镜像 digest 和构建可复现性闭合。 | Run163 已闭合四件公开 Artifact 的内容语义和 SHA256，并读回 final image identity、runtime fingerprints、Syft SPDX SBOM、Grype JSON 和 checksum；Run163 Critical/High gate 结果为 Critical `0`、High `0`。Medium `60`、Low `7`、Negligible `2`、37 个唯一 CVE，其中 `not-fixed=52`、`wont-fix=17`，仍需 security owner/VEX/risk acceptance；Syft SPDX 中 84 个 `NOASSERTION` license package 和 Trino 484 runtime findings 仍需 compliance/security owner 分诊。 |
