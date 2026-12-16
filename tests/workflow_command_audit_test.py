@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import re
 import sys
 import tempfile
 import unittest
@@ -216,6 +217,36 @@ class WorkflowCommandAuditTest(unittest.TestCase):
             "uses: actions/upload-artifact@", 1
         )[0]
         self.assertIn("deploy/native-iceberg/run_demo.py --redact-stream", java_step)
+
+    def test_every_artifact_job_runs_pre_upload_path_redaction(self) -> None:
+        """验证四个 Artifact Job 都在上传前执行统一路径脱敏并保存报告。"""
+        workflow_text = WORKFLOW_PATH.read_text(encoding="utf-8")
+        expected_jobs = {
+            "test": (
+                "ci-iceberg-jdbc",
+                "ci-iceberg-s3",
+                "ci-tpch-tiny",
+                "ci-tpch-sf1-rest",
+            ),
+            "native-compose": "test/localrun/ci-native-compose",
+            "final-image-supply-chain": "test/localrun/ci-final-image-supply-chain",
+            "java-reference": "test/localrun/java-reference",
+        }
+        for job_name, root_argument in expected_jobs.items():
+            job = workflow_text.split(f"  {job_name}:", 1)[1]
+            next_job = re.search(r"\n  [A-Za-z0-9_-]+:", job)
+            if next_job:
+                job = job[: next_job.start()]
+            self.assertIn("tests/artifact_redaction.py", job, job_name)
+            if isinstance(root_argument, tuple):
+                for root in root_argument:
+                    self.assertIn(root, job, job_name)
+            else:
+                self.assertIn(root_argument, job, job_name)
+            redaction_position = job.index("tests/artifact_redaction.py")
+            upload_position = job.index("uses: actions/upload-artifact@")
+            self.assertLess(redaction_position, upload_position, job_name)
+            self.assertIn("artifact-redaction.json", job, job_name)
 
     def test_current_workflow_pins_every_external_action(self) -> None:
         """验证当前 workflow 的全部外部 Action 都固定到完整 commit SHA。"""

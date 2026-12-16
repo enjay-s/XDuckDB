@@ -194,6 +194,8 @@ Native Compose Runner 的脱敏函数属于安全边界，注释必须固定输�
 | `redact_diagnostic_text()` | 同时处理 JWT、环境变量中的敏感命名值和 `extra_values` 运行时密钥；先按长度降序去重替换，避免短密钥前缀破坏长密钥。 |
 | `redaction_handshake_line()` / `parse_redaction_handshake()` | 握手只用于 Runner 与同一 CI 管道中的外层过滤器，base64 不构成加密；解析失败返回空列表或 `None` 的语义必须区分普通日志与无效握手。 |
 | `redact_stream()` | 消费握手后才学习动态密钥；握手行不得原样透传；未启用握手时只使用过滤器进程环境。 |
+| `artifact_redaction.redact_bytes()` | 在 Artifact 上传前替换 Runner、Windows 和个人目录绝对路径；长环境路径先替换，文本与二进制按后缀分离，不改变查询结果。 |
+| `artifact_redaction.redact_directory()` / CLI | 递归重写受约束的文本证据并输出 `artifact-redaction.json`；超过文件或总量预算、读取失败时报告 `FAIL`，不能静默上传未脱敏目录。 |
 | `write_diagnostic_command()` / `collect_compose_diagnostics()` / `collect_failure_diagnostics()` | 诊断命令超时或失败只写入证据，不覆盖原始业务异常；`extra_values` 必须贯穿 stdout、stderr、异常文本、traceback 和 Compose 日志。 |
 | `run_demo.main()` | 仅在 `XDUCKDB_REDACTION_HANDSHAKE=1` 时于 Compose 输出前发送一次握手；三个运行时密钥必须同时传给失败诊断；直接运行不输出握手。 |
 

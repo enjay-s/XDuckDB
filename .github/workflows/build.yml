@@ -42,6 +42,7 @@ jobs:
           PYTHONDONTWRITEBYTECODE=1 python3 -m unittest tests.docs_contract_audit_test
           PYTHONDONTWRITEBYTECODE=1 python3 -m unittest tests.doc_freshness_audit_test
           PYTHONDONTWRITEBYTECODE=1 python3 -m unittest tests.python_docstring_audit_test
+          PYTHONDONTWRITEBYTECODE=1 python3 -m unittest tests.artifact_redaction_test
           PYTHONDONTWRITEBYTECODE=1 python3 tests/contract_comment_audit.py
           PYTHONDONTWRITEBYTECODE=1 python3 tests/header_contract_audit.py
           PYTHONDONTWRITEBYTECODE=1 python3 tests/configuration_contract_audit.py
@@ -210,6 +211,17 @@ jobs:
             tail -n 240 "$native_log"
             echo "::endgroup::"
           fi
+      - name: 上传前脱敏主测试证据路径
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          PYTHONDONTWRITEBYTECODE=1 python3 tests/artifact_redaction.py \
+            test/localrun/ci-iceberg-jdbc \
+            test/localrun/ci-iceberg-s3 \
+            test/localrun/ci-tpch-tiny \
+            test/localrun/ci-tpch-sf1-rest > \
+            test/localrun/artifact-redaction.json
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
         with:
@@ -252,6 +264,7 @@ jobs:
             test/localrun/ci-tpch-sf1-rest/java-b/data/var/log/server.log*
             test/localrun/ci-tpch-sf1-rest/java-b/data/var/log/launcher.log
             test/localrun/ci-tpch-sf1-rest/object-store.log
+            test/localrun/artifact-redaction.json
 
   native-compose:
     runs-on: ubuntu-24.04
@@ -285,6 +298,14 @@ jobs:
             --output-dir test/localrun/ci-native-compose 2>&1 | \
             python3 -u deploy/native-iceberg/run_demo.py --redact-stream | \
             tee test/localrun/ci-native-compose/run.log
+      - name: 上传前脱敏 Compose 证据路径
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          PYTHONDONTWRITEBYTECODE=1 python3 tests/artifact_redaction.py \
+            test/localrun/ci-native-compose > \
+            test/localrun/ci-native-compose/artifact-redaction.json
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
         with:
@@ -297,6 +318,7 @@ jobs:
             test/localrun/ci-native-compose/snapshot-readback.json
             test/localrun/ci-native-compose/cases.jsonl
             test/localrun/ci-native-compose/result.json
+            test/localrun/ci-native-compose/artifact-redaction.json
           if-no-files-found: ignore
 
   final-image-supply-chain:
@@ -509,6 +531,21 @@ jobs:
           python3 tests/final_image_license_gate.py \
             test/localrun/ci-final-image-supply-chain/final-image.enriched.spdx.json \
             | tee test/localrun/ci-final-image-supply-chain/license-content-gate.json
+      - name: 上传前脱敏最终镜像证据路径
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          PYTHONDONTWRITEBYTECODE=1 python3 tests/artifact_redaction.py \
+            test/localrun/ci-final-image-supply-chain > \
+            test/localrun/ci-final-image-supply-chain/artifact-redaction.json
+          cd test/localrun/ci-final-image-supply-chain
+          sha256sum identity.json image-inspect.json image-id.txt image-tar.sha256 runtime-fingerprints.txt \
+            source-snapshot.json build-materials.json image-binding.json runtime-sbom-gate.json \
+            final-image.spdx.json final-image.license-enriched.spdx.json \
+            final-image.enriched.spdx.json runtime-owner-binding.json \
+            license-enrichment.json final-image-grype.json license-content-gate.json \
+            license-sources.json artifact-redaction.json > SHA256SUMS
       - name: 记录许可证正文门禁摘要校验和
         if: ${{ !cancelled() }}
         shell: bash
@@ -542,6 +579,7 @@ jobs:
             test/localrun/ci-final-image-supply-chain/SHA256SUMS
             test/localrun/ci-final-image-supply-chain/license-content-gate.json
             test/localrun/ci-final-image-supply-chain/license-content-gate.sha256
+            test/localrun/ci-final-image-supply-chain/artifact-redaction.json
             test/localrun/ci-final-image-supply-chain/license-sources.json
             test/localrun/ci-final-image-supply-chain/license-sources.sha256
             test/localrun/ci-final-image-supply-chain/license-sources.tar
@@ -563,6 +601,14 @@ jobs:
           docker compose -f deploy/java-reference/compose.yaml logs --no-color | \
             python3 -u deploy/native-iceberg/run_demo.py --redact-stream > \
             test/localrun/java-reference/compose.log
+      - name: 上传前脱敏 Reference 证据路径
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          PYTHONDONTWRITEBYTECODE=1 python3 tests/artifact_redaction.py \
+            test/localrun/java-reference > \
+            test/localrun/java-reference/artifact-redaction.json
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
         with:

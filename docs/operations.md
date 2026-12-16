@@ -73,6 +73,14 @@ xduckdb-local-worker <worker-port> <catalog-id> <warehouse> \
 | Compose 的 Java 对照建表超时 | 从异常中取得 QueryId，核对 `CREATE TABLE` 是否仍在等待 Iceberg 元数据的 S3 `PutObject`，再检查 SeaweedFS 的 `failed to find writable volumes` 及 `/data` 实际可用空间。确认可写卷后启动新演示项目，原查询和镜像可直接复用。 |
 | Compose Runner 在构建、启动、等待或查询阶段失败 | 先读输出目录的 `run.log` 确认完整 Runner 输出。CI 管道会对 Runner 和 Compose 输出做 JWT、CI 环境敏感值和 Runner 当次生成密钥的脱敏；Runner 在任何 Compose 输出前通过一次性握手把动态密钥交给外层过滤器，握手本身替换为脱敏标记。再读 `diagnostics/failure.json` 的失败阶段、异常类型和错误信息，并用 `diagnostics/traceback.txt` 定位调用栈。`compose-ps.txt`、`compose-images.txt` 和 `compose-logs.log` 用于核对容器、镜像与服务日志，`docker-info.txt` 用于核对 Docker Engine 状态。CI 会上传脱敏后的 `run.log` 和整个 `diagnostics/` 目录；诊断写入或单条命令失败只记录错误，不覆盖原始业务异常。 |
 
+### CI Artifact 路径脱敏合同
+
+四个上传 Artifact 的 Job 都在 `actions/upload-artifact` 前执行 `tests/artifact_redaction.py`。该工具递归处理日志、JSON、JSONL、YAML 和 properties 等文本证据，把 GitHub Runner、Windows 用户目录和显式工作区赋值统一替换为 `<WORKSPACE>` 或 `<CI_*>` 占位符。它只改写待上传的证据副本，不影响测试运行中的原始日志、查询语义比较和本地诊断。
+
+主测试 Job 分别覆盖 `ci-iceberg-jdbc`、`ci-iceberg-s3`、`ci-tpch-tiny` 和 `ci-tpch-sf1-rest`；Native Compose、Final Image Supply Chain 和 Java Reference 分别覆盖自己的输出目录。每个 Artifact 都包含 `artifact-redaction.json`，记录扫描文件数、变更文件数、字节数和错误类别。Final Image 的 `SHA256SUMS` 在路径脱敏后重新生成，因此校验和绑定的是实际上传内容。
+
+历史 Run235 Iceberg Artifact 仍保留 42 个公开 Runner 路径命中；历史 ZIP 不可改写，该结果只绑定 Run235。新提交产生的 Run 必须重新下载 Artifact 并复算隐私，新 Artifact 的 `home_path` 与 `public_runner_paths` 都应为 0。
+
 ### Native Compose 日志脱敏合同
 
 `run_demo.py` 每次运行都会生成三个仅存在于本次 Compose 项目的密钥，即 `XDUCKDB_TRINO_SHARED_SECRET`、SeaweedFS reader secret 和 writer secret。它们不来自 CI 静态环境，因此普通环境变量名扫描无法让外层 `--redact-stream` 提前知道这些值。
