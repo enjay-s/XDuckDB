@@ -1423,7 +1423,7 @@ def check_admission_and_long_poll(executable, directory):
 
 
 def check_control_lease_expiry(executable, directory):
-    """验证 Coordinator 控制面租约超时后孤儿 Task 进入 ABANDONED_TASK，并释放执行资源。"""
+    """验证 Coordinator 控制面租约边界：控制面心跳续租，结果数据面请求不续租。"""
     headers, env = fixture_auth()
     env["XDUCKDB_TASK_CONTROL_LEASE_TIMEOUT_SECONDS"] = "1"
     task = "/v1/task/lease.0.0.0"
@@ -1458,6 +1458,47 @@ def check_control_lease_expiry(executable, directory):
                 f"Lease expiry did not preserve Trino ABANDONED_TASK: {failure}")
         require(call("GET", task + "/results/0/0")[1]["x-trino-task-failed"] == "true",
                 "Abandoned Task result endpoint must publish failure headers")
+
+        data_plane = "/v1/task/leasedata.0.0.0"
+        require(call("POST", data_plane, pending)[0] == 200, "Data-plane lease Task was not admitted")
+        metrics_code, _, metrics_body = call("GET", "/v1/xduckdb/metrics")
+        require(metrics_code == 200, "Lease metrics endpoint was unavailable")
+        data_plane_baseline = json.loads(metrics_body)["task_lifecycle"]["abandoned_tasks"]
+        data_plane_requests = 0
+        data_plane_deadline = time.monotonic() + 5
+        data_plane_abandoned = data_plane_baseline
+        while time.monotonic() < data_plane_deadline:
+            result_code, result_headers, _ = call("GET", data_plane + "/results/0/0")
+            data_plane_requests += 1
+            require(result_code == 204, "Empty result-plane poll must remain a 204 response")
+            if data_plane_requests == 1:
+                require(result_headers["x-trino-task-failed"] == "false",
+                        "Fresh data-plane lease Task must start in a live state")
+
+            ack_code, _, _ = call("GET", data_plane + "/results/0/0/acknowledge")
+            data_plane_requests += 1
+            require(ack_code == 200, "Result ACK must remain available while the Task is registered")
+
+            metrics_code, _, metrics_body = call("GET", "/v1/xduckdb/metrics")
+            require(metrics_code == 200, "Lease metrics endpoint was unavailable")
+            data_plane_abandoned = json.loads(metrics_body)["task_lifecycle"]["abandoned_tasks"]
+            if data_plane_abandoned > data_plane_baseline:
+                break
+            time.sleep(0.1)
+        else:
+            raise RuntimeError("Data-plane activity renewed the control lease beyond the deadline")
+        require(data_plane_requests >= 6,
+                f"Data-plane lease check did not issue enough requests: {data_plane_requests}")
+        data_status_code, _, data_body = call("GET", data_plane + "/status")
+        require(data_status_code == 200, "Abandoned data-plane Task status was unavailable")
+        data_status = json.loads(data_body)
+        data_failure, = data_status["failures"]
+        require(data_failure["errorCode"]["code"] == 65553 and
+                data_failure["errorCode"]["name"] == "ABANDONED_TASK" and
+                data_failure["errorCode"]["type"] == "INTERNAL_ERROR",
+                f"Result-plane activity must not renew the control lease: {data_failure}")
+        require(call("GET", data_plane + "/results/0/0")[1]["x-trino-task-failed"] == "true",
+                "Abandoned data-plane Task result endpoint must publish failure headers")
 
         kept = "/v1/task/leasekeep.0.0.0"
         require(call("POST", kept, pending)[0] == 200, "Heartbeat Task was not admitted")
