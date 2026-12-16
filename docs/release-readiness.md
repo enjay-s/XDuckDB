@@ -2,6 +2,35 @@
 
 本文把 DuckWorker 从“公开 CI 可演示”到“企业生产替换 TrinoWorker”的验收条件拆成独立 Gate。能力说明见[兼容性矩阵](compatibility.md)，协议合同见 [HTTP 接口](api.md)和[架构合同](architecture.md)，部署与回滚见[运维指南](operations.md)，安全漏洞处置见[安全政策](../SECURITY.md)。供应链 SBOM、依赖清单和审计入口由独立 owner 维护，本文只定义准出 Gate，不把尚未进入当前提交的文档作为已发布事实源。
 
+## 2026-12-16 14:09 当前 HEAD `02e0b81` 的 Run234 CI/Artifact 已闭合
+
+当前 GitHub `enjay-s/XDuckDB:main` HEAD 为
+`02e0b81a0f8458432566ef90ca5484181753e88a`（`docs: Record Run232 and Run233 acceptance`），
+专用 SSH `ls-remote` 读回一致，本地工作树 clean。Run234
+[`49727583998`](https://github.com/enjay-s/XDuckDB/actions/runs/49727583998)
+绑定该提交，14:03 CST 五个 Job 全部 `completed successfully`，14:07 CST 新鲜主列表为
+`totalCount=234`、Run234 `SUCCESS`，总时长 `28m39s`。
+
+Run234 四件 Artifact 均按精确 Run ID、Artifact ID、完整 SHA 和 ZIP SHA256 完成
+`--dry-run` 与 `--apply`，四个验收退出码均为 0。Reference QueryId
+`20261216_053557_00005_ehw67` 为 2 行多重集相等；native-compose TPC-H `22/22 PASS`、
+15 组行多重集和 3 个 LIMIT 合同通过、240 个数据 Task；Iceberg Tiny/SF1 各 `22/22 PASS`、
+SF1 并发 `32/32`、JDBC 39 组与 S3 40 组零 mismatch、各 138 Task `FINISHED`，S3 Worker-loss
+恢复 QueryId `20261216_055738_00071_sf2a3` 为 6 行匹配。Final Image ID 为
+`sha256:316c3ae9c157d21cb9884ce3d36de81b342eac6f8d3351fe3b3250ee3cf8a055`，运行时三份文件
+SBOM identity PASS，Grype `0.97.1` 65 matches 且 Critical/High 为 0。
+
+Run234 raw license gate 仍为 `FAIL`，缺少 57 个 license text；enriched license gate 为
+`PASS_LIMITED_SCOPE`。`legal_acceptance=NOT_ASSESSED`、
+`build_provenance=NOT_AUTHENTICATED`、`enterprise_readiness=NOT_PROVEN`。Iceberg Artifact
+仍有 42 个 `home_path` / public runner path 命中，credential findings 为 0。14:09 CST
+失败筛选页为 `totalCount=23`，最新红叉仍是 Run228 / `d2ce278` 与 Run227 / `b2d9a37`；
+`d0d8b95` 后 Run229–Run234 连续成功。
+
+Run234 只闭合 `02e0b81` 的公开 CI 与 Artifact 语义范围。真实 Java Coordinator 长稳、跨主机
+网络分区、生产 Catalog/HDFS/S3、十万级 Split、长稳内存曲线、等资源性能、dashboard/alert/
+canary/回滚、license 接受和 build provenance 仍未闭合，整体状态继续为 `PARTIAL_NO_GO`。
+
 ## 2026-12-16 13:35 Coordinator 租约 `86ecbc9` 与文档 HEAD `ba0ddfc` CI/Artifact 已闭合
 
 `86ecbc98d98b21f95bf9b561d0ac7b235ca8e70c`（`Add Coordinator task lease recovery`）的
