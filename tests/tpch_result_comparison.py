@@ -61,6 +61,16 @@ class ObjectStoreCleanupTest(unittest.TestCase):
         self.assertEqual(len(set(ports)), 11)
         self.assertTrue(all(20000 <= port < 32768 for port in ports))
 
+    def test_choose_ports_shares_reservation_between_calls(self):
+        """验证同一进程多次选号不会把同一低段端口分配给 Trino 和 SeaweedFS。"""
+        reserved = set()
+        main_ports = local_iceberg.choose_ports(["127.0.0.1"] * 6, reserved)
+        object_ports = local_iceberg.choose_ports(["127.0.0.1"] * 11, reserved)
+        self.assertEqual(len(main_ports), 6)
+        self.assertEqual(len(object_ports), 11)
+        self.assertEqual(set(main_ports).intersection(object_ports), set())
+        self.assertEqual(reserved, set(main_ports).union(object_ports))
+
     def test_object_store_failure_message_includes_exit_code_and_log_tail(self):
         """验证进程提前退出时，失败信息直接携带退出码和有限日志尾部。"""
         service = Mock()
@@ -73,6 +83,20 @@ class ObjectStoreCleanupTest(unittest.TestCase):
         self.assertIn("退出码 255", message)
         self.assertIn("master failed", message)
         self.assertIn("bind conflict", message)
+
+    def test_coordinator_failure_message_includes_server_log_tail(self):
+        """验证 Coordinator 超时会直接携带 server.log 尾部，避免 CI 只给抽象路径。"""
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            log_path = root / "data" / "var" / "log"
+            log_path.mkdir(parents=True)
+            (log_path / "server.log").write_text("coordinator bind failed\nAddress already in use\n", encoding="utf-8")
+            with self.assertRaises(TimeoutError) as raised:
+                local_iceberg.wait_for_coordinator("http://192.0.2.1:20003", root, timeout_seconds=0)
+        message = str(raised.exception)
+        self.assertIn("Coordinator did not start", message)
+        self.assertIn("coordinator bind failed", message)
+        self.assertIn("Address already in use", message)
 
     def test_object_store_ready_accepts_old_and_seaweedfs_457_logs(self):
         self.assertTrue(local_iceberg.object_store_ready("Iceberg service is ready\n"))

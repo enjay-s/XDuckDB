@@ -20,20 +20,30 @@ from verify import fetch
 ENVIRONMENT = "xduckdb_fixture"
 
 
-def choose_ports(hosts):
+# 同一进程会先选择 Trino/Worker 端口，再选择 SeaweedFS 的一组端口。
+# 低端口候选范围有限，跨调用必须共享预留集合，避免两次都从 20000 开始而撞端口。
+RESERVED_PORTS = set()
+
+
+def choose_ports(hosts, reserved_ports=None):
     """选择一组当前可用且避开常见出站临时端口段的端口。
 
     SeaweedFS 4.57 会警告 32768 及以上的 gRPC 端口可能被出站连接提前占用。
     测试端口统一从 20000 到 32767 中选择，避免取号 socket 释放后、
     服务进程绑定前被临时出站连接抢占。
+
+    ``reserved_ports`` 用于在同一进程的多次选号之间传递已分配端口。
+    默认使用模块级集合，保证主流程中 Trino 与 SeaweedFS 不会重复选到同一端口。
     """
     low_port_start = 20000
     low_port_end = 32767
+    if reserved_ports is None:
+        reserved_ports = RESERVED_PORTS
     selected = []
     with ExitStack() as stack:
         for host in hosts:
             for candidate in range(low_port_start, low_port_end + 1):
-                if candidate in selected:
+                if candidate in selected or candidate in reserved_ports:
                     continue
                 listener = socket.socket()
                 try:
@@ -46,7 +56,20 @@ def choose_ports(hosts):
                 break
             else:
                 raise RuntimeError(f"无法在 {low_port_start}-{low_port_end} 范围内为 {host} 分配测试端口")
+    reserved_ports.update(selected)
     return selected
+
+
+def log_tail_text(log_path, max_lines=120, max_bytes=16384):
+    """读取有限日志尾部，供启动超时和失败诊断直接嵌入异常信息。"""
+    try:
+        log_text = log_path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return ""
+    tail = "\n".join(log_text.splitlines()[-max_lines:])
+    if len(tail.encode("utf-8", errors="replace")) > max_bytes:
+        tail = tail.encode("utf-8", errors="replace")[-max_bytes:].decode("utf-8", errors="replace")
+    return tail
 
 
 def object_store_failure_message(log_path, service):
@@ -56,14 +79,7 @@ def object_store_failure_message(log_path, service):
     else:
         state = "SeaweedFS 在 30 秒内未报告 Iceberg ready"
 
-    try:
-        log_text = log_path.read_text(encoding="utf-8", errors="replace")
-    except OSError:
-        log_text = ""
-    lines = log_text.splitlines()
-    tail = "\n".join(lines[-120:])
-    if len(tail.encode("utf-8", errors="replace")) > 16384:
-        tail = tail.encode("utf-8", errors="replace")[-16384:].decode("utf-8", errors="replace")
+    tail = log_tail_text(log_path)
     if tail:
         return f"{state}。object-store.log 尾部:\n{tail}"
     return f"{state}。object-store.log 为空或不可读: {log_path}"
@@ -149,9 +165,9 @@ def start_trino(stack, launcher, root, port, coordinator, discovery, catalog, en
     stack.push(stop)
 
 
-def wait_for_coordinator(endpoint, root):
+def wait_for_coordinator(endpoint, root, timeout_seconds=60):
     """轮询 Coordinator 就绪端点，直到可服务或超过截止时间。"""
-    deadline = time.monotonic() + 60
+    deadline = time.monotonic() + timeout_seconds
     while time.monotonic() < deadline:
         try:
             info = fetch(endpoint + "/v1/info")
@@ -162,7 +178,11 @@ def wait_for_coordinator(endpoint, root):
         except OSError:
             pass
         time.sleep(1)
-    raise TimeoutError(f"Coordinator did not start. See {root / 'data/var/log'}")
+    log_path = root / "data" / "var" / "log" / "server.log"
+    tail = log_tail_text(log_path)
+    if tail:
+        raise TimeoutError(f"Coordinator did not start at {endpoint}. {log_path} 尾部:\n{tail}")
+    raise TimeoutError(f"Coordinator did not start at {endpoint}. See {log_path}")
 
 
 def sha256(path):

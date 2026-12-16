@@ -204,6 +204,12 @@ jobs:
             tail -n 240 "$s3_root/object-store.log"
             echo "::endgroup::"
           fi
+          native_log="$s3_root/native-coordinator/data/var/log/server.log"
+          if [[ -f "$native_log" ]]; then
+            echo "::group::REST/S3 native-coordinator server.log tail"
+            tail -n 240 "$native_log"
+            echo "::endgroup::"
+          fi
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
         with:
@@ -216,6 +222,9 @@ jobs:
             test/localrun/ci-iceberg-s3/java-fixture.json
             test/localrun/ci-iceberg-s3/native-differential.json
             test/localrun/ci-iceberg-s3/object-store.log
+            test/localrun/ci-iceberg-s3/native-coordinator/data/var/log/server.log
+            test/localrun/ci-iceberg-s3/native-coordinator/data/var/log/server.log*
+            test/localrun/ci-iceberg-s3/native-coordinator/data/var/log/launcher.log
             test/localrun/ci-tpch-tiny/identity.json
             test/localrun/ci-tpch-tiny/native-runtime.json
             test/localrun/ci-tpch-tiny/fixture.json
