@@ -1422,6 +1422,56 @@ def check_admission_and_long_poll(executable, directory):
         require(call("DELETE", queued)[0] == 200, "Could not cancel the replacement Task")
 
 
+def check_control_lease_expiry(executable, directory):
+    """验证 Coordinator 控制面租约超时后孤儿 Task 进入 ABANDONED_TASK，并释放执行资源。"""
+    headers, env = fixture_auth()
+    env["XDUCKDB_TASK_CONTROL_LEASE_TIMEOUT_SECONDS"] = "1"
+    task = "/v1/task/lease.0.0.0"
+    pending = request(directory / "http-fixture.parquet")
+    pending["splitAssignments"][0].update(splits=[], noMoreSplits=False)
+    with running_worker(executable, CATALOG, directory, ("1", "native-lease", "fixture"), env) as (port, _):
+        def call(method, path, payload=None):
+            """通过受信 fixture JWT 调用节点模式 Task 控制面。"""
+            return fetch(port, method, path, payload, headers)
+
+        require(call("POST", task, pending)[0] == 200, "Lease Task was not admitted")
+        # 不能轮询 TaskStatus，因为该控制面请求本身会续租。只读取不绑定具体 Task 的指标，
+        # 等生命周期线程完成回收后再读取终态和错误码。
+        deadline = time.monotonic() + 5
+        abandoned = 0
+        while time.monotonic() < deadline:
+            metrics_code, _, metrics_body = call("GET", "/v1/xduckdb/metrics")
+            require(metrics_code == 200, "Lease metrics endpoint was unavailable")
+            abandoned = json.loads(metrics_body)["task_lifecycle"]["abandoned_tasks"]
+            if abandoned >= 1:
+                break
+            time.sleep(0.05)
+        else:
+            raise RuntimeError("Abandoned Task did not reach FAILED before the test deadline")
+        status_code, _, body = call("GET", task + "/status")
+        require(status_code == 200, "Abandoned Task status was unavailable")
+        status = json.loads(body)
+        failure, = status["failures"]
+        require(failure["errorCode"]["code"] == 65553 and
+                failure["errorCode"]["name"] == "ABANDONED_TASK" and
+                failure["errorCode"]["type"] == "INTERNAL_ERROR",
+                f"Lease expiry did not preserve Trino ABANDONED_TASK: {failure}")
+        require(call("GET", task + "/results/0/0")[1]["x-trino-task-failed"] == "true",
+                "Abandoned Task result endpoint must publish failure headers")
+
+        kept = "/v1/task/leasekeep.0.0.0"
+        require(call("POST", kept, pending)[0] == 200, "Heartbeat Task was not admitted")
+        # 轮询间隔必须明显小于 1 秒租约。第一次 GET 即续租，后续持续轮询跨越多个租约周期。
+        heartbeat_deadline = time.monotonic() + 2.8
+        while time.monotonic() < heartbeat_deadline:
+            time.sleep(0.2)
+            code, _, kept_body = call("GET", kept + "/status")
+            require(code == 200 and json.loads(kept_body)["state"] == "RUNNING",
+                    "Periodic Coordinator status poll renewed the lease incorrectly")
+        require(call("DELETE", kept)[0] == 200, "Heartbeat Task cleanup failed")
+    print("Coordinator control lease expiry and heartbeat renewal: PASS")
+
+
 def check_slow_scan_http_progress(executable, directory, httpfs):
     """让一个真实 Parquet 读取停在 S3，再验证无关 Task 和节点控制请求可用。"""
     storage_started = threading.Event()
@@ -2472,6 +2522,9 @@ def main():
             if sys.argv[3] == "--runner-shutdown":
                 check_runner_shutdown(sys.argv[1], Path(name))
                 return
+            if sys.argv[3] == "--control-lease":
+                check_control_lease_expiry(sys.argv[1], Path(name))
+                return
             if sys.argv[3] == "--plain-limit":
                 check_partial_limit(sys.argv[1], Path(name))
                 return
@@ -2514,6 +2567,7 @@ def main():
         check_node_plan_rejection(sys.argv[1], Path(name))
         check_grouped_remote_inputs(sys.argv[1], Path(name))
         check_admission_and_long_poll(sys.argv[1], Path(name))
+        check_control_lease_expiry(sys.argv[1], Path(name))
         check_final_aggregation_over_join(sys.argv[1], Path(name))
         check_broadcast_join_progress(sys.argv[1], Path(name))
         check_shutdown(sys.argv[1], Path(name))

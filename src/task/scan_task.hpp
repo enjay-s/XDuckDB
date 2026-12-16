@@ -148,6 +148,8 @@ public:
     void fail_generic(std::string message);
     // 保存已由上游 TaskStatus 确认的 REMOTE_TASK_ERROR，防止下游次生异常改变错误分类。
     void fail_upstream_task(std::string message);
+    // 保存 Coordinator 控制面租约超时形成的 ABANDONED_TASK，释放执行和页面资源。
+    void fail_abandoned(std::string message);
     // 判断指定输出分区是否已经由当前 Task 配置；广播缓冲的分区编号也在此范围内。
     bool has_buffer(std::uint32_t partition) const;
     // 读取指定输出分区；未知分区或非法 token 由缓冲层按协议错误处理。
@@ -221,6 +223,8 @@ public:
     ResourceLimitExceeded::Kind resource_failure_kind() const { return resource_failure_kind_; }
     // 返回已识别但不支持的计划原因；该字段与普通请求合同错误分开保存。
     const std::string& plan_rejection() const { return plan_rejection_; }
+    // 返回是否为控制面租约超时；HTTP 层据此映射 Trino ABANDONED_TASK。
+    bool abandoned() const { return abandoned_; }
     // 返回 Task 执行失败的本地诊断摘要，不包含完整内部堆栈或凭据。
     const std::string& failure_message() const { return failure_message_; }
     // 返回已经 Task ID 和实例匹配核验的上游失败原因。
@@ -406,6 +410,7 @@ private:
     std::string plan_rejection_;
     std::string failure_message_;
     std::string upstream_failure_;
+    bool abandoned_ = false;
     bool pending_ = false;
     std::deque<Output::Page> arbitrary_pages_;
     std::size_t arbitrary_bytes_ = 0;

@@ -211,6 +211,10 @@ int main(int argc, char** argv)
                                                         xduckdb::server::default_active_tasks,
                                                         xduckdb::server::retained_task_limit,
                                                         " must be an integer from 1 to 4096");
+        const auto control_lease_timeout = std::chrono::seconds(capacity_setting(
+            "XDUCKDB_TASK_CONTROL_LEASE_TIMEOUT_SECONDS",
+            static_cast<std::uint64_t>(xduckdb::server::default_control_lease_timeout.count()),
+            86400, " must be an integer from 0 to 86400"));
         const auto exchange_request_bytes = positive_setting("XDUCKDB_EXCHANGE_REQUEST_BYTES",
             xduckdb::protocol::default_exchange_request_bytes, xduckdb::protocol::result_buffer_bytes,
             " must be an integer from 1 to 1048576");
@@ -266,7 +270,7 @@ int main(int argc, char** argv)
         }
         status = xduckdb::server::serve_local(database, argv[2], argv[3], port, node ? &*node : nullptr,
                                              s3_prefix, exchange_memory_bytes, query_memory_bytes, active_task_limit, exchange_request_bytes,
-                                             hash_output_buffer_bytes, shutdown, allocation.get(),
+                                             hash_output_buffer_bytes, shutdown, control_lease_timeout, allocation.get(),
                                              boolean_setting("XDUCKDB_SCAN_AGGREGATION"),
                                              boolean_setting("XDUCKDB_FINAL_AGGREGATION"),
                                              boolean_setting("XDUCKDB_JOIN_PIPELINE"),

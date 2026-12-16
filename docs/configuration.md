@@ -55,6 +55,7 @@ TaskUpdate 中的 Query 内存合同先用于 Exchange Page 份额；当前实�
 | `XDUCKDB_EXCHANGE_MEMORY_BYTES` | 等于 `XDUCKDB_DUCKDB_MEMORY_BYTES` | 正整数，节点级序列化 Page 池上限。 |
 | `XDUCKDB_QUERY_MAX_MEMORY_PER_NODE_BYTES` | 等于 Exchange 池大小 | 正整数且不得超过 Exchange 池，作为单 Query 在本节点的 Page 份额。 |
 | `XDUCKDB_MAX_ACTIVE_TASKS` | `16` | 1 到 4096，控制活跃 Task 准入。终态记录另有最多 4096 条的注册表上限。 |
+| `XDUCKDB_TASK_CONTROL_LEASE_TIMEOUT_SECONDS` | `120` | 0 到 86400。节点模式下，Coordinator 控制面请求超过该期限未访问非终态 Task 时，Worker 将其失败为 `ABANDONED_TASK` 并释放执行和页面资源。`0` 关闭孤儿回收；默认值对齐 Trino 484 `task.client-timeout`。 |
 | `XDUCKDB_EXCHANGE_REQUEST_BYTES` | `65536` | 1 到 1048576，出站单次响应大小提示。实际服务端页缓冲上限为 1 MiB。 |
 | `XDUCKDB_HASH_OUTPUT_BUFFER_BYTES` | `1048576` | 1048576 到 16777216，HASH 输出页缓冲相关额度。 |
 | `XDUCKDB_MAX_PENDING_SPLITS_PER_TASK` | `100000` | 0 到 1000000。限制单个 Task 的 `work_` 待执行 split 数量；弹出后释放名额。当前积压导致的拥塞返回 503，单批超过空队列上限返回 413。 |

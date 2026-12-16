@@ -1838,4 +1838,12 @@ void ScanTask::fail_upstream_task(std::string message)
     state_ = ScanState::failed;
 }
 
+void ScanTask::fail_abandoned(std::string message)
+{
+    failure_message_ = std::move(message);
+    abandoned_ = true;
+    release();
+    state_ = ScanState::failed;
+}
+
 }

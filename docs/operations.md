@@ -30,6 +30,7 @@ xduckdb-local-worker <worker-port> <catalog-id> <warehouse> \
 | 数据 | 同一组快照下，Java 与 XDuckDB 的结果类型、行值、顺序或无序行多重集一致。回读快照 ID。 |
 | 资源 | 并行查询及三类全量探针达到预定资源与延迟阈值，超限返回可归因错误，停止后结果页、Task、溢写和进程均回收。 |
 | 恢复 | 在验证环境演练 Worker 掉线、排空和恢复旧镜像。记录在途查询的失败结果以及新查询的恢复证据。 |
+| 孤儿 Task | 用短租约或控制面静默场景验证 `ABANDONED_TASK`、页面/连接释放和 `task_lifecycle.abandoned_tasks` 指标；确认结果页拉取不会单独续租。 |
 
 ### 跨主机验收与灰度
 
@@ -65,6 +66,7 @@ xduckdb-local-worker <worker-port> <catalog-id> <warehouse> \
 | Task 快速 `FAILED` 且错误为 `REMOTE_TASK_ERROR` | 查 `TaskStatus.failures[0]` 的具体类型。`XDuckDBUnsupportedFragment` 表示 Fragment 已识别但当前算子、函数或 frame 语义未实现，例如 `lag()` 或带偏移窗口。注册模式返回 `200 TaskInfo` 和稳定失败终态，不是首包 `400`。`XDuckDBUpstreamTaskFailure` 表示下游已采信匹配的上游 `REMOTE_TASK_ERROR`，应沿首个失败 Task 继续定位。 |
 | `503` 持续增加 | 读取 `X-XDuckDB-Unavailable-Reason` 及认证端点 `/v1/xduckdb/metrics`。按活跃 Task 上限、终态记录上限、未登记、锁等待、预留实例上限、停机或可恢复 Split 积压分类。计数在进程重启时清零。 |
 | `413 split_queue_batch_too_large` 或 `413 split_queue_tracked_limit` | 这两类是不可用同包重试恢复的容量拒绝。检查 `task_http_413`、Coordinator 批次大小、`XDUCKDB_MAX_PENDING_SPLITS_PER_TASK`、tracked Split/字节上限和单 Split 元数据大小；需要上游拆批、提高 Worker 额度或结束当前 Task。 |
+| Task 突然 `FAILED` 且错误为 `ABANDONED_TASK` | 表示 Worker 在 `XDUCKDB_TASK_CONTROL_LEASE_TIMEOUT_SECONDS` 内没有收到 Coordinator 控制面访问。检查 Coordinator 到 Worker 的状态轮询、网络分区、Worker 负载和 GC/线程阻塞；结果页持续读取不会刷新该租约。超时后 Task 资源已释放，终态仍保留 5 分钟。 |
 | 结果 GET 持续 `204` | 查看 `X-Trino-Buffer-Complete`、`X-Trino-Task-Failed`、实例与 token。未完成空页维持原 token。结合同一窗口内上游 Task 的扫描、聚合、输出背压和消费者取页进度定位。 |
 | `PAGE_TRANSPORT_TIMEOUT` | 核对首次报错 Task、最后失败的操作及 producer 的实例状态。该超时记录连续传输失败，正常的未完成空页会重置计时。 |
 | 算子内存或磁盘不足 | 同时查看进程内存、磁盘水位、DuckDB 临时目录和异常原因。修改资源参数前固定查询、快照、并发和 spill 目录，重复同一输入确认触发边界。 |

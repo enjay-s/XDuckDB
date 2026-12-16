@@ -116,6 +116,12 @@ public:
     TaskHttpRejections()
     {
         for (auto& count : counts_) std::atomic_init(&count, std::uint64_t{0});
+        std::atomic_init(&abandoned_tasks_, std::uint64_t{0});
+    }
+
+    void record_abandoned_task()
+    {
+        abandoned_tasks_.fetch_add(1, std::memory_order_relaxed);
     }
 
     void reject(
@@ -165,7 +171,9 @@ public:
             if (index != retryable_limit) body << ',';
             body << std::quoted(names_[index]) << ':' << counts_[index].load(std::memory_order_relaxed);
         }
-        body << R"(},"exchange_prefetch_inflight_bytes":)" << prefetch_inflight_bytes;
+        body << R"(},"task_lifecycle":{"abandoned_tasks":)"
+             << abandoned_tasks_.load(std::memory_order_relaxed)
+             << R"(},"exchange_prefetch_inflight_bytes":)" << prefetch_inflight_bytes;
         if (allocation) {
             body << ",\"duckdb_allocation_limit_bytes\":" << allocation->limit()
                  << ",\"duckdb_allocation_reserved_bytes\":" << allocation->reserved();
@@ -192,7 +200,19 @@ private:
         "split_queue_tracked_limit",
     };
     std::array<std::atomic<std::uint64_t>, names_.size()> counts_;
+    std::atomic<std::uint64_t> abandoned_tasks_{0};
 };
+
+// 孤儿 Task 租约超时使用 Trino 484 的 ABANDONED_TASK 错误码，避免 Coordinator 把失联控制面
+// 遗留的计算和页面资源误判成普通执行失败。
+void fail_abandoned_task(task::ScanTask& scan, Clock::time_point last_control_heartbeat,
+                         Clock::time_point now)
+{
+    const auto seconds =
+        std::chrono::duration_cast<std::chrono::seconds>(now - last_control_heartbeat).count();
+    scan.fail_abandoned("Task has not been accessed by the Coordinator for " +
+                       std::to_string(seconds) + " seconds; abandoned task");
+}
 
 // 映射为 Trino TaskStatus.state 字符串。多个本地执行状态对外合并为 RUNNING，
 // FLUSHING 用于输出排空；未知状态说明状态机遗漏分支，必须 fail fast 而不是伪造 RUNNING。
@@ -506,6 +526,19 @@ struct TaskEntry {
     std::size_t page_memory() const { return wire.page_memory; }
     bool ended() const { return finished_at.load() != 0; }
 
+    // POST TaskUpdate、GET Task/TaskStatus 和 DELETE Task 刷新控制面租约。
+    void record_control_heartbeat()
+    {
+        last_control_heartbeat.store(Clock::now().time_since_epoch().count(),
+                                    std::memory_order_release);
+    }
+
+    Clock::time_point control_heartbeat() const
+    {
+        return Clock::time_point(
+            Clock::duration(last_control_heartbeat.load(std::memory_order_acquire)));
+    }
+
     TaskReadback make_readback() const;
     void publish_readback();
 
@@ -517,6 +550,9 @@ struct TaskEntry {
     const std::string worker_uri;
     const std::shared_ptr<QueryPageMemory> query_memory;
     Clock::time_point last_readback{};
+    // 只记录 Coordinator 控制面访问。结果页和 ACK 来自 Worker 间 Exchange 数据面，不能续租。
+    std::atomic<Clock::duration::rep> last_control_heartbeat{
+        Clock::now().time_since_epoch().count()};
     std::shared_ptr<const TaskReadback> readback;
     std::mutex mutex;
     std::condition_variable updated;
@@ -740,6 +776,10 @@ std::string task_status(const task::ScanTask& scan, const TaskWire& wire, std::s
         json << R"([{"type":"XDuckDBUpstreamTaskFailure","message":)"
              << std::quoted(scan.upstream_failure())
              << R"(,"suppressed":[],"stack":[],"errorCode":{"code":65542,"name":"REMOTE_TASK_ERROR","type":"INTERNAL_ERROR"}}])";
+    } else if (scan.abandoned()) {
+        json << R"([{"type":"XDuckDBAbandonedTask","message":)"
+             << std::quoted(scan.failure_message())
+             << R"(,"suppressed":[],"stack":[],"errorCode":{"code":65553,"name":"ABANDONED_TASK","type":"INTERNAL_ERROR"}}])";
     } else if (!scan.failure_message().empty()) {
         json << R"([{"type":"XDuckDBScanFailure","message":)"
              << std::quoted(scan.failure_message())
@@ -1004,6 +1044,7 @@ int serve_local(duckdb_database database, std::string catalog_id,
                 std::uint64_t exchange_memory_bytes, std::uint64_t query_memory_bytes,
                 std::size_t active_task_limit, std::size_t exchange_request_bytes,
                 std::size_t hash_output_buffer_bytes, const ShutdownConfig& shutdown,
+                std::chrono::seconds control_lease_timeout,
                 const engine::DuckDBMemoryBudget* allocation,
                 bool scan_aggregation, bool final_aggregation, bool join_pipeline, bool exchange_prefetch,
                 task::SplitQueueLimits split_queue_limits)
@@ -1072,6 +1113,30 @@ int serve_local(duckdb_database database, std::string catalog_id,
                 entry = tasks.erase(entry);
             } else {
                 ++entry;
+            }
+        }
+    };
+    // 扫描非终态 Task 的 Coordinator 控制面租约。必须在 registry_mutex 内取快照并把失败收敛
+    // 到 Task 自身锁外执行，避免与 POST/GET/DELETE 竞争；终态记录仍由 prune_finished_tasks 保留 5 分钟。
+    const auto expire_abandoned_tasks = [&] {
+        if (!node || control_lease_timeout == std::chrono::seconds::zero()) return;
+        std::vector<std::shared_ptr<TaskEntry>> expired;
+        const auto now = Clock::now();
+        {
+            const std::lock_guard<std::mutex> registry_lock(registry_mutex);
+            for (const auto& [id, task] : tasks) {
+                if (!task->ended() && now - task->control_heartbeat() >= control_lease_timeout) {
+                    expired.push_back(task);
+                }
+            }
+        }
+        for (const auto& task : expired) {
+            const std::lock_guard<std::mutex> task_lock(task->mutex);
+            const auto heartbeat = task->control_heartbeat();
+            if (!task->ended() && Clock::now() - heartbeat >= control_lease_timeout) {
+                fail_abandoned_task(task->scan, heartbeat, Clock::now());
+                task->changed();
+                rejections.record_abandoned_task();
             }
         }
     };
@@ -1221,6 +1286,7 @@ int serve_local(duckdb_database database, std::string catalog_id,
             rejections.reject(response, TaskHttpRejections::lock_wait);
             return;
         }
+        task->record_control_heartbeat();
         if (!created && !task->ended()) {
             const auto buffer_version = protocol::decode_output_buffers(request.body).version;
             // 已有 Task 复用首包计划；update() 内部重新解码完整请求并原子应用 split/缓冲变化。
@@ -1249,6 +1315,7 @@ int serve_local(duckdb_database database, std::string catalog_id,
         if (!lock) {
             if (node) {
                 // 算子持锁期间继续返回已发布的状态。已有版本的轮询仍受共享等待额度约束。
+                task->record_control_heartbeat();
                 auto readback = std::atomic_load(&task->readback);
                 const auto version = current_version(request);
                 if (version && *version >= readback->version && wait.acquire()) {
@@ -1261,6 +1328,7 @@ int serve_local(duckdb_database database, std::string catalog_id,
             }
             return;
         }
+        task->record_control_heartbeat();
         if (const auto version = current_version(request)) {
             const auto changed = [&] {
                 return task->ended() || task->wire.version > *version;
@@ -1485,10 +1553,12 @@ int serve_local(duckdb_database database, std::string catalog_id,
             rejections.reject(response, TaskHttpRejections::lock_wait);
             return;
         }
+        task->record_control_heartbeat();
         if (!task->ended()) {
             task->scan.cancel(abort);
             task->changed();
         }
+        task->record_control_heartbeat();
         respond(*task, response, false);
     });
 
@@ -1519,6 +1589,7 @@ int serve_local(duckdb_database database, std::string catalog_id,
                 shutting_down.store(true);
                 drain_deadline = now + shutdown.drain_timeout;
             }
+            expire_abandoned_tasks();
             if (drain_deadline && !stop_at) {
                 const std::lock_guard<std::mutex> lock(registry_mutex);
                 const bool drained = std::all_of(tasks.begin(), tasks.end(), [](const auto& entry) {

@@ -151,6 +151,8 @@ POST TaskUpdate 首包
 
 容量保护区分两个集合。`work_` 是尚未弹出的待执行项，容量随 `try_pop()` 释放；`Source.seen` 保存所有已接受 Split 的 sequence 到 SHA-256 内容指纹，因此累计指纹数量和表项容量不会在弹出后释放。完整 Split 对象在弹出后由 `ScanTask` 的在途结构接管，`seen` 不继续复制长路径、删除文件和分区 Block。`SplitQueue::apply()` 先完成来源、sequence、内容指纹和封口校验，再计算本批新增量与容量，最后才提交 `seen` 和 `work_`。超限时整批拒绝，并按恢复语义分型：当前积压导致的 pending 拥塞映射为 `503 split_queue_capacity`、`Retry-After: 1`，Coordinator 可在消费后用同一 TaskUpdate 重试；单批超过空队列上限或 tracked 生命周期额度映射为 `413 split_queue_batch_too_large` 或 `413 split_queue_tracked_limit`，不返回 `Retry-After`。pending 元数据字节是保守估算，用于限制路径、删除文件和分区 Block 等协议对象；tracked 字节按固定指纹表项估算，二者都不等同于 Parquet 文件字节或 DuckDB 扫描内存。
 
+注册模式维护独立的 Coordinator 控制面租约。POST TaskUpdate、GET Task、GET TaskStatus 和 DELETE Task 会刷新 `TaskEntry::last_control_heartbeat`；结果页 GET、ACK 和结果缓冲 DELETE 不刷新，因为这些请求通常来自下游 Worker 的 Exchange 数据面。生命周期线程按配置周期检查非终态 Task，默认 120 秒未收到控制面访问时调用 `ScanTask::fail_abandoned()`，释放 DuckDB 连接、Split、算子和页面资源，并发布 Trino 484 `ABANDONED_TASK` / `65553`。终态记录仍保留 5 分钟供 Coordinator 读取，随后才从注册表删除。设置 `XDUCKDB_TASK_CONTROL_LEASE_TIMEOUT_SECONDS=0` 可关闭该回收，但生产部署不建议关闭。
+
 调度反馈也沿同一所有权边界生成。`SplitQueue::snapshot()` 在队列锁内复制仍在 deque 中的
 数量；`ScanTask::split_scheduler_snapshot()` 再把已弹出但尚未开始的
 `local_splits_`、正在执行的本地扫描或聚合、等待/重试的 `remotes_`，以及正在接收响应的
@@ -218,6 +220,8 @@ Direct Exchange 读到 `X-Trino-Task-Failed: true` 后会先保留该终态分�
 传输层对 408、429、502、503、504 等可重试状态使用同一 token 重试。正常的未完成空页会刷新无进展计时；连续无进展超过阈值时返回 `PAGE_TRANSPORT_TIMEOUT`。404、协议不匹配和永久认证错误不做无界重试。
 
 ## 取消、停机和恢复边界
+
+Coordinator 主动 DELETE 与租约超时走不同但兼容的终态路径。默认 DELETE 使用 `abort=true`，Task 进入 `ABORTED`；`?abort=false` 走协作式 `CANCELED`。控制面租约超时表示 Coordinator 已不再访问该 Task，Worker 将其收敛为 `FAILED`，错误码固定为 `ABANDONED_TASK`，使 Coordinator 的 `HttpRemoteTask` 能按放弃任务处理并释放调度状态。
 
 收到 `SIGTERM` 或 `SIGINT` 后，Worker 在 `/v1/info` 报告 `SHUTTING_DOWN`，停止接受新 Task，但已登记 Task 仍可更新、取页、读取和确认。排空完成后关闭 HTTP、调度、DuckDB 和缓冲资源。
 

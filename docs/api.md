@@ -54,7 +54,7 @@ HTTP 入站请求体上限为 1 MiB。`invalid_argument` 和 token 越界映射�
 | `POST /v1/announce` | Worker → Coordinator | `2xx` | 由 `TrinoNode::announce()` 调用，请求体是 Worker endpoint 文本，携带内部 JWT。它不是 Worker 自身监听的路由。 |
 | `GET /v1/info` | Coordinator/发现组件 | `200 application/json` | 返回 `nodeId`、`state`、`nodeVersion.version=484`、`environment`、`coordinator=false`。停机时状态为 `SHUTTING_DOWN`。 |
 | `GET /v1/memory` | Coordinator/运维 | `200 application/json` | 返回 Exchange Page 池上限、保留字节、Query/Task 预留分项。不代表 DuckDB Buffer Manager、RSS 或 cgroup 总内存。 |
-| `GET /v1/xduckdb/metrics` | 运维 | `200 application/json` | 需内部认证。返回 `task_http_503`、`task_http_413` 分类计数、预取在途字节，以及可选 DuckDB 分配器额度。 |
+| `GET /v1/xduckdb/metrics` | 运维 | `200 application/json` | 需内部认证。返回 `task_http_503`、`task_http_413`、`task_lifecycle` 分类计数、预取在途字节，以及可选 DuckDB 分配器额度。 |
 
 `/v1/info` 在注册模式下不需要内部 JWT，这是 Trino 节点发现的兼容要求。其余注册模式路由都经过 pre-routing 认证。
 
@@ -207,6 +207,8 @@ X-XDuckDB-Unavailable-Reason: <reason>
 | `split_queue_tracked_limit` | Task 生命周期内累计唯一 Split 或指纹字节达到上限；弹出不释放该额度，原样重试不可恢复。 |
 
 `/v1/xduckdb/metrics` 返回 `task_http_503` 与 `task_http_413` 两类累计计数。503 组包含可恢复准入原因，413 组包含两个永久容量原因；计数为进程内指标，重启后清零。
+
+`task_lifecycle.abandoned_tasks` 记录控制面租约超时后被收敛为 `ABANDONED_TASK` 的 Task 数。POST TaskUpdate、GET Task/TaskStatus 和 DELETE Task 刷新控制面租约；结果页 GET、ACK 和结果缓冲 DELETE 属于 Worker 间 Exchange 数据面，不单独续租。
 
 ## 出站 HTTP client
 
