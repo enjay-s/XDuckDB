@@ -2436,7 +2436,11 @@ def check_node_physical_stats(executable, directory):
                 "Physical input positions must include all three fixture rows")
         require(stats["physicalInputReadTime"] != "0s",
                 "Physical input read time must be sampled")
-        require(stats["processedInputDataSize"] == "0B", "Processed input is not yet measured")
+        require(stats["processedInputDataSize"].endswith("B") and
+                int(stats["processedInputDataSize"][:-1]) == 3 * 9,
+                "Processed input bytes must count the three returned BIGINT positions")
+        require(stats["processedInputPositions"] == 3,
+                "Processed input positions must count the three returned rows")
         print("Node TaskInfo physical Parquet metrics: PASS")
 
 

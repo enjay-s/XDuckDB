@@ -1117,6 +1117,10 @@ void nullable_field_evolution(duckdb_connection connection)
                 {xduckdb::protocol::VarcharColumn{partition_label}, xduckdb::protocol::BigintColumn{partition_number}}, 1),
             "Identity values must reconstruct absent columns and take precedence over physical values");
     require(!partitioned.next_projection(1024), "Partition projection did not reach EOS");
+    const auto partitioned_metrics = partitioned.input_metrics();
+    require(partitioned_metrics.processed_rows == 1 &&
+            partitioned_metrics.processed_bytes == 5 + partition_label.size() + 9,
+            "Processed input must include identity partition columns in returned Pages");
     for (const auto& field : {xduckdb::iceberg::ColumnProjection{99, ColumnType::bigint},
                               xduckdb::iceberg::ColumnProjection{18, ColumnType::bigint, true}}) {
         try {
@@ -1500,6 +1504,10 @@ void typed_projection(duckdb_connection connection)
     const auto compared_page = comparison.next();
     require(compared_page == BigintPage{BigintColumn{1}} && !comparison.next(),
             "DuckDB DATE comparison must preserve pre-epoch ordering and SQL NULL semantics");
+    require(comparison.input_metrics().selected_rows == 5 &&
+            comparison.input_metrics().processed_rows == 1 &&
+            comparison.input_metrics().processed_bytes == 9,
+            "Processed input must reflect the Page returned after predicate filtering");
     std::filesystem::remove(comparison_path);
 
     const auto update = R"json({
@@ -2034,8 +2042,11 @@ void parquet(duckdb_connection connection)
                 "Physical positions must sum rows across every selected row group");
         while (metrics_scan.next()) {
         }
-        require(metrics_scan.input_metrics().read_ns > 0,
+        const auto completed_metrics = metrics_scan.input_metrics();
+        require(completed_metrics.read_ns > 0,
                 "Parquet chunk fetches must accumulate independent read timing");
+        require(completed_metrics.processed_rows == 10000 && completed_metrics.processed_bytes == 10000 * 9,
+                "Processed input must count actual Source Page positions and Trino logical bytes");
     }
     const std::unordered_map<std::int32_t, xduckdb::protocol::Scalar> partition_values{
         {17, xduckdb::protocol::Scalar{std::int64_t{7}}}};
@@ -2094,6 +2105,23 @@ void parquet(duckdb_connection connection)
             first_metrics.selected_rows + rest_metrics.selected_rows == 10000,
             "Adjacent split metrics must partition all physical rows");
 
+    const std::filesystem::path varchar_metrics_path = "iceberg-varchar-metrics.parquet";
+    query(connection,
+        "COPY (SELECT i AS renamed_id, CASE WHEN i = 1 THEN NULL WHEN i = 2 THEN '' ELSE repeat('x', i) END AS label "
+        "FROM range(4) t(i)) TO 'iceberg-varchar-metrics.parquet' "
+        "(FORMAT parquet, FIELD_IDS {renamed_id: 17, label: 18})");
+    const auto varchar_size = std::filesystem::file_size(varchar_metrics_path);
+    xduckdb::iceberg::ParquetScan varchar_metrics_scan(
+        connection, {varchar_metrics_path.string(), 0, varchar_size, varchar_size},
+        {{18, ColumnType::varchar}, {17, ColumnType::bigint}});
+    while (varchar_metrics_scan.next_columns(1024)) {
+    }
+    const auto varchar_metrics = varchar_metrics_scan.input_metrics();
+    require(varchar_metrics.processed_rows == 4,
+            "Processed VARCHAR rows must count every returned position");
+    require(varchar_metrics.processed_bytes == 4 * (5 + 9) + 3,
+            "Processed VARCHAR bytes must include offsets and non-null payload lengths");
+
     const std::filesystem::path delete_path = "iceberg-position-delete-fixture.parquet";
     query(connection,
         "COPY (SELECT * FROM (VALUES ('local:///a.parquet', 0::BIGINT), ('local:///a.parquet', 2048), "
@@ -2106,6 +2134,18 @@ void parquet(duckdb_connection connection)
              10000, "local:///a.parquet"},
             17);
     };
+    {
+        xduckdb::iceberg::ParquetScan deleted_metrics_scan(
+            connection, {path.string(), 0, split, length, {{delete_path.string(), std::filesystem::file_size(delete_path), 5}},
+                          10000, "local:///a.parquet"},
+            {{17, ColumnType::bigint}});
+        while (deleted_metrics_scan.next()) {
+        }
+        const auto deleted_metrics = deleted_metrics_scan.input_metrics();
+        require(deleted_metrics.selected_rows == 2048 &&
+                deleted_metrics.processed_rows == 2047 && deleted_metrics.processed_bytes == 2047 * 9,
+                "Processed input must exclude position deletes while physical positions remain pre-delete");
+    }
     auto surviving = scan_with_deletes(0, split);
     const auto remaining = scan_with_deletes(split, length - split);
     surviving.insert(surviving.end(), remaining.begin(), remaining.end());
@@ -2118,6 +2158,7 @@ void parquet(duckdb_connection connection)
     }
     require(surviving == expected, "Position deletes must use absolute row positions and the original data path");
     std::filesystem::remove(delete_path);
+    std::filesystem::remove(varchar_metrics_path);
 
     const std::string fragment = R"({
         "id":"1","partitionedSources":["17"],"languageFunctions":{},

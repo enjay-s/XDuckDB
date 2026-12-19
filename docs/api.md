@@ -105,7 +105,8 @@ sequence 的权重重放一致性仍按精确值校验。
 Coordinator 的 `HttpRemoteTask` 还会叠加自身未确认 split，不能把 Worker 上报值与
 Coordinator 侧计数重复相加。
 
-完整 `TaskInfo.stats` 当前真实输出输出阻塞时间和本地 Parquet 物理输入指标。
+完整 `TaskInfo.stats` 当前真实输出输出阻塞时间、本地 Parquet 物理输入指标，以及普通
+Parquet Source 实际返回 Page 的 processed input 指标。
 `outputBlockedTime` 累计 `TaskWire.output_blocked` 和当前仍处于 output blocked 的连续
 区间；`totalBlockedTime` 目前只有这一个已准确测量的 owner，因此两者相等。
 `blockedReasons` 保持空数组，避免在没有 memory waiting 等分类采样时伪造阻塞原因。
@@ -117,12 +118,16 @@ Coordinator 侧计数重复相加。
 | `physicalInputDataSize` | `parquet_metadata.total_compressed_size` | 只汇总选中 row group 中投影、谓词和 LIKE 实际需要的叶子列压缩块；不包含 footer、tail、元数据、网络读取、预读或缓存读取。 |
 | `physicalInputPositions` | `parquet_metadata.row_group_num_rows` | 汇总选中 row group 的物理行数，发生在谓词过滤和删除位置应用之前。 |
 | `physicalInputReadTime` | `steady_clock` 采样 | 普通 `ParquetScan` 只累计 `duckdb_fetch_chunk()`；扫描聚合路径累计整个 `QueryPipeline::step()`，包含聚合推进，不能等同于 Trino `AbstractParquetDataSource` 的系统读取时间。 |
+| `processedInputDataSize` | 实际返回 Page 的 Trino Block 逻辑载荷 | 普通本地 `ParquetScan` 按 `PageSourceOperator` 返回 Page 的口径累计；固定宽度列按位置计费，VARCHAR 为每位置 5 字节加非空字符串长度，不包含 Page/Block 序列化头和 framing。 |
+| `processedInputPositions` | 实际返回 Page 的位置数 | 累计谓词、LIKE 和位置删除之后的本地 Source 返回行数；identity 分区列属于返回 Page，也计入该口径。 |
 
 identity 分区列的值来自 TaskUpdate，不读取 Parquet 列块，因此不计入
 `physicalInputDataSize`。多个 split 或多个活动扫描关闭时按 Task 累计，已关闭扫描和
-当前活动扫描的快照合并后输出。`processedInputDataSize` 仍为 `"0B"`，spill、GC、memory
-waiting reason、完整 Query 内存硬隔离和 Trino DataSource 全口径读取字节仍未闭合，不能把
-上述字段当作完整 Trino TaskStats 等价计量。
+当前活动扫描的快照合并后输出。processed 字段只覆盖普通本地 Parquet Source 实际返回的
+Page；扫描聚合下推直接执行聚合 SQL，远端 Exchange 也不产生本地 Source Page，因此这两条
+路径保持零值，不能把聚合输出或网络输入冒充 processed input。spill、GC、memory waiting
+reason、完整 Query 内存硬隔离和 Trino DataSource 全口径读取字节仍未闭合，上述字段不能
+当作完整 Trino TaskStats 等价计量。
 
 ### `GET /v1/task/{taskId}/exchange-timing`
 

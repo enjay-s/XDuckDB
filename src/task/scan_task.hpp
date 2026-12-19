@@ -170,6 +170,9 @@ public:
     std::uint64_t output_rows() const { return output_rows_; }
     // 返回已关闭扫描与当前活动扫描合并后的物理输入快照。
     iceberg::ParquetInputMetrics physical_input_metrics() const;
+    // 返回普通 Parquet Source 实际返回 Page 的累计逻辑载荷和位置数。
+    // 扫描聚合下推及远端 Exchange 没有 Source Page 归因，因此不计入。
+    iceberg::ParquetInputMetrics processed_input_metrics() const;
     // 返回当前 Worker 内部真实持有的 partitioned split 调度快照。
     // queued 包含 SplitQueue 和已弹出但尚未开始扫描的 local_splits；running 包含当前
     // Parquet/聚合扫描或等待远端响应的输入。每个原生 split 对应一个 driver 计数，
@@ -415,13 +418,15 @@ private:
     std::deque<Output::Page> arbitrary_pages_;
     std::size_t arbitrary_bytes_ = 0;
     std::size_t output_budget_;
-    iceberg::ParquetInputMetrics active_physical_metrics() const;
-    void accumulate_physical_metrics(const iceberg::ParquetInputMetrics& metrics);
+    iceberg::ParquetInputMetrics active_input_metrics() const;
+    void accumulate_input_metrics(const iceberg::ParquetInputMetrics& metrics);
     std::uint64_t output_bytes_ = 0;
     std::uint64_t output_rows_ = 0;
     std::uint64_t remote_bytes_ = 0;
     std::uint64_t physical_input_bytes_ = 0;
     std::uint64_t physical_input_rows_ = 0;
+    std::uint64_t processed_input_bytes_ = 0;
+    std::uint64_t processed_input_rows_ = 0;
     std::chrono::nanoseconds physical_input_read_time_{0};
     ScanTiming timing_;
     ScanState state_ = ScanState::waiting_for_input;

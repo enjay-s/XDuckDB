@@ -28,6 +28,10 @@ struct ParquetInputMetrics {
     std::uint64_t compressed_bytes = 0;
     std::uint64_t selected_rows = 0;
     std::uint64_t read_ns = 0;
+    // 普通 ParquetScan 实际返回给 Source 的 Page 逻辑载荷与位置数。
+    // 聚合下推和远端 Exchange 不填充这两个字段，避免把算子输出误报为 Source 输入。
+    std::uint64_t processed_bytes = 0;
+    std::uint64_t processed_rows = 0;
 };
 
 // DuckDB 原生投影列的批次表示；变长列可能只是指向当前 chunk 或扫描缓冲的视图。

@@ -290,6 +290,36 @@ ParquetInputMetrics physical_metrics(
     return {compressed_bytes, selected_rows};
 }
 
+// 计算 Trino Block.getSizeInBytes() 对应的 Page 逻辑载荷。
+// 固定宽度列按位置计费（NULL 也占位），VARCHAR 仅对非空字符串增加载荷长度。
+std::uint64_t projection_page_bytes(const std::vector<protocol::ProjectionColumn>& columns, std::size_t rows)
+{
+    std::uint64_t bytes = 0;
+    for (const auto& column : columns) {
+        bytes += std::visit([rows](const auto& values) -> std::uint64_t {
+            using Column = std::decay_t<decltype(values)>;
+            if constexpr (std::is_same_v<Column, protocol::VarcharColumn>) {
+                std::uint64_t varchar_bytes = 5 * rows;
+                for (const auto& value : values) {
+                    if (value) varchar_bytes += value->size();
+                }
+                return varchar_bytes;
+            } else if constexpr (std::is_same_v<Column, protocol::BigintColumn>) {
+                return 9 * rows;
+            } else if constexpr (std::is_same_v<Column, protocol::Int32Column>) {
+                return 5 * rows;
+            } else if constexpr (std::is_same_v<Column, protocol::Int128Column>) {
+                return 17 * rows;
+            } else if constexpr (std::is_same_v<Column, protocol::BooleanColumn>) {
+                return 2 * rows;
+            } else if constexpr (std::is_same_v<Column, protocol::ByteColumn>) {
+                return 2 * rows;
+            }
+        }, column);
+    }
+    return bytes;
+}
+
 // 将内部比较操作映射为安全的 SQL 运算符。
 // 运算符来自计划绑定白名单，未知枚举值必须失败而不是拼接默认条件。
 const char* comparison_operator(Comparison operation)
@@ -600,7 +630,12 @@ std::optional<protocol::BigintPage> ParquetScan::next()
         state_.reset();
         return std::nullopt;
     }
-    return engine::read_bigint_chunk(chunk.handle);
+    auto page = engine::read_bigint_chunk(chunk.handle);
+    if (!page.empty()) {
+        input_metrics_.processed_rows += page.front().size();
+        input_metrics_.processed_bytes += 9 * page.front().size();
+    }
+    return page;
 }
 
 // 按 byte_limit 切分投影批次，同时保留 DuckDB chunk 内 VARCHAR 的 string_view。
@@ -610,6 +645,8 @@ std::optional<ProjectedRows> ParquetScan::next_columns(std::size_t byte_limit)
     if (!state_) {
         return std::nullopt;
     }
+    // byte_limit 只限制本次返回批次；同一 DuckDB chunk 可以拆成多个 Trino Page，
+    // 因此 processed 指标必须在每次实际返回时累计，不能按 fetch_chunk 计数。
     auto& chunk = state_->projection_chunk.handle;
     if (!chunk || state_->next_row == duckdb_data_chunk_get_size(chunk)) {
         duckdb_destroy_data_chunk(&chunk);
@@ -713,7 +750,10 @@ std::optional<ProjectedRows> ParquetScan::next_columns(std::size_t byte_limit)
             }, output[index]);
         }
     }
-    return ProjectedRows{std::move(output), state_->next_row - start};
+    const auto count = state_->next_row - start;
+    input_metrics_.processed_rows += count;
+    input_metrics_.processed_bytes += projection_page_bytes(output, count);
+    return ProjectedRows{std::move(output), count};
 }
 
 // 读取并立即编码一个投影批次。返回的 bytes 已脱离 DuckDB chunk 生命周期。

@@ -866,7 +866,10 @@ std::string task_info(const task::ScanTask& scan, const TaskWire& wire, std::str
          << R"(B","physicalInputReadTime":")"
          << duration_text(std::chrono::nanoseconds(scan.physical_input_metrics().read_ns)) << R"(",)"
          << R"("internalNetworkInputDataSize":")" << scan.remote_bytes()
-         << R"(B","processedInputDataSize":"0B","inputBlockedTime":"0s","physicalInputPositions":)"
+         << R"(B","processedInputDataSize":")" << scan.processed_input_metrics().processed_bytes
+         << R"(B","inputBlockedTime":"0s","processedInputPositions":)"
+         << scan.processed_input_metrics().processed_rows
+         << R"(,"physicalInputPositions":)"
          << scan.physical_input_metrics().selected_rows
          << R"(,"outputDataSize":")"
          << scan.output_bytes() << "B\",\"outputPositions\":" << scan.output_rows()

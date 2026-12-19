@@ -144,7 +144,7 @@
 
 | 合同 | 状态 | 边界 |
 |---|---|---|
-| TaskStats 物理输入 | 条件支持 | `physicalInputDataSize`、`physicalInputPositions`、`physicalInputReadTime` 已输出 Parquet footer/fetch 的有限口径；`processedInputDataSize`、spill、GC 和完整 DataSource 读时仍未闭合。 |
+| TaskStats 输入 | 条件支持 | `physicalInputDataSize`、`physicalInputPositions`、`physicalInputReadTime` 输出 Parquet footer/fetch 的有限口径；普通本地 Source 的 `processedInputDataSize`、`processedInputPositions` 按实际返回 Page 输出。扫描聚合下推和远端 Exchange 未归因 processed input，spill、GC 和完整 DataSource 读时仍未闭合。 |
 | `PARTITIONED` / FIXED HASH | 支持 | 最多 32 个输出分区；bucket-to-partition 必须映射到合法缓冲编号。 |
 | `ARBITRARY` | 支持 | 共享队列由消费者按 token 领取，隐式 ACK 推进前缀。 |
 | `BROADCAST` | 支持 | 每个消费者独立 token，共享页在所有未关闭消费者越过前缀后回收。 |

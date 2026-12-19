@@ -1116,13 +1116,13 @@ bool ScanTask::publish_ordered()
 
 void ScanTask::close_active_scan()
 {
-    accumulate_physical_metrics(active_physical_metrics());
+    accumulate_input_metrics(active_input_metrics());
     scan_.reset();
     scan_aggregation_.reset();
     active_local_weight_ = 0;
 }
 
-iceberg::ParquetInputMetrics ScanTask::active_physical_metrics() const
+iceberg::ParquetInputMetrics ScanTask::active_input_metrics() const
 {
     if (scan_) {
         return scan_->input_metrics();
@@ -1133,20 +1133,30 @@ iceberg::ParquetInputMetrics ScanTask::active_physical_metrics() const
     return {};
 }
 
-void ScanTask::accumulate_physical_metrics(const iceberg::ParquetInputMetrics& metrics)
+void ScanTask::accumulate_input_metrics(const iceberg::ParquetInputMetrics& metrics)
 {
     physical_input_bytes_ += metrics.compressed_bytes;
     physical_input_rows_ += metrics.selected_rows;
     physical_input_read_time_ += std::chrono::nanoseconds(metrics.read_ns);
+    processed_input_bytes_ += metrics.processed_bytes;
+    processed_input_rows_ += metrics.processed_rows;
 }
 
 iceberg::ParquetInputMetrics ScanTask::physical_input_metrics() const
 {
-    auto metrics = active_physical_metrics();
+    auto metrics = active_input_metrics();
     metrics.compressed_bytes += physical_input_bytes_;
     metrics.selected_rows += physical_input_rows_;
     metrics.read_ns += static_cast<std::uint64_t>(physical_input_read_time_.count());
+    metrics.processed_bytes = 0;
+    metrics.processed_rows = 0;
     return metrics;
+}
+
+iceberg::ParquetInputMetrics ScanTask::processed_input_metrics() const
+{
+    const auto active = active_input_metrics();
+    return {0, 0, 0, processed_input_bytes_ + active.processed_bytes, processed_input_rows_ + active.processed_rows};
 }
 
 void ScanTask::open_scan(iceberg::Split split, std::int64_t weight)
