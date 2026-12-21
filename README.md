@@ -77,6 +77,9 @@ GitHub Actions 的 Worker job 在同一次 Release 构建上运行组件测试�
 
 ### 容器演示
 
+部署到独立节点时请先看[双节点部署与就绪检查](docs/operations.md#双节点部署与就绪检查)。
+注册模式提供 `GET /readyz`，供编排系统识别注册失败、失联和排空。
+
 Linux x86-64 安装 Docker Compose v2 并初始化 DuckDB 子模块后，可从源码构建 Worker 镜像并验证两台 C++ Worker 的 S3 读取和 Direct Exchange。
 
 ```sh

@@ -55,6 +55,7 @@ class FunctionSignatureContract:
 
 ROUTE_CONTRACTS = (
     RouteContract("GET", "/v1/info", 'server.Get("/v1/info"'),
+    RouteContract("GET", "/readyz", 'server.Get("/readyz"'),
     RouteContract("GET", "/v1/memory", 'server.Get("/v1/memory"'),
     RouteContract("GET", "/v1/xduckdb/metrics", 'server.Get("/v1/xduckdb/metrics"'),
     RouteContract("POST", "/v1/task/{taskId}", "server.Post(route"),

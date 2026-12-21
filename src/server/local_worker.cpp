@@ -1086,6 +1086,8 @@ int serve_local(duckdb_database database, std::string catalog_id,
     std::unordered_map<std::string, PendingTask> pending_tasks;
     std::mutex registry_mutex;
     std::atomic<bool> shutting_down{false};
+    // 注册线程发布单调时钟截止点。即使下一次注册阻塞，探针也不会永久返回就绪。
+    std::atomic<Clock::time_point> registration_deadline{Clock::time_point::min()};
     std::mt19937_64 random(std::random_device{}());
     const auto new_instance = [&] { return std::uniform_int_distribution<std::int64_t>(1)(random); };
     TaskScheduler scheduler(exchange_prefetch);
@@ -1164,6 +1166,11 @@ int serve_local(duckdb_database database, std::string catalog_id,
         server.Get("/v1/info", [&](const Request&, Response& response) {
             response.set_content(node->info(shutting_down.load()), "application/json");
         });
+        server.Get("/readyz", [&](const Request&, Response& response) {
+            const auto deadline = registration_deadline.load();
+            response.status = !shutting_down.load() && Clock::now() < deadline ? 200 : 503;
+            response.set_header("Cache-Control", "no-store");
+        });
         server.Get("/v1/memory", [&](const Request&, Response& response) {
             const std::lock_guard<std::mutex> lock(registry_mutex);
             response.set_content(memory_info(node_memory, tasks), "application/json");
@@ -1183,6 +1190,7 @@ int serve_local(duckdb_database database, std::string catalog_id,
         });
         server.set_pre_routing_handler([&](const Request& request, Response& response) {
             if (request.path == "/v1/info" ||
+                (request.method == "GET" && request.path == "/readyz") ||
                 node->authenticate(request.get_header_value("X-Trino-Internal-Bearer"))) {
                 return Server::HandlerResponse::Unhandled;
             }
@@ -1620,14 +1628,20 @@ int serve_local(duckdb_database database, std::string catalog_id,
                 return;
             }
             if (node && now >= announce_at && !listener_exited.load()) {
+                bool announced = false;
                 try {
-                    if (!node->announce(port)) {
+                    announced = node->announce(port);
+                    if (!announced) {
                         std::cerr << "Trino 484 rejected or did not receive the node announcement\n";
                     }
                 } catch (const std::exception&) {
                     std::cerr << "Trino 484 node announcement failed\n";
                 }
-                announce_at = Clock::now() + std::chrono::seconds(5);
+                const auto completed = Clock::now();
+                constexpr auto interval_between_announcements = std::chrono::seconds(5);
+                registration_deadline.store(announced ? completed + 3 * interval_between_announcements
+                                                      : Clock::time_point::min());
+                announce_at = completed + interval_between_announcements;
             }
         }
     });

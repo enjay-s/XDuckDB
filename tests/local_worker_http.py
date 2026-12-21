@@ -785,6 +785,69 @@ def fixture_auth():
     return headers, {**os.environ, "XDUCKDB_TRINO_SHARED_SECRET": secret}
 
 
+def check_readiness(executable, directory):
+    """让注册依次经历拒绝、接受、拒绝和恢复，确认排空立即撤销就绪。"""
+    accepted = threading.Event()
+    rejected = threading.Event()
+
+    class Coordinator(BaseHTTPRequestHandler):
+        """只模拟控制面注册应答，不处理 Task。"""
+
+        def log_message(self, *args):
+            """关闭模拟注册服务的默认请求日志，避免在测试输出中记录内部请求。"""
+
+        def do_POST(self):
+            """仅接受带身份且指向注册路径的请求。"""
+            self.rfile.read(int(self.headers["Content-Length"]))
+            if self.path != "/v1/announce" or not self.headers.get("X-Trino-Internal-Bearer"):
+                self.send_error(400)
+                return
+            if accepted.is_set():
+                self.send_response(204)
+            else:
+                self.send_response(503)
+                rejected.set()
+            self.end_headers()
+
+    _, env = fixture_auth()
+    env.update(XDUCKDB_SHUTDOWN_GRACE_SECONDS="2", XDUCKDB_COORDINATOR_HOST="127.0.0.1",
+               XDUCKDB_WORKER_HOST="127.0.0.1")
+    with ThreadingHTTPServer(("127.0.0.1", 0), Coordinator) as server:
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            args = (str(server.server_port), "native-ready", "fixture")
+            with running_worker(executable, CATALOG, directory, args, env) as (port, worker):
+                def expect(status, state="ACTIVE"):
+                    """按真实响应等待有界状态转换。"""
+                    deadline = time.monotonic() + 10
+                    while time.monotonic() < deadline:
+                        code, headers, body = fetch(port, "GET", "/readyz")
+                        info = json.loads(fetch(port, "GET", "/v1/info")[2])
+                        if code == status and info["state"] == state:
+                            require(not body and headers.get("cache-control") == "no-store",
+                                    "Readiness response must be empty and uncached")
+                            return
+                        time.sleep(0.1)
+                    raise RuntimeError(f"Expected readiness {status}/{state}, got {code}/{info['state']}")
+
+                require(rejected.wait(5), "Missing first announcement")
+                expect(503)
+                require(fetch(port, "GET", "/readyz/other")[0] == 401, "Readiness bypassed authentication")
+                require(fetch(port, "GET", "/v1/xduckdb/metrics")[0] == 401, "Metrics lost authentication")
+                accepted.set()
+                expect(200)
+                accepted.clear()
+                expect(503)
+                accepted.set()
+                expect(200)
+                worker.terminate()
+                expect(503, "SHUTTING_DOWN")
+        finally:
+            server.shutdown()
+            thread.join()
+
+
 def check_shutdown(executable, directory):
     """验证 SIGTERM 后 Worker 先进入 SHUTTING_DOWN、拒绝新 Task，并按 drain 开关完成既有 Task 或在宽限期后以退出码 1 结束。"""
     headers, env = fixture_auth()
@@ -2525,6 +2588,9 @@ def main():
     with tempfile.TemporaryDirectory(prefix="local-http-", dir=os.getcwd()) as name:
         subprocess.run([sys.argv[2], "--make-fixture"], cwd=name, check=True, timeout=30)
         if len(sys.argv) == 4:
+            if sys.argv[3] == "--readiness":
+                check_readiness(sys.argv[1], Path(name))
+                return
             if sys.argv[3] == "--delete-before-update":
                 check_delete_before_update(sys.argv[1], Path(name))
                 return
@@ -2615,6 +2681,7 @@ def main():
         check_control_lease_expiry(sys.argv[1], Path(name))
         check_final_aggregation_over_join(sys.argv[1], Path(name))
         check_broadcast_join_progress(sys.argv[1], Path(name))
+        check_readiness(sys.argv[1], Path(name))
         check_shutdown(sys.argv[1], Path(name))
         check_runner_shutdown(sys.argv[1], Path(name))
 

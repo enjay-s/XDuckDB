@@ -20,6 +20,53 @@ xduckdb-local-worker <worker-port> <catalog-id> <warehouse> \
   <coordinator-port> <node-id> <environment>
 ```
 
+## 双节点部署与就绪检查
+
+先用[容器演示](../README.md#容器演示)跑通本机对照。跨机验证使用独立 Trino 484 Coordinator，
+关闭 Coordinator 本机调度，配置只读 Iceberg Catalog。两台 Worker 分别使用不同节点 ID 和固定 IPv4。
+不要直接沿用演示网络、测试密钥或测试桶。下例假定 Linux 主机已限制入站来源，内部 HTTPS 端口为 8443。
+
+在每台主机准备只读的 `/etc/xduckdb/worker.env`，由部署系统另行注入共享密钥和只读存储凭据。
+示例使用文档地址，部署前替换为实际 IPv4，第二台的 `XDUCKDB_WORKER_HOST` 改为第二个 Peer。
+证书目录只挂载本节点材料，确保 UID 65532 能读取证书和私钥、写入独占的溢写目录。
+
+```text
+XDUCKDB_COORDINATOR_HOST=192.0.2.10
+XDUCKDB_WORKER_HOST=192.0.2.11
+XDUCKDB_EXCHANGE_PEERS=192.0.2.11:8443,192.0.2.12:8443
+XDUCKDB_TLS_CERTIFICATE=/run/xduckdb/node.pem
+XDUCKDB_TLS_PRIVATE_KEY=/run/xduckdb/node.key
+XDUCKDB_TLS_CA=/run/xduckdb/ca.pem
+XDUCKDB_DUCKDB_SPILL_DIRECTORY=/var/lib/xduckdb/spill
+XDUCKDB_DUCKDB_SPILL_BYTES=2147483648
+```
+
+按[配置参考](configuration.md)补齐存储前缀、端点和资源预算。下列命令假定启动环境已有密钥和 S3 凭据，
+`IMAGE` 指向已验证的 `仓库@sha256:摘要`，`NODE_ID`、`CATALOG_ID`、`TRINO_ENV` 来自实际部署清单。
+使用主机网络时每台只启动一个监听该端口的进程。预先创建独立的溢写目录并设置磁盘配额。
+
+```sh
+docker run -d --name xduckdb --network host --read-only --cap-drop ALL \
+  --security-opt no-new-privileges --stop-timeout 60 --tmpfs /tmp:size=128m \
+  --memory "${MEMORY_LIMIT:?}" --cpus "${CPU_LIMIT:?}" \
+  --env-file /etc/xduckdb/worker.env -e XDUCKDB_TRINO_SHARED_SECRET \
+  -e AWS_ACCESS_KEY_ID -e AWS_SECRET_ACCESS_KEY -e AWS_REGION -e AWS_SESSION_TOKEN \
+  -v /etc/xduckdb/certs:/run/xduckdb:ro -v /srv/xduckdb/spill:/var/lib/xduckdb/spill \
+  "${IMAGE:?}" 8443 "${CATALOG_ID:?}" /var/lib/xduckdb 8443 "${NODE_ID:?}" "${TRINO_ENV:?}"
+curl --noproxy '*' --cacert /etc/xduckdb/certs/ca.pem --max-time 3 -fsS \
+  -w '%{http_code}\n' "https://${WORKER_IP:?}:8443/readyz"
+```
+
+把 `WORKER_IP` 设为本节点通告地址。首次注册完成前允许探针失败。建议每 5 秒检查一次，
+连续两次 200 再进入查询验证。503 或连接失败时暂停下一台换版。用 `/v1/info` 检查进程存活，
+避免因 Coordinator 故障同时重启所有 Worker。注册约每 5 秒重试，失败后撤销就绪，成功后恢复；
+若注册线程停滞，成功记录在 15 秒后失效。排空期间持续不就绪。
+
+探针不控制 Trino 的调度。确认两台节点实际出现在 Coordinator 的
+`SELECT node_id, state FROM system.runtime.nodes WHERE NOT coordinator` 结果中，再对同一快照执行扫描和分区 Join。
+核对结果、跨节点交换和 Task 落点。候选池独立于 Java 池，回退时先把新查询切回 Java，
+再逐台 `docker stop --time 60 xduckdb`，检查退出码和在途查询终态，保留旧镜像及配套配置。
+
 ## 上线前核对
 
 构建候选时记录 Dockerfile、DuckDB gitlink、构建参数、镜像 ID 或仓库 digest。先用同一个镜像启动两台 Worker，核对进程实际运行的可执行文件和加载的 DuckDB 库，再跑对照和停机验证。增量构建复用的基础层也应记录身份。[镜像构建与对照入口](../README.md#容器演示)

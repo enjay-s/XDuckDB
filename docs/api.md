@@ -8,14 +8,15 @@
 
 | 模式 | Task 路径 | 认证 | 用途 |
 |---|---|---|---|
-| 注册模式 | `/v1/task/{taskId}` | 除 `/v1/info` 外校验 `X-Trino-Internal-Bearer` | Coordinator 和其他 Worker 的正式互操作 |
+| 注册模式 | `/v1/task/{taskId}` | 除节点发现及就绪探针外校验 `X-Trino-Internal-Bearer` | Coordinator 和其他 Worker 的正式互操作 |
 | 本地回放模式 | `/v1/task/local` | 不启用 JWT | `tests/replay_trino_scan.py` 和本地组件测试 |
 
 ## 接口速查
 
 | 方向 | 方法和路径 | 代码入口 | 主要调用方 |
 |---|---|---|---|
-| 入站 | `GET /v1/info` | `local_worker.cpp` 的路由注册 | Coordinator 节点发现和就绪检查 |
+| 入站 | `GET /v1/info` | `local_worker.cpp` 的路由注册 | Coordinator 节点发现 |
+| 入站 | `GET /readyz` | `local_worker.cpp` 的路由注册 | 部署系统检查注册状态 |
 | 入站 | `GET /v1/memory` | `local_worker.cpp` 的路由注册 | Coordinator 内存观测 |
 | 入站 | `GET /v1/xduckdb/metrics` | `local_worker.cpp` 的路由注册 | 运维指标采集 |
 | 入站 | `POST /v1/task/local` | `local_worker.cpp` 的 `route = "/v1/task/local"` 分支 | `tests/replay_trino_scan.py` 和本地组件回放 |
@@ -56,7 +57,10 @@ HTTP 入站请求体上限为 1 MiB。`invalid_argument` 和 token 越界映射�
 | `GET /v1/memory` | Coordinator/运维 | `200 application/json` | 返回 Exchange Page 池上限、保留字节、Query/Task 预留分项。不代表 DuckDB Buffer Manager、RSS 或 cgroup 总内存。 |
 | `GET /v1/xduckdb/metrics` | 运维 | `200 application/json` | 需内部认证。返回 `task_http_503`、`task_http_413`、`task_lifecycle` 分类计数、预取在途字节，以及可选 DuckDB 分配器额度。 |
 
-`/v1/info` 在注册模式下不需要内部 JWT，这是 Trino 节点发现的兼容要求。其余注册模式路由都经过 pre-routing 认证。
+注册模式的节点发现 `/v1/info` 和精确路径 `GET /readyz` 无需内部 JWT。其余路由保留认证。
+就绪探针返回空正文及 `Cache-Control: no-store`。最近一次注册成功且距完成不足 15 秒、节点未排空时返回 200。
+首次确认前、最近一次失败、状态过期或进入排空后返回 503。探针只读本地状态，不发起注册或改变调度。
+此处的 503 不计入 Task 拒绝指标。本地回放模式不提供该探针。
 
 ## TaskUpdate 和状态
 
