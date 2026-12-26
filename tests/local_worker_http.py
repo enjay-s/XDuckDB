@@ -2583,6 +2583,19 @@ def check_split_queue_capacity(executable, directory):
     print("HTTP split queue capacity backpressure: PASS")
 
 
+def check_thread_settings(executable, directory):
+    """验证两组线程配置分别生效，非法输入必须在绑定端口前失败。"""
+    for key in ("XDUCKDB_DUCKDB_THREADS", "XDUCKDB_COMPUTE_THREADS"):
+        for value in ("0", "65", "2x", "-1"):
+            result = subprocess.run([executable, "0", CATALOG, str(directory)], timeout=10,
+                                    env={**os.environ, key: value}, capture_output=True, text=True)
+            require(result.returncode == 1 and key in result.stderr and not result.stdout,
+                    f"Unexpected startup result for {key}={value}")
+    env = dict(os.environ, XDUCKDB_DUCKDB_THREADS="3", XDUCKDB_COMPUTE_THREADS="4")
+    with running_worker(executable, CATALOG, directory, env=env) as (port, _):
+        check(port, directory / "http-fixture.parquet")
+
+
 def main():
     """解析 Worker 可执行文件、fixture 目录和可选 httpfs 路径，依次运行 HTTP、Exchange、内存和生命周期合同检查。"""
     with tempfile.TemporaryDirectory(prefix="local-http-", dir=os.getcwd()) as name:
@@ -2652,6 +2665,7 @@ def main():
             return
         with running_worker(sys.argv[1], CATALOG, name) as (port, _):
             check(port, Path(name) / "http-fixture.parquet")
+        check_thread_settings(sys.argv[1], Path(name))
         check_node_physical_stats(sys.argv[1], Path(name))
         check_split_queue_capacity(sys.argv[1], Path(name))
         with running_worker(sys.argv[1], CATALOG, name) as (port, _):

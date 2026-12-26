@@ -621,8 +621,8 @@ private:
 
 class TaskScheduler {
 public:
-    // 构造计算、Direct Exchange 和可选预取三组串行作业池；线程数是进程内固定资源预算。
-    explicit TaskScheduler(bool enable_prefetch)
+    // 构造计算、Direct Exchange 和可选预取三组作业池；线程数是进程内固定资源预算。
+    TaskScheduler(bool enable_prefetch, std::size_t compute_threads) : compute_(compute_threads)
     {
         if (enable_prefetch) prefetch_.emplace(2);
     }
@@ -731,7 +731,7 @@ public:
     }
 
 private:
-    task::Executor compute_{2};
+    task::Executor compute_;
     task::Executor exchange_{4};
     std::optional<task::Executor> prefetch_;
 };
@@ -1050,7 +1050,7 @@ int serve_local(duckdb_database database, std::string catalog_id,
                 std::chrono::seconds control_lease_timeout,
                 const engine::DuckDBMemoryBudget* allocation,
                 bool scan_aggregation, bool final_aggregation, bool join_pipeline, bool exchange_prefetch,
-                task::SplitQueueLimits split_queue_limits)
+                task::SplitQueueLimits split_queue_limits, std::size_t compute_threads)
 {
     if (node || scan_aggregation || final_aggregation || join_pipeline) {
         Connection connection(database);
@@ -1090,7 +1090,7 @@ int serve_local(duckdb_database database, std::string catalog_id,
     std::atomic<Clock::time_point> registration_deadline{Clock::time_point::min()};
     std::mt19937_64 random(std::random_device{}());
     const auto new_instance = [&] { return std::uniform_int_distribution<std::int64_t>(1)(random); };
-    TaskScheduler scheduler(exchange_prefetch);
+    TaskScheduler scheduler(exchange_prefetch, compute_threads);
     task::FetchRemote fetch;
     if (node) {
         fetch = [node, exchange_request_bytes](const protocol::RemoteSplit& split, std::uint64_t token,

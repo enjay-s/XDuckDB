@@ -237,6 +237,11 @@ int main(int argc, char** argv)
                              INT64_MAX, " must be an integer from 0 to INT64_MAX"),
             capacity_setting("XDUCKDB_MAX_TRACKED_SPLIT_METADATA_BYTES", 256ULL * 1024 * 1024,
                              INT64_MAX, " must be an integer from 0 to INT64_MAX")};
+        // DuckDB 线程池由整个实例共享，Compute 线程负责推进不同 Task。
+        const auto threads = std::to_string(positive_setting("XDUCKDB_DUCKDB_THREADS", 2, 64,
+                                                             " must be an integer from 1 to 64"));
+        const auto compute_threads = positive_setting("XDUCKDB_COMPUTE_THREADS", 2, 64,
+                                                      " must be an integer from 1 to 64");
         const auto async_threads = positive_setting("XDUCKDB_DUCKDB_ASYNC_THREADS", 4, 64,
                                                     " must be an integer from 1 to 64");
         const auto spill_directory = environment("XDUCKDB_DUCKDB_SPILL_DIRECTORY");
@@ -251,7 +256,7 @@ int main(int argc, char** argv)
             duckdb_set_config(config, "autoload_known_extensions", "false") != DuckDBSuccess ||
             duckdb_set_config(config, "memory_limit", memory.c_str()) != DuckDBSuccess ||
             (!spill_directory.empty() && duckdb_set_config(config, "temp_directory", spill_directory.c_str()) != DuckDBSuccess) ||
-            duckdb_set_config(config, "threads", "1") != DuckDBSuccess ||
+            duckdb_set_config(config, "threads", threads.c_str()) != DuckDBSuccess ||
             duckdb_set_config(config, "async_threads", async.c_str()) != DuckDBSuccess) {
             throw std::runtime_error("Could not configure DuckDB");
         }
@@ -274,7 +279,7 @@ int main(int argc, char** argv)
                                              boolean_setting("XDUCKDB_SCAN_AGGREGATION"),
                                              boolean_setting("XDUCKDB_FINAL_AGGREGATION"),
                                              boolean_setting("XDUCKDB_JOIN_PIPELINE"),
-                                             boolean_setting("XDUCKDB_EXCHANGE_PREFETCH"), split_queue_limits);
+                                             boolean_setting("XDUCKDB_EXCHANGE_PREFETCH"), split_queue_limits, compute_threads);
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
     }

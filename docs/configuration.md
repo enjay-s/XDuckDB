@@ -41,7 +41,8 @@ TLS 三项必须同时为空或同时非空。启用后入站服务使用证书�
 | `XDUCKDB_DUCKDB_ALLOCATION_BYTES` | 未设置时不启用 | 正整数，启用自定义物理分配记账。缺失或空字符串表示关闭；显式设置为 `0` 会被当前启动校验拒绝。 |
 | `XDUCKDB_DUCKDB_SPILL_BYTES` | `2147483648` | 正整数，通过 `max_temp_directory_size` 设置溢写额度。 |
 | `XDUCKDB_DUCKDB_SPILL_DIRECTORY` | DuckDB 默认临时目录 | 非空时必须是已存在的绝对目录。 |
-| `XDUCKDB_DUCKDB_ASYNC_THREADS` | `4` | 1 到 64。DuckDB 单连接执行线程固定为 `1`，异步线程用于 DuckDB 内部并行能力。 |
+| `XDUCKDB_DUCKDB_THREADS` | `2` | 1 到 64。启动时设置 DuckDB 实例共享的 `threads`，设为 `1` 可恢复原执行配置。 |
+| `XDUCKDB_DUCKDB_ASYNC_THREADS` | `4` | 1 到 64。独立设置 DuckDB 的 `async_threads`。 |
 | TaskUpdate `session.systemProperties.query_max_memory_per_node` | 无 Session 覆盖时使用 `XDUCKDB_QUERY_MAX_MEMORY_PER_NODE_BYTES` | 同时作为该 Query 各 DuckDB Connection 的 `operator_memory_limit` 输入。每个 Connection 独立执行该限额，不把多个 Connection 的额度相加为 Query 总物理内存。 |
 
 `XDUCKDB_DUCKDB_MEMORY_BYTES` 与 `XDUCKDB_DUCKDB_ALLOCATION_BYTES` 不是同一个分母。前者是 DuckDB 受管内存和驱逐阈值，后者是额外的物理分配限制。容器容量还必须覆盖 HTTP 临时副本、线程栈、运行库和 RSS。
@@ -54,6 +55,7 @@ TaskUpdate 中的 Query 内存合同先用于 Exchange Page 份额；当前实�
 |---|---|---|
 | `XDUCKDB_EXCHANGE_MEMORY_BYTES` | 等于 `XDUCKDB_DUCKDB_MEMORY_BYTES` | 正整数，节点级序列化 Page 池上限。 |
 | `XDUCKDB_QUERY_MAX_MEMORY_PER_NODE_BYTES` | 等于 Exchange 池大小 | 正整数且不得超过 Exchange 池，作为单 Query 在本节点的 Page 份额。 |
+| `XDUCKDB_COMPUTE_THREADS` | `2` | 1 到 64。启动时设置推进不同 Task 的计算线程数，独立于 DuckDB 和 Exchange 线程池。 |
 | `XDUCKDB_MAX_ACTIVE_TASKS` | `16` | 1 到 4096，控制活跃 Task 准入。终态记录另有最多 4096 条的注册表上限。 |
 | `XDUCKDB_TASK_CONTROL_LEASE_TIMEOUT_SECONDS` | `120` | 0 到 86400。节点模式下，Coordinator 控制面请求超过该期限未访问非终态 Task 时，Worker 将其失败为 `ABANDONED_TASK` 并释放执行和页面资源。`0` 关闭孤儿回收；默认值对齐 Trino 484 `task.client-timeout`。 |
 | `XDUCKDB_EXCHANGE_REQUEST_BYTES` | `65536` | 1 到 1048576，出站单次响应大小提示。实际服务端页缓冲上限为 1 MiB。 |

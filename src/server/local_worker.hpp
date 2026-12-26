@@ -44,6 +44,6 @@ int serve_local(_duckdb_database* database, std::string catalog_id,
                 std::chrono::seconds control_lease_timeout,
                 const engine::DuckDBMemoryBudget* allocation,
                 bool scan_aggregation, bool final_aggregation, bool join_pipeline, bool exchange_prefetch,
-                task::SplitQueueLimits split_queue_limits);
+                task::SplitQueueLimits split_queue_limits, std::size_t compute_threads);
 
 }
