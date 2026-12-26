@@ -660,13 +660,15 @@ def check_query_memory(java_endpoint, native_endpoint, native_ports, queries, ro
     return "PASS" if passed else "FAIL"
 
 
-def concurrent_queries(endpoint, pids, queries, root, levels, rounds):
+def concurrent_queries(endpoint, pids, queries, root, levels, rounds, *, prefix=""):
     """按并发等级和轮次执行 TPC-H，记录每批状态、延迟、CPU、RSS 和逐查询证据，负载结束后运行恢复查询。"""
     reference = {case["case"]: case["java"] for case in
                  map(json.loads, (root / "cases.jsonl").read_text().splitlines())}
     outcomes = Counter()
     batches = []
-    with (root / "concurrent.jsonl").open("x", buffering=1) as evidence:
+    concurrent_file = prefix + "concurrent.jsonl"
+    recovery_file = prefix + "post-load.json"
+    with (root / concurrent_file).open("x", buffering=1) as evidence:
         for level in levels:
             with ThreadPoolExecutor(max_workers=level) as pool:
                 for index in range(rounds):
@@ -703,11 +705,11 @@ def concurrent_queries(endpoint, pids, queries, root, levels, rounds):
     name, _, sql = next((case for case in queries if case[0] == "q06"), queries[0])
     recovery = run_sql(endpoint, sql)
     recovery_status = compare(reference[name], recovery)
-    write_json(root / "post-load.json", {"case": name, "status": recovery_status, "native": compact_result(recovery)})
+    write_json(root / recovery_file, {"case": name, "status": recovery_status, "native": compact_result(recovery)})
     print(f"并发结束后的 {name}：{recovery_status}", flush=True)
     return {
         "counts": dict(outcomes), "batches": batches, "post_load": recovery_status,
-        "sha256": {name: sha256(root / name) for name in ("concurrent.jsonl", "post-load.json")},
+        "sha256": {name: sha256(root / name) for name in (concurrent_file, recovery_file)},
     }
 
 
@@ -787,6 +789,8 @@ def main():
     parser.add_argument("--httpfs", type=Path, help="与 DuckDB v2.0.0 匹配的公开 httpfs 扩展")
     parser.add_argument("--baseline-worker", type=Path, help="对比用 XDuckDB 二进制，读取本轮同一快照")
     parser.add_argument("--baseline-duckdb-library-sha256", help="两台对照 Worker 实际加载的 DuckDB 动态库 SHA256")
+    parser.add_argument("--baseline-threads", type=int, nargs=2, metavar=("DUCKDB", "COMPUTE"),
+                        help="指定对照 Worker 的两组线程数，并在同一快照回放候选并发负载")
     parser.add_argument("--baseline-disable-join-pipeline", action="store_true",
                         help="仅在对照 XDuckDB 上关闭 Join pipeline")
     parser.add_argument("--compare-query", action="append", choices=[f"q{i:02}" for i in range(1, 23)],
@@ -815,6 +819,14 @@ def main():
                            ("--baseline-duckdb-library-sha256", args.baseline_duckdb_library_sha256)):
         if digest is not None and not re.fullmatch(r"[0-9a-f]{64}", digest):
             parser.error(f"{option} 需要 64 个小写十六进制字符")
+    baseline_env = {}
+    if args.baseline_threads:
+        if not args.baseline_worker or not all(1 <= n <= 64 for n in args.baseline_threads):
+            parser.error("--baseline-threads 需要对照 Worker 和两个 1 到 64 的线程数")
+        baseline_env.update(XDUCKDB_DUCKDB_THREADS=str(args.baseline_threads[0]),
+                            XDUCKDB_COMPUTE_THREADS=str(args.baseline_threads[1]))
+    if args.baseline_disable_join_pipeline:
+        baseline_env["XDUCKDB_JOIN_PIPELINE"] = "false"
     if args.baseline_disable_join_pipeline and (not args.baseline_worker or os.environ.get("XDUCKDB_JOIN_PIPELINE") != "true"):
         parser.error("--baseline-disable-join-pipeline 需要指定对照 Worker 并对候选开启 Join pipeline")
     if args.concurrent_rounds < 1 or (args.concurrent_rounds != 1 and not args.concurrency):
@@ -906,6 +918,8 @@ def main():
         "exchange_request_bytes": int(os.environ.get("XDUCKDB_EXCHANGE_REQUEST_BYTES") or "65536"),
         "duckdb_resources": {
             key: os.environ.get(name) or default for key, name, default in (
+                ("threads", "XDUCKDB_DUCKDB_THREADS", "2"),
+                ("compute_threads", "XDUCKDB_COMPUTE_THREADS", "2"),
                 ("memory_bytes", "XDUCKDB_DUCKDB_MEMORY_BYTES", "268435456"),
                 ("spill_bytes", "XDUCKDB_DUCKDB_SPILL_BYTES", "2147483648"),
                 ("active_tasks", "XDUCKDB_MAX_ACTIVE_TASKS", "16"),
@@ -968,8 +982,7 @@ def main():
             worker_args = SimpleNamespace(worker=str(binary), catalog_id="lake:normal:default", warehouse=warehouse,
                                           coordinator_port=port, environment=ENVIRONMENT,
                                           spill_root=root / "spill" / topology,
-                                          worker_environment={"XDUCKDB_JOIN_PIPELINE": "false"}
-                                          if topology == "baseline" and args.baseline_disable_join_pipeline else {})
+                                          worker_environment=baseline_env if topology == "baseline" else {})
             pids = []
             ports = {}
             digests = {}
@@ -1052,6 +1065,12 @@ def main():
                 for _, pids in topologies.values():
                     if [os.sched_getaffinity(pid) for pid in pids] != [{worker_a_cpu}, {worker_b_cpu}]:
                         raise RuntimeError("Worker CPU affinity differs between topologies")
+            if args.baseline_threads and args.concurrency:
+                baseline_load = concurrent_queries(baseline_endpoint, baseline_pids, queries, root,
+                                                   args.concurrency, args.concurrent_rounds, prefix="baseline-")
+                identity["baseline_concurrent"] = baseline_load
+                concurrent_passed = (concurrent_passed and baseline_load["counts"] == identity["concurrent"]["counts"]
+                                     and baseline_load["post_load"] == "PASS")
             summaries = {}
             with (root / "paired.jsonl").open("x", buffering=1) as evidence:
                 for name, _, sql in queries:
@@ -1061,6 +1080,7 @@ def main():
                     summaries[name] = summary
                     print(f"{name}: paired median {json.dumps(summary)}", flush=True)
             identity["paired"] = {
+                "baseline_environment": baseline_env,
                 "baseline_worker_sha256": baseline_sha256, "warmups": args.warmups, "samples": args.samples,
                 "baseline_join_pipeline": "false" if args.baseline_disable_join_pipeline else identity["join_pipeline"],
                 "cpus": args.cpus, "java_heap_bytes": args.java_worker_heap_mib * 1024 ** 2,
