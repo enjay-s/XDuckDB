@@ -230,6 +230,7 @@ const char* state_name(ScanState state)
         case ScanState::running:
         case ScanState::ready_for_remote:
         case ScanState::waiting_for_scan:
+        case ScanState::waiting_for_source:
         case ScanState::blocked_on_output:
             return "RUNNING";
         case ScanState::draining:
@@ -654,7 +655,7 @@ public:
         }
         const bool fetch = state == ScanState::ready_for_remote;
         if (fetch) delay = std::max(delay, task->scan.remote_retry_delay());
-        (fetch ? exchange_ : compute_).submit([this, task, fetch] {
+        auto wake = (fetch ? exchange_ : compute_).submit([this, task, fetch] {
             std::unique_lock<std::mutex> lock(task->mutex);
             const auto current = task->scan.state();
             if (terminal(current) || current == ScanState::draining) {
@@ -714,11 +715,13 @@ public:
             }
             if (next == ScanState::running || next == ScanState::ready_for_remote) {
                 schedule(task);
-            } else if (next == ScanState::waiting_for_scan) {
+            } else if (next == ScanState::waiting_for_scan || next == ScanState::waiting_for_source) {
+                // DuckDB 可能直接产出结果或结束，不再请求输入。保留定时回调兜底。
                 schedule(task, std::chrono::milliseconds(2));
             }
         }, delay);
         task->scheduled = true;
+        if (state == ScanState::waiting_for_source && wake) task->scan.wake_on_input(wake);
         if (fetch && prefetch_ && !task->prefetch_scheduled && task->scan.can_prefetch()) {
             task->prefetch_scheduled = true;
             prefetch_->submit([this, task] {

@@ -1288,9 +1288,9 @@ ScanState ScanTask::step_join_pipeline()
     switch (status) {
         case Status::running: return ScanState::running;
         case Status::waiting: {
-            // 立即处理新挂起的 source。其余等待沿用 DuckDB 的有界调度延迟。
-            if (!waiting_for_split && join_pipeline_->waiting()) return ScanState::running;
-            return ScanState::waiting_for_scan;
+            // 缺 split 或预取未返回时，已有 waiter 无法推进，不能反复用它唤醒自己。
+            if (waiting_for_split) return ScanState::waiting_for_scan;
+            return join_pipeline_->waiting() ? ScanState::running : ScanState::waiting_for_source;
         }
         case Status::output: return consume_join_output(join_pipeline_->output());
         case Status::finished:
@@ -1301,6 +1301,19 @@ ScanState ScanTask::step_join_pipeline()
             return ScanState::running;
     }
     throw std::logic_error("Unknown DuckDB Join state");
+}
+
+// 每路输入都可能由 DuckDB 后台线程先请求。物化广播表没有对应的流式输入。
+void ScanTask::wake_on_input(const std::function<void()>& wake)
+{
+    if (state_ != ScanState::waiting_for_source) return;
+    if (remote_pipeline_) {
+        remote_pipeline_->input().wake_on_input(wake);
+        return;
+    }
+    for (std::size_t channel = 0; channel < join_pipeline_plan_->sources.size(); ++channel) {
+        if (!join_pipeline_plan_->materializes(channel)) join_pipeline_->source(channel).wake_on_input(wake);
+    }
 }
 
 ScanState ScanTask::step()
@@ -1379,7 +1392,7 @@ ScanState ScanTask::step()
                     case Status::waiting:
                         // 优先处理等待输入的 source，其他 DuckDB 步骤沿用有界延迟。
                         return state_ = remote_pipeline_->input().waiting()
-                            ? ScanState::running : ScanState::waiting_for_scan;
+                            ? ScanState::running : ScanState::waiting_for_source;
                     case Status::output: {
                         auto rows = remote_pipeline_->output();
                         if (plan_.window && plan_.window->filter) {

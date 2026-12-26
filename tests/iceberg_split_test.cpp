@@ -1173,7 +1173,16 @@ void final_aggregation_pipeline(duckdb_connection connection)
     }
     // 关闭挂起查询后同一连接可以启动新的 source。
     auto pipeline = std::make_unique<RemoteQueryPipeline>(connection, plan->sql, group.input_layout, plan->intermediate);
+    // 本用例固定单个 DuckDB 线程，分别构造先登记和先挂起两种顺序。回调重读状态验证锁已释放。
+    int wakes = 0;
+    const auto wake = [&] {
+        require(pipeline->input().waiting(), "Source notified before publishing its waiter");
+        ++wakes;
+    };
+    pipeline->input().wake_on_input(wake);
+    require(wakes == 0, "Idle source generated a spurious wakeup");
     wait(*pipeline);
+    require(wakes == 1, "DuckDB input request did not wake the producer");
     DecimalSum sum;
     const Int128 large{4878909776184769953LL, 618659596260605952ULL};
     sum.add(large);
@@ -1194,10 +1203,15 @@ void final_aggregation_pipeline(duckdb_connection connection)
         VarcharColumn{"a", std::nullopt}, VarcharColumn{*carried, std::nullopt},
         VarcharColumn{*first_avg_state, std::nullopt}, BigintColumn{2, 0}}, 2)}), 1);
     wait(*pipeline);
+    require(wakes == 1, "Previous wakeup was reused");
+    pipeline->input().wake_on_input(wake);
+    require(wakes == 2, "Missed an input request before wakeup registration");
     pipeline->input().push(frame_serialized_pages({encode_projection({
         VarcharColumn{"a"}, VarcharColumn{*negative_state}, VarcharColumn{*second_avg_state}, BigintColumn{2}}, 1)}), 1);
     wait(*pipeline);
     pipeline->input().finish();
+    pipeline->input().wake_on_input(wake);
+    require(wakes == 2, "Closed source generated a wakeup");
     std::size_t count = 0;
     bool done = false;
     for (int attempt = 0; attempt < 1000 && !done; ++attempt) {

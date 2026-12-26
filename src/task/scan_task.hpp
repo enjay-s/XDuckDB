@@ -27,7 +27,7 @@ struct _duckdb_database;
 namespace xduckdb::task {
 
 // Task 对外可观测状态。只有四个终态允许资源释放和最终 TaskInfo 发布。
-enum class ScanState { waiting_for_input, running, ready_for_remote, waiting_for_scan,
+enum class ScanState { waiting_for_input, running, ready_for_remote, waiting_for_scan, waiting_for_source,
                        blocked_on_output, draining, finished, canceled, aborted, failed };
 
 // 只有 finished/canceled/aborted/failed 是不可再调度的终态；running 和 blocked 等状态仍需后续推进。
@@ -123,6 +123,8 @@ public:
     void update(std::string_view request);
     // 推进一次计算。返回等待远端输入或输出空间等状态时，由调度器安排重试。
     ScanState step();
+    // 仅在 waiting_for_source 时登记，所有输入共享同一次调度，回调不得持有 Task。
+    void wake_on_input(const std::function<void()>& wake);
     // 由 Exchange 取页线程调用。调用者持有状态锁，网络等待期间释放锁。
     void fetch_remote_page(std::unique_lock<std::mutex>& state_lock);
     // 返回传输失败后的建议重试间隔；成功空页不会累计无进展超时。

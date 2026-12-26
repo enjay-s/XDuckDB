@@ -57,7 +57,7 @@ struct RemotePageStream::State {
     // 在 DuckDB 执行线程中推进当前 Page。无数据时保存 InterruptState 并返回 BLOCKED，取页线程 push 后负责唤醒。
     void read(duckdb::TableFunctionInput& input, duckdb::DataChunk& output)
     {
-        const std::lock_guard<std::mutex> lock(mutex);
+        std::unique_lock<std::mutex> lock(mutex);
         while (position == row_count) {
             columns.clear();
             if (page_index == pages.size()) {
@@ -70,6 +70,10 @@ struct RemotePageStream::State {
                 }
                 waiter = *input.interrupt_state;
                 input.async_result = duckdb::AsyncResultType::BLOCKED;
+                std::function<void()> wake;
+                wake.swap(input_needed);
+                lock.unlock();
+                if (wake) wake();
                 return;
             }
             const auto decode_started = Clock::now();
@@ -110,6 +114,7 @@ struct RemotePageStream::State {
     std::size_t row_count = 0;
     std::size_t position = 0;
     std::optional<duckdb::InterruptState> waiter;
+    std::function<void()> input_needed;
     bool complete = false;
     RemotePageWork work;
 };
@@ -194,6 +199,20 @@ bool RemotePageStream::waiting() const
 {
     const std::lock_guard<std::mutex> lock(state_->mutex);
     return state_->waiter.has_value();
+}
+
+// 重新检查 waiter 和安装回调在同一把锁下完成，覆盖 step 返回到定时作业入队之间的通知窗口。
+void RemotePageStream::wake_on_input(std::function<void()> wake)
+{
+    {
+        const std::lock_guard<std::mutex> lock(state_->mutex);
+        if (state_->complete) return;
+        if (!state_->waiter) {
+            state_->input_needed = std::move(wake);
+            return;
+        }
+    }
+    if (wake) wake();
 }
 
 // 返回当前 State 持有的 HTTP body 字节数。调用方用它做 Exchange 预算和诊断，

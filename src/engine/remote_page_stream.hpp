@@ -3,6 +3,7 @@
 #include "engine/query_pipeline.hpp"
 
 #include <chrono>
+#include <functional>
 
 namespace xduckdb::engine {
 
@@ -48,6 +49,9 @@ public:
 
     // DuckDB 输入暂空并已登记唤醒回调时返回 true。
     bool waiting() const;
+    // 下一次 DuckDB 请求输入时在通道锁外通知调度器。已挂起时立即通知，新登记覆盖旧登记。
+    // 回调可能在 DuckDB 线程执行，只能通知队列，不能获取 Task 锁或推进查询。
+    void wake_on_input(std::function<void()> wake);
     // 返回当前仍被通道持有的 HTTP 响应体字节数，用于节点 Exchange 记账。
     std::size_t retained_page_bytes() const;
     // 返回累计处理计时和页数，调用方可将其写入 Task timing。
