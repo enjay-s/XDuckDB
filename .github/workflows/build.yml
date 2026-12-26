@@ -216,6 +216,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          mkdir -p test/localrun
           PYTHONDONTWRITEBYTECODE=1 python3 tests/artifact_redaction.py \
             test/localrun/ci-iceberg-jdbc \
             test/localrun/ci-iceberg-s3 \
@@ -283,6 +284,8 @@ jobs:
           persist-credentials: false
       - name: 从 Dockerfile 构建并验证双 Worker Compose
         env:
+          XDUCKDB_DUCKDB_THREADS: '3'
+          XDUCKDB_COMPUTE_THREADS: '4'
           XDUCKDB_MAX_ACTIVE_TASKS: '48'
           XDUCKDB_EXCHANGE_REQUEST_BYTES: '1048576'
           XDUCKDB_SCAN_AGGREGATION: 'true'

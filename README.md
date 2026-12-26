@@ -273,7 +273,7 @@ Join 用例设置 `join_distribution_type=PARTITIONED`，要求三个 Stage、�
 
 可选的 `--varchar-column label` 验证 `SELECT label, id`。该路径接受直接 TableScan 的字符串输出并按字节预算切页，保留 NULL、空串和 UTF-8。单行超出输出页预算时 Task 失败。TPC-H Runner 另行覆盖 VARCHAR、DATE、INTEGER、DECIMAL 和 BOOLEAN 在实际计划中的使用。对直接扫描中的同类型 BIGINT 或 DATE 列比较，Worker 按 Iceberg 字段 ID 绑定左右列，由 DuckDB 在扫描查询中执行比较和 NULL 过滤。
 
-每进程使用两个计算线程和四个远端取页线程。每个 Task 最多有一个待推进作业和一份远端结果待处理，任一时刻由一个执行者推进。HASH Task 将 1 MiB 未确认输出页预算平分给已声明的分区，各分区独立读取、确认和关闭。Task 锁等待与长轮询共享八个 HTTP 线程中的四个等待名额。执行锁繁忙时，已登记 Task 的状态和详情查询可返回上次发布的同版本快照。结果 GET 等不到锁时返回同 token 的未完成空页。Task 更新、确认和取消在用完等待额度时返回 503。结果缓冲关闭在处理完成后返回 204。每进程默认最多准入 16 个活跃 Task，登记表总上限为 4096 条。超过容量的新 TaskUpdate 返回 503。Task 结束时释放 DuckDB 连接及执行缓冲，保留状态与各分区 token。过期五分钟的终态在新任务准入时回收。先到的结果请求最多预留 128 个尚未创建的 Task 实例。
+每进程默认使用两个计算线程和四个远端取页线程。每个 Task 最多有一个待推进作业和一份远端结果待处理，任一时刻由一个执行者推进。HASH Task 将 1 MiB 未确认输出页预算平分给已声明的分区，各分区独立读取、确认和关闭。Task 锁等待与长轮询共享八个 HTTP 线程中的四个等待名额。执行锁繁忙时，已登记 Task 的状态和详情查询可返回上次发布的同版本快照。结果 GET 等不到锁时返回同 token 的未完成空页。Task 更新、确认和取消在用完等待额度时返回 503。结果缓冲关闭在处理完成后返回 204。每进程默认最多准入 16 个活跃 Task，登记表总上限为 4096 条。超过容量的新 TaskUpdate 返回 503。Task 结束时释放 DuckDB 连接及执行缓冲，保留状态与各分区 token。过期五分钟的终态在新任务准入时回收。先到的结果请求最多预留 128 个尚未创建的 Task 实例。
 
 远端结果连续 30 秒未成功应答时，Task 返回 `PAGE_TRANSPORT_TIMEOUT`，附上生产者 Task ID、缓冲区编号、token 和最后一次失败类别。正常的未完成空页会重置传输失败时间，后续仍按同一 token 读页。
 
@@ -302,6 +302,8 @@ Join 用例设置 `join_distribution_type=PARTITIONED`，要求三个 Stage、�
 | `XDUCKDB_HASH_OUTPUT_BUFFER_BYTES` | `1048576`。每个 HASH Task 的已发布、待确认 Page 容量，允许 1–16 MiB，以字节配置，均分给分区。单页与 HTTP 响应上限沿用既有配置。按活跃 Task 数计入 Worker 进程内存预算。 |
 | `XDUCKDB_DUCKDB_SPILL_BYTES` | `2147483648`。单 Worker 实例的 DuckDB 溢写文件上限。 |
 | `XDUCKDB_DUCKDB_SPILL_DIRECTORY` | 本机默认使用 DuckDB 的 `.tmp`。显式设置时填写已存在且可写的绝对目录。TPC-H Runner 为每台 Worker 创建独立目录。 |
+| `XDUCKDB_DUCKDB_THREADS` | `2`。同一 Worker 内的连接共享 DuckDB 执行线程池，允许 `1` 至 `64`。 |
+| `XDUCKDB_COMPUTE_THREADS` | `2`。推进不同 Task 的计算线程数，允许 `1` 至 `64`。 |
 | `XDUCKDB_DUCKDB_ASYNC_THREADS` | `4`。DuckDB 实例的异步 I/O 线程，允许 `1` 至 `64`。 |
 | `XDUCKDB_TRINO_SHARED_SECRET` | 注册模式必填。必须与 Coordinator 的内部通信共享密钥一致；用于派生和校验 HS256 JWT。本地回放模式不使用该变量。 |
 | `XDUCKDB_COORDINATOR_HOST` | 默认 `127.0.0.1`。Coordinator 的数字 IPv4；当前实现不做 DNS 解析，注册请求发送到该地址。 |
@@ -311,6 +313,8 @@ Join 用例设置 `join_distribution_type=PARTITIONED`，要求三个 Stage、�
 Compose YAML 为两台 Worker 各挂载一个磁盘卷并传入资源配置。资源参数在进程启动时生效。`TaskStatus` 和 `/v1/memory` 报告由 Task 保留的序列化 Exchange 应答及待发、未确认输出页。广播页只按生产者保存的一份计入，页释放后余额随之减少。`/v1/memory` 的 `maxBytes` 采用 Worker 的 Exchange 页额度。`GET /v1/xduckdb/metrics` 的 `exchange_prefetch_inflight_bytes` 报告尚在接收的预留额度。DuckDB 算子分配、缓存、HTTP 临时副本及进程 RSS 各有独立生命周期。
 
 DuckDB 触发磁盘溢写额度时，Task 返回 `EXCEEDED_SPILL_LIMIT`。算子或 Parquet 扫描遇到 DuckDB 内存分配失败时返回 `EXCEEDED_LOCAL_MEMORY_LIMIT`。失败信息中的池、溢写及页缓冲数字在 Task 释放资源前采集。池和溢写是 Worker 实例读数。
+
+两组线程预算独立生效。评估并行度时固定数据快照、资源和并发，一次调整一组。用同一份 Worker 二进制运行 TPC-H 对照，给 `--baseline-worker` 指定该二进制并传入 `--baseline-threads 1 2`，即可对比原配置。回退时设置 `XDUCKDB_DUCKDB_THREADS=1` 和 `XDUCKDB_COMPUTE_THREADS=2`，排空后重启 Worker。
 
 ### 通过 REST Catalog 规划并读取 S3 Parquet
 

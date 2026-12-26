@@ -248,14 +248,16 @@ def collect_failure_diagnostics(compose, env, diagnostics_dir, stage, error, ext
 
 
 def read_worker_artifacts(compose, env, *, nodes=NATIVE_WORKERS, require_matching=True):
-    """校验两台容器中实际运行的镜像、进程和映射的 DuckDB 库。"""
+    """核对容器的线程配置、实际运行的镜像、进程和映射的 DuckDB 库。"""
     command = r"""
         mapped=$(awk '$6 ~ /\/libduckdb\.so(\.[0-9]+)*$/ {print $5, $6, $7}' /proc/1/maps | sort -u)
         set -- $mapped
         [ "$#" -eq 2 ]
         [ "$(stat -Lc %i "$2")" = "$1" ]
         sha256sum /proc/1/exe "$2"
+        printf '%s\n' "$XDUCKDB_DUCKDB_THREADS" "$XDUCKDB_COMPUTE_THREADS"
     """
+    expected_threads = [env.get(key) or "2" for key in ("XDUCKDB_DUCKDB_THREADS", "XDUCKDB_COMPUTE_THREADS")]
     runtime = {}
     for node in nodes:
         images = json.loads(subprocess.check_output(
@@ -264,9 +266,12 @@ def read_worker_artifacts(compose, env, *, nodes=NATIVE_WORKERS, require_matchin
             raise RuntimeError(f"{node}: could not identify its Compose image")
         output = subprocess.check_output(
             [*compose, "exec", "-T", node, "sh", "-ec", command], env=env, text=True, timeout=30)
-        digests = [line.split(maxsplit=1)[0] for line in output.splitlines()]
+        lines = output.splitlines()
+        digests = [line.split(maxsplit=1)[0] for line in lines[:2] if line.strip()]
         if len(digests) != 2 or not all(re.fullmatch(r"[0-9a-f]{64}", digest) for digest in digests):
             raise RuntimeError(f"{node}: invalid Worker artifact digests")
+        if lines[2:] != expected_threads:
+            raise RuntimeError(f"{node}: unexpected DuckDB or compute thread configuration")
         runtime[node] = {"image_id": images[0]["ID"], "worker_sha256": digests[0], "duckdb_library_sha256": digests[1]}
     if require_matching and len({tuple(artifact.items()) for artifact in runtime.values()}) != 1:
         raise RuntimeError("The two running Workers use different artifacts")

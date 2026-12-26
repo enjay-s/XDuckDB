@@ -215,7 +215,7 @@ class ComposeRuntimeArtifactTest(unittest.TestCase):
         cls.runner = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(cls.runner)
 
-    def read_runtime(self, changed=None):
+    def read_runtime(self, changed=None, env=None):
         """用 mock 的 Docker 和容器 exec 输出构造双 Worker 运行时身份，供一致性、缺失和非法证据测试使用。"""
         def response(command, **_kwargs):
             """按 Docker 命令类型返回镜像 ID，或容器内二进制与 DuckDB 库摘要。"""
@@ -229,10 +229,22 @@ class ComposeRuntimeArtifactTest(unittest.TestCase):
                 return "bad\n"
             binary = "d" if changed == "binary" and node == "native-b" else "b"
             library = "e" if changed == "library" and node == "native-b" else "c"
-            return f"{binary * 64}  /proc/1/exe\n{library * 64}  /usr/local/lib/libduckdb.so\n"
+            threads = "3\n4" if changed == "custom" else "2\n2"
+            if changed == "drift" and node == "native-b":
+                threads = "2\n3"
+            return f"{binary * 64}  /proc/1/exe\n{library * 64}  /usr/local/lib/libduckdb.so\n{threads}\n"
 
         with patch.object(self.runner.subprocess, "check_output", side_effect=response):
-            return self.runner.read_worker_artifacts(["docker", "compose", "-p", "fixture"], {})
+            return self.runner.read_worker_artifacts(["docker", "compose", "-p", "fixture"], env or {})
+
+    def test_compose_thread_overrides(self):
+        """覆盖双节点配置透传、单节点漂移和两边同时忽略覆盖值。"""
+        env = {"XDUCKDB_DUCKDB_THREADS": "3", "XDUCKDB_COMPUTE_THREADS": "4"}
+        self.read_runtime("custom", env)
+        with self.assertRaisesRegex(RuntimeError, "native-b: unexpected DuckDB"):
+            self.read_runtime("drift")
+        with self.assertRaisesRegex(RuntimeError, "native-a: unexpected DuckDB"):
+            self.read_runtime(env=env)
 
     def test_compose_runtime_requires_matching_artifacts(self):
         actual = self.read_runtime()
