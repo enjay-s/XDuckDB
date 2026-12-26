@@ -12,6 +12,7 @@ import os
 from pathlib import Path
 import select
 import signal
+import socket
 import struct
 import subprocess
 import sys
@@ -1427,6 +1428,42 @@ def check_node_plan_rejection(executable, directory):
         print("Node-mode unsupported Window is a stable REMOTE_TASK_ERROR Task failure: PASS")
 
 
+def check_node_request_burst(executable, directory):
+    """占满 HTTP 读线程后突发节点查询，核对高并发配置的排队能力和默认配置的拒绝计数。"""
+    for limit, expect_rejection in ((48, False), (16, True)):
+        headers, env = fixture_auth()
+        env.update(XDUCKDB_MAX_ACTIVE_TASKS=str(limit), XDUCKDB_SHUTDOWN_GRACE_SECONDS="1")
+        with running_worker(executable, CATALOG, directory, ("1", "native-burst", "fixture"), env) as (port, _):
+            address = ("127.0.0.1", port)
+            with ExitStack() as requests:
+                clients = []
+                # 8 条未发完的请求只阻塞读头阶段，退出时先释放它们，再读取队列中全部响应。
+                with ExitStack() as readers:
+                    for _ in range(8):
+                        reader = readers.enter_context(socket.create_connection(address, timeout=3))
+                        reader.sendall(b"GET /v1/info HTTP/1.1\r\n")
+                    for _ in range(48):
+                        client = requests.enter_context(socket.create_connection(address, timeout=3))
+                        clients.append(client)
+                        client.sendall(b"GET /v1/info HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+                    # 工作线程尚未释放时，已可读的连接说明入口提前断开了请求。
+                    ready, _, _ = select.select(clients, [], [], 0.5)
+                    require(bool(ready) == expect_rejection, f"Unexpected early responses at limit {limit}: {len(ready)}")
+                dropped = 0
+                for client in clients:
+                    try:
+                        with http.client.HTTPResponse(client) as response:
+                            response.begin()
+                            require(response.status == 200 and json.loads(response.read())["state"] == "ACTIVE",
+                                    "Node status was not available after the burst")
+                    except (http.client.RemoteDisconnected, ConnectionResetError):
+                        dropped += 1
+                require((dropped > 0) == expect_rejection, f"Unexpected dropped node requests: {dropped}")
+            code, _, body = fetch(port, "GET", "/v1/xduckdb/metrics", headers=headers)
+            require(code == 200 and json.loads(body)["http_queue_rejections"] == dropped,
+                    "HTTP queue rejections did not match dropped connections")
+
+
 def check_admission_and_long_poll(executable, directory):
     """用 8 个并发状态/结果轮询验证长轮询共享等待预算，并检查 metrics 鉴权、活动 Task 上限 503 和取消后槽位释放。"""
     headers, env = fixture_auth()
@@ -2140,6 +2177,8 @@ def check_duckdb_resource_failures(executable, directory, *, allocation_only=Fal
          "DuckDB memory exhausted during Parquet", "spill=0 bytes"),
         ("spill", aggregation, "4194304", "1", "", "EXCEEDED_SPILL_LIMIT",
          "DuckDB spill limit exceeded during pipeline", "spill=0/1 bytes"),
+        ("parallel_spill", aggregation, "16777216", "1", "", "EXCEEDED_SPILL_LIMIT",
+         "DuckDB spill limit exceeded during pipeline", "spill=0/1 bytes"),
     )
     invalid_diagnostics = []
     for name, update, memory, disk, allocation, expected_code, phase, spill_status in cases:
@@ -2147,6 +2186,9 @@ def check_duckdb_resource_failures(executable, directory, *, allocation_only=Fal
                    XDUCKDB_DUCKDB_ALLOCATION_BYTES=allocation,
                    XDUCKDB_DUCKDB_SPILL_DIRECTORY=str(spill), XDUCKDB_SCAN_AGGREGATION="true",
                    XDUCKDB_SHUTDOWN_GRACE_SECONDS="1")
+        # 哈希聚合按线程预留内存。固定原单线程 4 MiB 边界，双线程另留足启动空间以命中同一磁盘上限。
+        if name in ("spill", "parallel_spill"):
+            env["XDUCKDB_DUCKDB_THREADS"] = "1" if name == "spill" else "2"
         task = f"/v1/task/{name}.0.0.0"
         with running_worker(executable, CATALOG, directory, ("1", "native-resources", "fixture"), env) as (port, _):
             def call(method, path, payload=None):
@@ -2179,7 +2221,7 @@ def check_duckdb_resource_failures(executable, directory, *, allocation_only=Fal
                     f"{name}: failed Task exposed a result")
             pool = json.loads(call("GET", "/v1/memory")[2])["pool"]
             require(pool["reservedBytes"] == 0, f"{name}: failed Task left a page reservation")
-            if name in ("spill", "allocation"):
+            if name in ("spill", "parallel_spill", "allocation"):
                 control = "/v1/task/control.0.0.0"
                 small = request(directory / "broadcast-http-fixture.parquet")
                 require(call("POST", control, small)[0] == 200, "Could not schedule the post-failure control")
@@ -2591,9 +2633,22 @@ def check_thread_settings(executable, directory):
                                     env={**os.environ, key: value}, capture_output=True, text=True)
             require(result.returncode == 1 and key in result.stderr and not result.stdout,
                     f"Unexpected startup result for {key}={value}")
-    env = dict(os.environ, XDUCKDB_DUCKDB_THREADS="3", XDUCKDB_COMPUTE_THREADS="4")
-    with running_worker(executable, CATALOG, directory, env=env) as (port, _):
-        check(port, directory / "http-fixture.parquet")
+    # 每次只改一个线程池。完成同一请求后取样，排除 HTTP 线程还未启动的窗口。
+    counts = []
+    for duckdb, compute in ((1, 2), (None, None), (3, 2), (3, 4)):
+        env = dict(os.environ)
+        for key, value in (("XDUCKDB_DUCKDB_THREADS", duckdb), ("XDUCKDB_COMPUTE_THREADS", compute)):
+            if value is None:
+                env.pop(key, None)
+            else:
+                env[key] = str(value)
+        with running_worker(executable, CATALOG, directory, env=env) as (port, worker):
+            check(port, directory / "http-fixture.parquet")
+            if sys.platform == "linux":
+                counts.append(len(list(Path(f"/proc/{worker.pid}/task").iterdir())))
+    if counts:
+        require([n - counts[0] for n in counts] == [0, 1, 2, 4],
+                f"Unexpected Worker thread counts for 1/2, default, 3/2, 3/4: {counts}")
 
 
 def main():
@@ -2691,6 +2746,7 @@ def main():
         check_partial_limit(sys.argv[1], Path(name))
         check_node_plan_rejection(sys.argv[1], Path(name))
         check_grouped_remote_inputs(sys.argv[1], Path(name))
+        check_node_request_burst(sys.argv[1], Path(name))
         check_admission_and_long_poll(sys.argv[1], Path(name))
         check_control_lease_expiry(sys.argv[1], Path(name))
         check_final_aggregation_over_join(sys.argv[1], Path(name))

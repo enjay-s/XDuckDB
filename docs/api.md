@@ -215,7 +215,7 @@ X-XDuckDB-Unavailable-Reason: <reason>
 | `split_queue_batch_too_large` | 单个批次超过空队列可接受的数量或元数据上限；原样重试不可恢复。 |
 | `split_queue_tracked_limit` | Task 生命周期内累计唯一 Split 或指纹字节达到上限；弹出不释放该额度，原样重试不可恢复。 |
 
-`/v1/xduckdb/metrics` 返回 `task_http_503` 与 `task_http_413` 两类累计计数。503 组包含可恢复准入原因，413 组包含两个永久容量原因；计数为进程内指标，重启后清零。
+`/v1/xduckdb/metrics` 返回 `task_http_503` 与 `task_http_413` 两类累计计数。503 组包含可恢复准入原因，413 组包含两个永久容量原因。另有 `http_queue_rejections` 记录 HTTP 入口队列拒绝的连接数。此时还没有解析路由，客户端可能看到连接断开，计数与 Task 的 503 分开。进程重启后各项清零。
 
 `task_lifecycle.abandoned_tasks` 记录控制面租约超时后被收敛为 `ABANDONED_TASK` 的 Task 数。POST TaskUpdate、GET Task/TaskStatus 和 DELETE Task 刷新控制面租约；结果页 GET、ACK 和结果缓冲 DELETE 属于 Worker 间 Exchange 数据面，不单独续租。
 

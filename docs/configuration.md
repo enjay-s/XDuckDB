@@ -65,7 +65,7 @@ TaskUpdate 中的 Query 内存合同先用于 Exchange Page 份额；当前实�
 | `XDUCKDB_MAX_PENDING_SPLIT_METADATA_BYTES` | `67108864` | 0 到 `INT64_MAX`。限制待执行 split 元数据的保守估算字节，不等同 Parquet 数据或 DuckDB 扫描内存；积压拥塞返回 503，单批超过空队列上限返回 413。 |
 | `XDUCKDB_MAX_TRACKED_SPLIT_METADATA_BYTES` | `268435456` | 0 到 `INT64_MAX`。限制幂等去重保留的累计 SHA-256 指纹和哈希表项估算字节，超限返回 413。 |
 
-HTTP 线程池固定 8 个线程，任务队列容量 32。最多 4 个请求可进入阻塞等待，POST 更新额外保留 1 个等待名额。请求体上限为 1 MiB，读写超时为 5 秒，keep-alive 最大复用次数为 1。
+HTTP 线程池固定 8 个线程。等待处理的连接数上限取 `XDUCKDB_MAX_ACTIVE_TASKS` 的两倍，最少 32，最多 256，默认 32。队列满时直接断开新连接，节点探测也可能受影响。最多 4 个请求可进入阻塞等待，POST 更新额外保留 1 个等待名额。请求体上限为 1 MiB，读写超时为 5 秒，keep-alive 最大复用次数为 1。
 
 ## 停机
 

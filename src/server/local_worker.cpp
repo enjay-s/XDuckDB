@@ -124,6 +124,11 @@ public:
         abandoned_tasks_.fetch_add(1, std::memory_order_relaxed);
     }
 
+    void record_queue_rejection()
+    {
+        queue_rejections_.fetch_add(1, std::memory_order_relaxed);
+    }
+
     void reject(
         Response& response,
         Reason reason,
@@ -173,7 +178,8 @@ public:
         }
         body << R"(},"task_lifecycle":{"abandoned_tasks":)"
              << abandoned_tasks_.load(std::memory_order_relaxed)
-             << R"(},"exchange_prefetch_inflight_bytes":)" << prefetch_inflight_bytes;
+             << R"(},"http_queue_rejections":)" << queue_rejections_.load(std::memory_order_relaxed)
+             << R"(,"exchange_prefetch_inflight_bytes":)" << prefetch_inflight_bytes;
         if (allocation) {
             body << ",\"duckdb_allocation_limit_bytes\":" << allocation->limit()
                  << ",\"duckdb_allocation_reserved_bytes\":" << allocation->reserved();
@@ -201,6 +207,7 @@ private:
     };
     std::array<std::atomic<std::uint64_t>, names_.size()> counts_;
     std::atomic<std::uint64_t> abandoned_tasks_{0};
+    std::atomic<std::uint64_t> queue_rejections_{0};
 };
 
 // 孤儿 Task 租约超时使用 Trino 484 的 ABANDONED_TASK 错误码，避免 Coordinator 把失联控制面
@@ -1073,8 +1080,14 @@ int serve_local(duckdb_database database, std::string catalog_id,
     server.set_read_timeout(5);
     server.set_write_timeout(5);
     server.set_keep_alive_max_count(1);
-    server.new_task_queue = [] { return new ThreadPool(http_threads, http_threads, 32); };
+    // TaskStatus 和 TaskInfo 可同时到达。队列满时 httplib 会在解析路由前断开连接，包括 /v1/info。
+    // 按准入上限给两类轮询留出排队空间，默认仍为 32，限制排队套接字总量。
+    const auto queue_limit = std::clamp<std::size_t>(active_task_limit * 2, 32, 256);
+    server.new_task_queue = [queue_limit] { return new ThreadPool(http_threads, http_threads, queue_limit); };
     TaskHttpRejections rejections;
+    server.set_error_logger([&rejections](const Error& error, const Request*) {
+        if (error == Error::ResourceExhaustion) rejections.record_queue_rejection();
+    });
     std::atomic<std::size_t> blocking_requests{0};
     NodePageMemory node_memory(exchange_memory_bytes);
     std::unordered_map<std::string, std::shared_ptr<TaskEntry>> tasks;

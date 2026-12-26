@@ -660,12 +660,24 @@ def check_query_memory(java_endpoint, native_endpoint, native_ports, queries, ro
     return "PASS" if passed else "FAIL"
 
 
-def concurrent_queries(endpoint, pids, queries, root, levels, rounds, *, prefix=""):
+def http_queue_rejections(ports):
+    """分别读取两台 Worker 在 HTTP 路由前拒绝的连接数，兼容尚未导出计数的对照版本。"""
+    token = worker_task_token()
+    counts = {}
+    for node, port in ports.items():
+        request = Request(f"http://127.0.0.1:{port}/v1/xduckdb/metrics", headers={"X-Trino-Internal-Bearer": token})
+        with urlopen(request, timeout=5) as response:
+            counts[node] = json.load(response).get("http_queue_rejections")
+    return counts
+
+
+def concurrent_queries(endpoint, pids, queries, root, levels, rounds, *, prefix="", ports=None):
     """按并发等级和轮次执行 TPC-H，记录每批状态、延迟、CPU、RSS 和逐查询证据，负载结束后运行恢复查询。"""
     reference = {case["case"]: case["java"] for case in
                  map(json.loads, (root / "cases.jsonl").read_text().splitlines())}
     outcomes = Counter()
     batches = []
+    before = http_queue_rejections(ports) if ports else {}
     concurrent_file = prefix + "concurrent.jsonl"
     recovery_file = prefix + "post-load.json"
     with (root / concurrent_file).open("x", buffering=1) as evidence:
@@ -702,6 +714,7 @@ def concurrent_queries(endpoint, pids, queries, root, levels, rounds, *, prefix=
                                     "worker_cpu_seconds": process_cpu(pids) - cpu_start,
                                     "worker_peak_rss_kib": process_memory(pids)})
                     print(f"并发 {level}，第 {index + 1}/{rounds} 批：{dict(batch_counts)}", flush=True)
+    after = http_queue_rejections(ports) if ports else {}
     name, _, sql = next((case for case in queries if case[0] == "q06"), queries[0])
     recovery = run_sql(endpoint, sql)
     recovery_status = compare(reference[name], recovery)
@@ -709,6 +722,7 @@ def concurrent_queries(endpoint, pids, queries, root, levels, rounds, *, prefix=
     print(f"并发结束后的 {name}：{recovery_status}", flush=True)
     return {
         "counts": dict(outcomes), "batches": batches, "post_load": recovery_status,
+        "http_queue_rejections": {"before": before, "after": after},
         "sha256": {name: sha256(root / name) for name in (concurrent_file, recovery_file)},
     }
 
@@ -1041,7 +1055,7 @@ def main():
                              capture_exchange_timing=args.capture_exchange_timing)
         if args.concurrency and outcomes["PASS"] == len(queries):
             identity["concurrent"] = concurrent_queries(native_endpoint, native_pids, queries, root,
-                                                        args.concurrency, args.concurrent_rounds)
+                                                        args.concurrency, args.concurrent_rounds, ports=native_ports)
             concurrent_passed = (
                 identity["concurrent"]["counts"] == {"PASS": sum(args.concurrency) * args.concurrent_rounds}
                 and identity["concurrent"]["post_load"] == "PASS"
@@ -1057,7 +1071,7 @@ def main():
                 identity["query_memory"]["sha256"] = sha256(root / "query-memory.json")
         if baseline_worker and outcomes["PASS"] == len(queries):
             baseline_sha256 = sha256(baseline_worker)
-            baseline_endpoint, baseline_pids, _ = start_native(
+            baseline_endpoint, baseline_pids, baseline_worker_ports = start_native(
                 "baseline", baseline_worker, baseline_ports[0], baseline_sha256, args.baseline_duckdb_library_sha256)
             topologies = {"java": (java_endpoint, java_pids), "baseline": (baseline_endpoint, baseline_pids),
                           "native": (native_endpoint, native_pids)}
@@ -1067,7 +1081,8 @@ def main():
                         raise RuntimeError("Worker CPU affinity differs between topologies")
             if args.baseline_threads and args.concurrency:
                 baseline_load = concurrent_queries(baseline_endpoint, baseline_pids, queries, root,
-                                                   args.concurrency, args.concurrent_rounds, prefix="baseline-")
+                                                   args.concurrency, args.concurrent_rounds, prefix="baseline-",
+                                                   ports=baseline_worker_ports)
                 identity["baseline_concurrent"] = baseline_load
                 concurrent_passed = (concurrent_passed and baseline_load["counts"] == identity["concurrent"]["counts"]
                                      and baseline_load["post_load"] == "PASS")
