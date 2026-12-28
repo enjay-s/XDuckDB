@@ -2128,8 +2128,16 @@ void parquet(duckdb_connection connection)
     xduckdb::iceberg::ParquetScan varchar_metrics_scan(
         connection, {varchar_metrics_path.string(), 0, varchar_size, varchar_size},
         {{18, ColumnType::varchar}, {17, ColumnType::bigint}});
-    while (varchar_metrics_scan.next_columns(1024)) {
+    // 96 字节头部加一行，最后一行含 3 字节字符串，恰好达到预算。
+    const xduckdb::protocol::VarcharColumn labels{"", std::nullopt, "", "xxx"};
+    for (std::size_t row = 0; row < labels.size(); ++row) {
+        const auto page = varchar_metrics_scan.next_columns(117);
+        require(page && page->count == 1 &&
+                std::get<xduckdb::protocol::VarcharColumn>(page->columns.at(0)).at(0) == labels[row] &&
+                std::get<xduckdb::protocol::BigintColumn>(page->columns.at(1)).at(0) == static_cast<std::int64_t>(row),
+                "A bounded projection must keep nulls and channel positions across chunks");
     }
+    require(!varchar_metrics_scan.next_columns(117), "Bounded projection must stop after the final row");
     const auto varchar_metrics = varchar_metrics_scan.input_metrics();
     require(varchar_metrics.processed_rows == 4,
             "Processed VARCHAR rows must count every returned position");

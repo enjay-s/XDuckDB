@@ -51,14 +51,14 @@ StorageType storage_type(BlockType type)
 
 template <typename T>
 // 向 DuckDB vector 写入一个非 NULL 值，字符串按字节复制到 vector 自身存储。
-void set_value(duckdb_vector vector, std::size_t row, T value)
+void set_value(duckdb_vector vector, void* data, std::size_t row, T value)
 {
     if constexpr (std::is_same_v<T, std::string_view>) {
         duckdb_vector_assign_string_element_len(vector, row, value.empty() ? "" : value.data(), value.size());
     } else if constexpr (std::is_same_v<T, Int128>) {
-        static_cast<duckdb_hugeint*>(duckdb_vector_get_data(vector))[row] = {value.low, value.high};
+        static_cast<duckdb_hugeint*>(data)[row] = {value.low, value.high};
     } else {
-        static_cast<T*>(duckdb_vector_get_data(vector))[row] = value;
+        static_cast<T*>(data)[row] = value;
     }
 }
 
@@ -253,10 +253,11 @@ void write_projection_chunk(duckdb_data_chunk chunk, const ProjectionPage& colum
         const auto vector = duckdb_data_chunk_get_vector(chunk, channel);
         duckdb_vector_ensure_validity_writable(vector);
         auto* validity = duckdb_vector_get_validity(vector);
+        auto* data = duckdb_vector_get_data(vector);
         std::visit([&](const auto& values) {
             for (std::size_t row = 0; row < count; ++row) {
                 const auto& value = values[start + row];
-                if (value) set_value(vector, row, *value);
+                if (value) set_value(vector, data, row, *value);
                 else duckdb_validity_set_row_invalid(validity, row);
             }
         }, columns[channel]);

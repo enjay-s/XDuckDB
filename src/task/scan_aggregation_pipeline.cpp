@@ -21,13 +21,6 @@ using Op = ScalarExpression::Op;
 using Kind = GroupedAggregationPlan::Aggregate::Kind;
 using iceberg::ColumnType;
 
-// 检查 DuckDB vector 当前行是否非 NULL。
-bool is_valid(duckdb_vector vector, idx_t row)
-{
-    auto* validity = duckdb_vector_get_validity(vector);
-    return !validity || duckdb_validity_row_is_valid(validity, row);
-}
-
 // 将 DuckDB vector 当前行标记为 NULL，并确保 validity 可写。
 void set_null(duckdb_vector vector, idx_t row)
 {
@@ -41,8 +34,10 @@ void copy_unscaled(duckdb_data_chunk input, duckdb_vector source, duckdb_vector 
 {
     const auto* values = static_cast<const T*>(duckdb_vector_get_data(source));
     auto* result = static_cast<duckdb_hugeint*>(duckdb_vector_get_data(output));
-    for (idx_t row = 0; row < duckdb_data_chunk_get_size(input); ++row) {
-        if (!is_valid(source, row)) {
+    const auto count = duckdb_data_chunk_get_size(input);
+    auto* validity = duckdb_vector_get_validity(source);
+    for (idx_t row = 0; row < count; ++row) {
+        if (validity && !duckdb_validity_row_is_valid(validity, row)) {
             set_null(output, row);
         } else if constexpr (std::is_same_v<T, duckdb_hugeint>) {
             result[row] = values[row];
@@ -82,8 +77,10 @@ void update_sum(duckdb_function_info info, duckdb_data_chunk input, duckdb_aggre
     const auto source = duckdb_data_chunk_get_vector(input, 0);
     const auto* values = static_cast<const duckdb_hugeint*>(duckdb_vector_get_data(source));
     try {
-        for (idx_t row = 0; row < duckdb_data_chunk_get_size(input); ++row) {
-            if (is_valid(source, row)) {
+        const auto count = duckdb_data_chunk_get_size(input);
+        auto* validity = duckdb_vector_get_validity(source);
+        for (idx_t row = 0; row < count; ++row) {
+            if (!validity || duckdb_validity_row_is_valid(validity, row)) {
                 aggregate_state(states[row]).add({values[row].upper, values[row].lower});
             }
         }

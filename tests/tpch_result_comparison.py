@@ -419,8 +419,33 @@ class ProbeComparisonTest(unittest.TestCase):
                     status = tpch.compare_probe(java, result, java_path, native_path, ordered=ordered, expected_rows=3)
                     self.assertEqual(status, expected)
 
+    def java_result(self):
+        """提供含数据 Stage 和真实节点名的终态样例。"""
+        return {"state": "FINISHED", "final_query_info": True, "rows": [[1]], "columns": [["x", "bigint"]],
+                "stages": [{"id": "s", "state": "FINISHED", "coordinator_only": False}],
+                "tasks": [{"stage": "s", "node": "java-a", "state": "FINISHED"}]}
+
+    def test_java_concurrency_checks_route_rows_and_recovery(self):
+        reference = self.java_result()
+        for node, rows, status in (("java-b", [[1]], "PASS"), ("native-a", [[1]], "FAIL_ROUTE"),
+                                   ("java-a", [[2]], "FAIL_RESULT")):
+            candidate = self.java_result()
+            candidate["tasks"][0]["node"] = node
+            candidate["rows"] = rows
+            with self.subTest(node=node, rows=rows), TemporaryDirectory() as folder, \
+                    patch.object(tpch, "run_sql", return_value=candidate), \
+                    patch.object(tpch, "process_cpu", return_value=0), \
+                    patch.object(tpch, "process_memory", return_value=0):
+                root = Path(folder)
+                (root / "cases.jsonl").write_text(json.dumps({"case": "q06", "java": reference}))
+                load = tpch.concurrent_queries("java", [], [("q06", "", "SELECT 1")], root, [2], 1, topology="java")
+                self.assertEqual(load["counts"], {status: 2})
+                self.assertEqual(load["post_load"], status)
+                self.assertIn("java", json.loads((root / "java-post-load.json").read_text()))
+                self.assertEqual(len((root / "java-concurrent.jsonl").read_text().splitlines()), 2)
+
     def test_aggregation_gate_requires_both_pipeline_paths(self):
-        result = {"state": "FINISHED"}
+        result = self.java_result()
         cases = (
             ({"scan": {"scan": 2}, "final": {"final": True}}, "PASS"),
             ({"scan": {"scan": 0}, "final": {"final": True}}, "FAIL_ENGINE_PATH"),
@@ -441,7 +466,7 @@ class ProbeComparisonTest(unittest.TestCase):
                 self.assertEqual(case["native"]["final_aggregation_tasks"], readback["final"])
 
     def test_query_timeout_keeps_both_sides_and_runs_later_cases(self):
-        completed = {"state": "FINISHED", "query_id": "java-finished"}
+        completed = dict(self.java_result(), query_id="java-finished")
         queries = [(f"q0{i}", "template", f"SELECT {i}") for i in range(1, 4)]
         with TemporaryDirectory() as folder, patch.object(tpch, "run_sql", side_effect=[
             tpch.ResultPageTimeout("java-timeout", "fixture"),

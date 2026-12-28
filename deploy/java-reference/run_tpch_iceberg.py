@@ -33,6 +33,7 @@ from verify_projection_suite import wait_for_worker_nodes
 TRINO_484 = "e2d50bb733e193607c44be84ad80ce2430ba1d01"
 SQL_ROOT = "testing/trino-benchmark-queries/src/main/resources/sql/trino/tpch"
 TABLES = ("nation", "region", "customer", "supplier", "part", "partsupp", "orders", "lineitem")
+JAVA_NODES = {"java-a", "java-b"}
 NATIVE_NODES = {"native-a", "native-b"}
 QUERY_RUN_LIMIT_SECONDS = 180
 DURATION_TO_MS = {"ns": 1e-6, "us": 1e-3, "ms": 1, "s": 1000, "m": 60000, "h": 3600000, "d": 86400000}
@@ -231,27 +232,34 @@ def verify_fixture(endpoint, fixture, *, evidence_path=None):
         write_json(evidence_path, {"tables": readback})
 
 
-def compare_execution(java, native):
-    """比较两套 Worker 拓扑的结果、路由、统计和失败合同。"""
-    if java["state"] != "FINISHED":
-        return "FAIL_JAVA_BASELINE"
-    if native["state"] != "FINISHED":
-        return "FAIL_NATIVE"
-    if not java["final_query_info"] or not native["final_query_info"]:
+def check_execution(result, expected_nodes):
+    """要求所有数据 Stage 完成且每个 Task 都落在指定的 Worker 集合。"""
+    if result["state"] != "FINISHED":
+        return "FAIL_JAVA_BASELINE" if expected_nodes == JAVA_NODES else "FAIL_NATIVE"
+    if not result["final_query_info"]:
         return "FAIL_EVIDENCE"
-    stages = [stage for stage in native["stages"] if not stage["coordinator_only"]]
+    stages = [stage for stage in result["stages"] if not stage["coordinator_only"]]
     data_stages = {stage["id"] for stage in stages}
-    native_tasks = [t for t in native["tasks"] if t["stage"] in data_stages]
+    tasks = [t for t in result["tasks"] if t["stage"] in data_stages]
     if (not data_stages or any(stage["state"] != "FINISHED" for stage in stages)
-            or {t["stage"] for t in native_tasks} != data_stages
-            or any(t["node"] not in NATIVE_NODES or t["state"] != "FINISHED" for t in native_tasks)):
+            or {t["stage"] for t in tasks} != data_stages
+            or any(t["node"] not in expected_nodes or t["state"] != "FINISHED" for t in tasks)):
         return "FAIL_ROUTE"
     return "PASS"
 
 
-def compare(java, native):
+def compare_execution(java, native, *, expected_nodes=NATIVE_NODES):
+    """检查参考结果是否可用，再核对本次执行的终态和路由。"""
+    if java["state"] != "FINISHED":
+        return "FAIL_JAVA_BASELINE"
+    if not java["final_query_info"]:
+        return "FAIL_EVIDENCE"
+    return check_execution(native, expected_nodes)
+
+
+def compare(java, native, *, expected_nodes=NATIVE_NODES):
     """按多重集、顺序或字段合同比较两侧查询结果。"""
-    status = compare_execution(java, native)
+    status = compare_execution(java, native, expected_nodes=expected_nodes)
     if status != "PASS":
         return status
     java_rows = list(map(json.dumps, java["rows"]))
@@ -516,7 +524,9 @@ def run_cases(java_endpoint, native_endpoint, queries, root, *, capture_fragment
                 outcomes["FAIL_CLIENT_TIMEOUT"] += 1
                 continue
             java, native = results["java"], results["native"]
-            status = compare(java, native)
+            status = check_execution(java, JAVA_NODES)
+            if status == "PASS":
+                status = compare(java, native)
             modes = [mode for mode, selected in (("scan", required_scan_aggregation),
                                                   ("final", required_final_aggregation)) if name in selected]
             join_fragments = {fragment for case, fragment in required_join_pipeline if case == name}
@@ -671,13 +681,16 @@ def http_queue_rejections(ports):
     return counts
 
 
-def concurrent_queries(endpoint, pids, queries, root, levels, rounds, *, prefix="", ports=None):
+def concurrent_queries(endpoint, pids, queries, root, levels, rounds, *, topology="native", ports=None):
     """按并发等级和轮次执行 TPC-H，记录每批状态、延迟、CPU、RSS 和逐查询证据，负载结束后运行恢复查询。"""
     reference = {case["case"]: case["java"] for case in
                  map(json.loads, (root / "cases.jsonl").read_text().splitlines())}
     outcomes = Counter()
     batches = []
     before = http_queue_rejections(ports) if ports else {}
+    prefix = {"java": "java-", "native": "", "baseline": "baseline-"}[topology]
+    engine = "java" if topology == "java" else "native"
+    nodes = JAVA_NODES if engine == "java" else NATIVE_NODES
     concurrent_file = prefix + "concurrent.jsonl"
     recovery_file = prefix + "post-load.json"
     with (root / concurrent_file).open("x", buffering=1) as evidence:
@@ -697,9 +710,9 @@ def concurrent_queries(endpoint, pids, queries, root, levels, rounds, *, prefix=
                         except OSError as error:
                             return {"case": name, "status": "FAIL_CLIENT", "error": str(error),
                                     "client_start_ns": started, "client_end_ns": time.monotonic_ns()}
-                        return {"case": name, "status": compare(reference[name], result),
+                        return {"case": name, "status": compare(reference[name], result, expected_nodes=nodes),
                                 "client_start_ns": started, "client_end_ns": time.monotonic_ns(),
-                                "native": compact_result(result)}
+                                engine: compact_result(result)}
 
                     cpu_start = process_cpu(pids)
                     started = time.monotonic()
@@ -717,8 +730,8 @@ def concurrent_queries(endpoint, pids, queries, root, levels, rounds, *, prefix=
     after = http_queue_rejections(ports) if ports else {}
     name, _, sql = next((case for case in queries if case[0] == "q06"), queries[0])
     recovery = run_sql(endpoint, sql)
-    recovery_status = compare(reference[name], recovery)
-    write_json(root / recovery_file, {"case": name, "status": recovery_status, "native": compact_result(recovery)})
+    recovery_status = compare(reference[name], recovery, expected_nodes=nodes)
+    write_json(root / recovery_file, {"case": name, "status": recovery_status, engine: compact_result(recovery)})
     print(f"并发结束后的 {name}：{recovery_status}", flush=True)
     return {
         "counts": dict(outcomes), "batches": batches, "post_load": recovery_status,
@@ -740,6 +753,7 @@ def paired_queries(topologies, name, sql, warmups, samples, evidence):
             endpoint, pids = topologies[engine]
             results[engine] = run_sql(endpoint, sql, pids=pids)
         statuses = {engine: compare(results["java"], results[engine]) for engine in ("baseline", "native")}
+        statuses["java"] = check_execution(results["java"], JAVA_NODES)
         trial = {
             "case": name, "warmup": index < warmups, "order": order,
             "status": statuses,
@@ -811,6 +825,8 @@ def main():
                         help="重复比较的 SQL，可多次指定。默认比较所选的全部查询")
     parser.add_argument("--warmups", type=int, default=1, help="配对比较中每条查询每个拓扑的预热轮数")
     parser.add_argument("--samples", type=int, default=3, help="配对比较中每条查询每个拓扑的测量轮数")
+    parser.add_argument("--java-concurrency", action="store_true", help="对 Java Worker 重放相同并发批次")
+    parser.add_argument("--worker-extra-cpus", type=int, nargs=2, help="分别给两个 Worker 增加一个不同的逻辑核")
     parser.add_argument("--cpus", type=int, nargs=4, metavar="CPU",
                         help="配对比较时依次给 Coordinator、客户端、两台 Worker 绑定 CPU")
     parser.add_argument("--concurrency", type=int, action="append", choices=range(2, 17),
@@ -823,6 +839,11 @@ def main():
         parser.error("--java-worker-heap-mib 必须至少为 512")
     if args.warmups < 0 or args.samples < 1:
         parser.error("--warmups 必须非负，--samples 必须为正")
+    if args.java_concurrency and not args.concurrency:
+        parser.error("--java-concurrency 需要 --concurrency")
+    if args.worker_extra_cpus and (not args.cpus or len(set(args.cpus + args.worker_extra_cpus)) != 6
+                                   or not set(args.worker_extra_cpus) <= os.sched_getaffinity(0)):
+        parser.error("--worker-extra-cpus 需要 --cpus 和两个互不重叠的可用核")
     if args.cpus and (len(set(args.cpus)) != 4 or not set(args.cpus) <= os.sched_getaffinity(0)):
         parser.error("--cpus 需要四个不同且当前进程允许使用的 CPU")
     if args.compare_query and not args.baseline_worker:
@@ -901,8 +922,8 @@ def main():
     for env_key in ("XDUCKDB_S3_PREFIX", "XDUCKDB_S3_ENDPOINT", "XDUCKDB_S3_USE_SSL",
                     "XDUCKDB_HTTPFS_EXTENSION", "XDUCKDB_FIXTURE_CA"):
         os.environ.pop(env_key, None)
-    java_port, java_a, java_b, native_port, *baseline_ports = choose_ports(["127.0.0.1"] * (5 if baseline_worker else 4))
-    java_endpoint, native_endpoint = (f"http://127.0.0.1:{port}" for port in (java_port, native_port))
+    java_port, java_a, java_b = choose_ports(["127.0.0.1"] * 3)
+    java_endpoint = f"http://127.0.0.1:{java_port}"
     # 冻结脚本也可能从仓内 test/localrun 启动，Git 路径限定从仓库根解释。
     repo = subprocess.check_output(
         ["git", "-C", str(Path(__file__).resolve().parent), "rev-parse", "--show-toplevel"], text=True).strip()
@@ -955,9 +976,24 @@ def main():
     affinities = args.cpus or (None,) * 4
     coordinator_cpu, client_cpu, worker_a_cpu, worker_b_cpu = affinities
 
+    masks = {cpu: {cpu} for cpu in affinities}
+    if args.worker_extra_cpus:
+        for cpu, extra in zip((worker_a_cpu, worker_b_cpu), args.worker_extra_cpus):
+            masks[cpu].add(extra)
+        identity["worker_extra_cpus"] = args.worker_extra_cpus
+
+    def verify_affinity(topology, pids):
+        """在测试开始前核对两个 Worker 进程的实际绑核并保存证据。"""
+        if not args.cpus:
+            return
+        actual = [os.sched_getaffinity(pid) for pid in pids]
+        if actual != [masks[worker_a_cpu], masks[worker_b_cpu]]:
+            raise RuntimeError(f"{topology}: Worker CPU affinity differs from requested masks")
+        identity.setdefault("worker_affinity", {})[topology] = [sorted(mask) for mask in actual]
+
     def on_cpu(cpu):
         """返回绑定指定 CPU 的上下文管理器；CPU 为 None 时不改变进程亲和性。"""
-        return launch_on({cpu}) if cpu is not None else nullcontext()
+        return launch_on(masks[cpu]) if cpu is not None else nullcontext()
 
     with ExitStack() as stack:
         stack.enter_context(on_cpu(client_cpu))
@@ -986,8 +1022,10 @@ def main():
             if name != "java-coordinator":
                 java_pids.append(int((root / name / "data/var/run/launcher.pid").read_text()))
 
-        def start_native(topology, binary, port, expected_sha256, expected_duckdb_sha256):
+        def start_native(topology, binary, expected_sha256, expected_duckdb_sha256):
             """启动 Native Coordinator 和 DuckDB Worker，采集运行时身份并注册进程回收。"""
+            # 旧版协调器要等首轮负载结束才启动，提前选号可能被同期出站连接占用。
+            port, = choose_ports(["127.0.0.1"])
             directory = root / f"{topology}-coordinator"
             with on_cpu(coordinator_cpu):
                 start_trino(stack, launcher, directory, port, True,
@@ -1028,6 +1066,7 @@ def main():
             finally:
                 write_json(startup_path, startup_identity)
             wait_for_worker_nodes(endpoint, NATIVE_NODES, settle=6)
+            verify_affinity(topology, pids)
             identity.setdefault("running_worker_sha256", {})[topology] = digests
             identity.setdefault("running_duckdb_library_sha256", {})[topology] = library_digests
             return endpoint, pids, ports
@@ -1035,15 +1074,16 @@ def main():
         wait_for_coordinator(java_endpoint, root / "java-coordinator")
         wait_for_worker_nodes(
             java_endpoint,
-            {"java-a", "java-b"},
+            JAVA_NODES,
             timeout=args.java_node_ready_timeout_seconds,
             settle=2,
             diagnostic_directories=[root / "java-coordinator", root / "java-a", root / "java-b"],
         )
+        verify_affinity("java", java_pids)
         fixture = make_fixture(java_endpoint, args.source_schema, write_timeout=args.fixture_timeout_seconds)
         write_json(root / "fixture.json", fixture)
-        _, native_pids, native_ports = start_native(
-            "native", worker, native_port, identity["worker_sha256"], args.duckdb_library_sha256)
+        native_endpoint, native_pids, native_ports = start_native(
+            "native", worker, identity["worker_sha256"], args.duckdb_library_sha256)
 
         outcomes = run_cases(java_endpoint, native_endpoint, queries, root,
                              capture_fragments=args.capture_fragments,
@@ -1053,15 +1093,6 @@ def main():
                              required_join_input_aggregation=required_join_input_aggregation,
                              native_ports=native_ports, capture_task_timing=args.capture_task_timing,
                              capture_exchange_timing=args.capture_exchange_timing)
-        if args.concurrency and outcomes["PASS"] == len(queries):
-            identity["concurrent"] = concurrent_queries(native_endpoint, native_pids, queries, root,
-                                                        args.concurrency, args.concurrent_rounds, ports=native_ports)
-            concurrent_passed = (
-                identity["concurrent"]["counts"] == {"PASS": sum(args.concurrency) * args.concurrent_rounds}
-                and identity["concurrent"]["post_load"] == "PASS"
-            )
-        elif args.concurrency:
-            identity["concurrent"] = {"status": "SKIPPED_BY_GATE"}
         if args.check_query_memory:
             memory_status = (check_query_memory(java_endpoint, native_endpoint, native_ports, queries, root)
                              if outcomes["PASS"] == len(queries) else "SKIPPED_BY_GATE")
@@ -1072,20 +1103,9 @@ def main():
         if baseline_worker and outcomes["PASS"] == len(queries):
             baseline_sha256 = sha256(baseline_worker)
             baseline_endpoint, baseline_pids, baseline_worker_ports = start_native(
-                "baseline", baseline_worker, baseline_ports[0], baseline_sha256, args.baseline_duckdb_library_sha256)
+                "baseline", baseline_worker, baseline_sha256, args.baseline_duckdb_library_sha256)
             topologies = {"java": (java_endpoint, java_pids), "baseline": (baseline_endpoint, baseline_pids),
                           "native": (native_endpoint, native_pids)}
-            if args.cpus:
-                for _, pids in topologies.values():
-                    if [os.sched_getaffinity(pid) for pid in pids] != [{worker_a_cpu}, {worker_b_cpu}]:
-                        raise RuntimeError("Worker CPU affinity differs between topologies")
-            if args.baseline_threads and args.concurrency:
-                baseline_load = concurrent_queries(baseline_endpoint, baseline_pids, queries, root,
-                                                   args.concurrency, args.concurrent_rounds, prefix="baseline-",
-                                                   ports=baseline_worker_ports)
-                identity["baseline_concurrent"] = baseline_load
-                concurrent_passed = (concurrent_passed and baseline_load["counts"] == identity["concurrent"]["counts"]
-                                     and baseline_load["post_load"] == "PASS")
             summaries = {}
             with (root / "paired.jsonl").open("x", buffering=1) as evidence:
                 for name, _, sql in queries:
@@ -1103,6 +1123,22 @@ def main():
                 "sha256": sha256(root / "paired.jsonl"), "summary": summaries,
             }
             paired_passed = all(result["summary"] for result in summaries.values())
+        # 先完成轮换预热和测量，避免旧版刚启动就直接计入并发首批。
+        if args.concurrency and outcomes["PASS"] == len(queries) and paired_passed:
+            targets = [("native", native_endpoint, native_pids, native_ports)]
+            if args.java_concurrency:
+                targets.append(("java", java_endpoint, java_pids, None))
+            if args.baseline_threads:
+                targets.append(("baseline", baseline_endpoint, baseline_pids, baseline_worker_ports))
+            concurrent_passed = True
+            for topology, endpoint, pids, ports in targets:
+                load = concurrent_queries(endpoint, pids, queries, root, args.concurrency, args.concurrent_rounds,
+                                          topology=topology, ports=ports)
+                identity["concurrent" if topology == "native" else topology + "_concurrent"] = load
+                if load["counts"] != {"PASS": sum(args.concurrency) * args.concurrent_rounds} or load["post_load"] != "PASS":
+                    concurrent_passed = False
+        elif args.concurrency:
+            identity["concurrent"] = {"status": "SKIPPED_BY_GATE"}
         probe_results = run_probes(java_endpoint, native_endpoint, fixture, root, args.capture_fragments,
                                    args.probe_timeout_seconds)
         write_json(root / "probes.json", probe_results)

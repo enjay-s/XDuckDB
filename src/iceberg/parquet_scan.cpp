@@ -716,11 +716,16 @@ std::optional<ProjectedRows> ParquetScan::next_columns(std::size_t byte_limit)
             break;
         }
         bytes += required;
-        for (std::size_t index = 0; index < channels.size(); ++index) {
-            const auto& channel = channels[index];
-            const bool valid = !channel.validity || duckdb_validity_row_is_valid(channel.validity, row);
-            std::visit([&](auto& column) {
-                using Column = std::decay_t<decltype(column)>;
+    }
+    const auto count = state_->next_row - start;
+    // 按列分派一次并预留整批容量。先完成字节预算检查，避免跨越当前 chunk 的视图生命周期。
+    for (std::size_t index = 0; index < channels.size(); ++index) {
+        const auto& channel = channels[index];
+        std::visit([&](auto& column) {
+            using Column = std::decay_t<decltype(column)>;
+            column.reserve(count);
+            for (auto row = start; row < state_->next_row; ++row) {
+                const bool valid = !channel.validity || duckdb_validity_row_is_valid(channel.validity, row);
                 if (!valid) {
                     column.emplace_back(std::nullopt);
                 } else if constexpr (std::is_same_v<Column, protocol::VarcharColumn>) {
@@ -747,10 +752,9 @@ std::optional<ProjectedRows> ParquetScan::next_columns(std::size_t byte_limit)
                         default: throw std::invalid_argument("Unsupported fixed-width DuckDB projection");
                     }
                 }
-            }, output[index]);
-        }
+            }
+        }, output[index]);
     }
-    const auto count = state_->next_row - start;
     input_metrics_.processed_rows += count;
     input_metrics_.processed_bytes += projection_page_bytes(output, count);
     return ProjectedRows{std::move(output), count};

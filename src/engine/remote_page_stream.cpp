@@ -89,11 +89,20 @@ struct RemotePageStream::State {
         const auto chunk_started = Clock::now();
         auto remaining = protocol::result_buffer_bytes;
         const auto capacity = std::min<std::size_t>(output.GetCapacity(), row_count - position);
+        // 固定宽度列的预算与 NULL 无关，按首行一次计算整批容量。
+        const bool variable = std::any_of(columns.begin(), columns.end(), [](const auto& column) {
+            return std::holds_alternative<protocol::VarcharColumn>(column);
+        });
         std::size_t count = 0;
-        for (; count < capacity; ++count) {
-            const auto bytes = protocol::projection_row_bytes(columns, position + count);
-            if (bytes > remaining) break;
-            remaining -= bytes;
+        if (!variable) {
+            const auto width = protocol::projection_row_bytes(columns, position);
+            if (width) count = std::min(capacity, remaining / width);
+        } else {
+            for (; count < capacity; ++count) {
+                const auto bytes = protocol::projection_row_bytes(columns, position + count);
+                if (bytes > remaining) break;
+                remaining -= bytes;
+            }
         }
         if (count == 0) {
             throw duckdb::OutOfMemoryException("Trino RemoteSource row exceeds the vector byte budget");

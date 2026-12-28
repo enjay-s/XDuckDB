@@ -168,6 +168,8 @@ Runner 在关闭测试服务前把逐表快照、预期快照 ID 和读回 Query
 
 加上 `--baseline-worker /path/to/previous/xduckdb-local-worker`，同一轮可对比 Java、旧 XDuckDB 和当前候选。三套拓扑共享 Iceberg 快照，按轮次轮换执行顺序。`--cpus` 依次绑定 Coordinator、客户端、两台 Worker 的逻辑 CPU。`--compare-query` 选出要重复测量的查询，默认每条预热一次、测量三次。`paired.jsonl` 记录每次的 Coordinator 耗时、客户端耗时、Worker 进程 CPU、结果校验和及 Task 落点。有任何一轮未通过结果或路由检查，该查询保留原始样本并跳过性能汇总。
 
+指定旧版 Worker 时，先完成配对预热和测量，再运行并发，避免旧版冷启动计入首批。加上 `--java-concurrency` 可给 Java Worker 重放相同的并发批次，并单独检查数据节点、结果和负载后恢复。逐请求结果见 `java-concurrent.jsonl`，批次耗时和 Worker CPU 见 `identity.json` 的 `java_concurrent`。例如 `--cpus 4 5 6 8 --worker-extra-cpus 7 9` 将 Coordinator 和客户端分别绑定到 4 和 5，三套拓扑中的 Worker A 使用 6、7，Worker B 使用 8、9。绑核限制可使用的逻辑核，不保证宿主机上其他进程不会占用这些核。
+
 使用 `--query q09 --query q13 --query q18 --query q21 --concurrency 2 --concurrency 4 --concurrent-rounds 2` 验证并发执行。串行结果和路由通过后，Runner 从同一快照按批同时提交查询，逐条使用已保存的 Java 结果对账，并检查全部数据 Stage 的 Native Task 终态。`concurrent.jsonl` 记录逐查询结果摘要、落点及错误，`post-load.json` 检查并发后提交的新查询，`identity.json` 记录各批运行墙钟、Worker CPU 和进程生命周期 RSS 峰值。任何一条失败都会使 Runner 退出 `1`。
 
 扩大数据规模时可用 `--source-schema sf10`，并通过 `--java-worker-heap-mib`、`--fixture-timeout-seconds` 和 `--probe-timeout-seconds` 分别设置 Java Worker 堆、造数和探针时限。`--java-spill` 为 Java 对照开启本地溢写。Q1–Q22 的查询时限为 180 秒。两个全量投影探针逐页写入运行目录的临时文件，用 GNU `sort` 保留重复行并精确对账。全排序探针按结果顺序逐字节对比。两类探针都校验列类型、快照记录数和 Native 路由，比较结束后清理临时文件。

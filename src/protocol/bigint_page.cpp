@@ -23,9 +23,13 @@ constexpr std::uint64_t no_checksum = 0x0123456789abcdef;
 // output 是调用方拥有的 Page/Block body；width 必须与编码和列 C++ 类型一致。
 void append(std::string& output, std::uint64_t value, unsigned width)
 {
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+    output.append(reinterpret_cast<const char*>(&value), width);
+#else
     for (unsigned byte = 0; byte < width; ++byte) {
         output += static_cast<char>((value >> (byte * 8)) & 0xff);
     }
+#endif
 }
 
 // 从当前读取位置精确取走 size 字节；返回视图仍借用输入缓冲区。
@@ -71,6 +75,13 @@ std::uint64_t pages_checksum(std::string_view serialized_pages, bool enabled)
 template <typename Column>
 bool append_validity(std::string& body, const Column& values, std::size_t& valid_count)
 {
+    // 全有效列省去位图分配和逐位写入。
+    if (std::all_of(values.begin(), values.end(), [](const auto& value) { return value.has_value(); })) {
+        valid_count = values.size();
+        append(body, valid_count, 4);
+        append(body, 0, 1);
+        return false;
+    }
     std::vector<std::uint64_t> validity((values.size() + 63) / 64);
     for (std::size_t i = 0; i < values.size(); ++i) {
         if (values[i]) {
