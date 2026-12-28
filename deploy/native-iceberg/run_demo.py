@@ -443,11 +443,15 @@ def main():
             fixture = make_fixture(java_endpoint, source_schema)
             write_json(root / "fixture.json", fixture)
             stage = "run TPC-H cases"
-            outcomes = run_cases(java_endpoint, native_endpoint, queries, root)
+            # Compose 的 Java 参考端由唯一的 Coordinator 执行数据片段，节点 ID 随容器生成。
+            _, nodes = execute(java_endpoint, "SELECT node_id, coordinator FROM system.runtime.nodes WHERE state = 'active'")
+            if len(nodes) != 1 or nodes[0][1] is not True or not nodes[0][0] or nodes[0][0] in NATIVE_WORKERS:
+                raise RuntimeError("Expected one active Java reference coordinator")
+            outcomes = run_cases(java_endpoint, native_endpoint, queries, root, java_nodes={nodes[0][0]})
             stage = "verify TPC-H snapshot readback"
             verify_fixture(java_endpoint, fixture, evidence_path=root / "snapshot-readback.json")
             result["tpch"] = {
-                "trino_commit": TRINO_484, "scale": scale, "counts": dict(outcomes),
+                "trino_commit": TRINO_484, "scale": scale, "java_node": nodes[0][0], "counts": dict(outcomes),
                 "sha256": {name: sha256(root / name)
                            for name in ("fixture.json", "cases.jsonl", "snapshot-readback.json")},
             }

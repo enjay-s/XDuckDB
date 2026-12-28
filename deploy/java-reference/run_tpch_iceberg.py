@@ -235,7 +235,7 @@ def verify_fixture(endpoint, fixture, *, evidence_path=None):
 def check_execution(result, expected_nodes):
     """要求所有数据 Stage 完成且每个 Task 都落在指定的 Worker 集合。"""
     if result["state"] != "FINISHED":
-        return "FAIL_JAVA_BASELINE" if expected_nodes == JAVA_NODES else "FAIL_NATIVE"
+        return "FAIL_NATIVE" if expected_nodes == NATIVE_NODES else "FAIL_JAVA_BASELINE"
     if not result["final_query_info"]:
         return "FAIL_EVIDENCE"
     stages = [stage for stage in result["stages"] if not stage["coordinator_only"]]
@@ -495,7 +495,7 @@ def pipeline_readback(native, ports, modes, join_fragments, join_aggregation_fra
     return evidence
 
 
-def run_cases(java_endpoint, native_endpoint, queries, root, *, capture_fragments=False,
+def run_cases(java_endpoint, native_endpoint, queries, root, *, java_nodes=JAVA_NODES, capture_fragments=False,
               required_scan_aggregation=(), required_final_aggregation=(), required_join_pipeline=(),
               required_join_aggregation=(), required_join_input_aggregation=(), native_ports=None,
               capture_task_timing=False, capture_exchange_timing=False):
@@ -524,7 +524,7 @@ def run_cases(java_endpoint, native_endpoint, queries, root, *, capture_fragment
                 outcomes["FAIL_CLIENT_TIMEOUT"] += 1
                 continue
             java, native = results["java"], results["native"]
-            status = check_execution(java, JAVA_NODES)
+            status = check_execution(java, java_nodes)
             if status == "PASS":
                 status = compare(java, native)
             modes = [mode for mode, selected in (("scan", required_scan_aggregation),

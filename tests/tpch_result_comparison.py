@@ -425,6 +425,17 @@ class ProbeComparisonTest(unittest.TestCase):
                 "stages": [{"id": "s", "state": "FINISHED", "coordinator_only": False}],
                 "tasks": [{"stage": "s", "node": "java-a", "state": "FINISHED"}]}
 
+    def test_single_java_coordinator_route_is_scoped_to_compose(self):
+        java = self.java_result()
+        java["tasks"][0]["node"] = "compose-reference"
+        native = self.java_result()
+        native["tasks"][0]["node"] = "native-b"
+        for nodes, status in (({"compose-reference"}, "PASS"), (tpch.JAVA_NODES, "FAIL_ROUTE")):
+            with self.subTest(nodes=nodes), TemporaryDirectory() as folder, \
+                    patch.object(tpch, "run_sql", side_effect=[java, native]):
+                outcomes = tpch.run_cases("java", "native", [("q01", "", "SELECT 1")], Path(folder), java_nodes=nodes)
+                self.assertEqual(outcomes, {status: 1})
+
     def test_java_concurrency_checks_route_rows_and_recovery(self):
         reference = self.java_result()
         for node, rows, status in (("java-b", [[1]], "PASS"), ("native-a", [[1]], "FAIL_ROUTE"),
