@@ -11,6 +11,7 @@
 #include "task/resource_limit.hpp"
 #include "task/split_queue.hpp"
 #include "task/scan_task.hpp"
+#include "engine/decimal.hpp"
 #include "engine/expression_evaluator.hpp"
 
 #include "duckdb.h"
@@ -1327,6 +1328,77 @@ void final_aggregation_pipeline(duckdb_connection connection)
     query(connection, "SET threads = 1");
 }
 
+void broadcast_scan_filter(duckdb_connection connection)
+{
+    using namespace xduckdb::protocol;
+    using namespace xduckdb::plan;
+    using namespace xduckdb::task;
+    using xduckdb::engine::QueryPipeline;
+    using xduckdb::iceberg::ColumnType;
+    const auto bigint = BlockType::long_array;
+    BigintScanPlan fragment;
+    fragment.columns = {{17, ColumnType::bigint}, {18, ColumnType::bigint}};
+    fragment.joins = {{{"probe", "", 2, {0}, {bigint, bigint}},
+                       {"build", "2", 1, {0}, {bigint}, false, true}, {0, 1}}};
+    auto& group = fragment.upstream_aggregation.emplace();
+    group.input_layout = {bigint, bigint};
+    group.partial = true;
+    group.keys = {bigint};
+    group.key_channels = {1};
+    group.aggregates = {{GroupedAggregationPlan::Aggregate::Kind::count, std::nullopt, 0}};
+    group.outputs = {{bigint, 0, {}}, {bigint, 1, {}}};
+    const auto bound = JoinPipelinePlan::bind(fragment, true);
+    require(bound && bound->probe_key == 1, "Broadcast key must map through the PARTIAL group projection");
+    fragment.joins.front().kind = BigintJoinPlan::Kind::left;
+    const auto outer = JoinPipelinePlan::bind(fragment, true);
+    require(!outer || !outer->probe_key, "An outer join must preserve unmatched probe rows");
+
+    query(connection, "SET threads = 2");
+    for (const int count : {0, 4, 258}) {
+        xduckdb::engine::RemotePageStream source(connection, {bigint}, 0, true, 0);
+        QueryPipeline pipe(connection, "SELECT count(*) FROM xduckdb_remote_pages(0)");
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        while (!source.waiting() && std::chrono::steady_clock::now() < deadline) {
+            pipe.step();
+            std::this_thread::yield();
+        }
+        require(source.waiting(), "Broadcast input did not request pages");
+        if (count) {
+            BigintColumn first(count / 2, 7);
+            first[0] = std::nullopt;
+            const BigintColumn second(count / 2, -2);
+            source.push(frame_serialized_pages({encode_projection({first}, first.size()),
+                                                encode_projection({second}, second.size())}), 2);
+        }
+        require(!source.completed_broadcast_keys(), "A partial broadcast cannot exclude probe keys");
+        source.finish();
+        bool finished = false;
+        int outputs = 0;
+        while (!finished && std::chrono::steady_clock::now() < deadline) {
+            const auto state = pipe.step();
+            if (state == QueryPipeline::Status::output) {
+                const auto result = pipe.output({bigint});
+                require(std::get<BigintColumn>(result.columns.at(0)) == BigintColumn{count},
+                        "Broadcast collection changed the aggregate input");
+                ++outputs;
+            }
+            finished = state == QueryPipeline::Status::finished;
+            std::this_thread::yield();
+        }
+        require(finished && outputs == 1, "Broadcast collection did not terminate");
+        auto keys = source.completed_broadcast_keys();
+        if (count > 256) {
+            require(!keys, "An oversized broadcast must discard all collected keys");
+        } else {
+            require(keys.has_value(), "A fully consumed small broadcast lost its keys");
+            std::sort(keys->begin(), keys->end());
+            require(count ? *keys == std::vector<std::int64_t>{-2, -2, 7} : keys->empty(),
+                    "Broadcast collection lost keys or included NULL");
+        }
+    }
+    query(connection, "SET threads = 1");
+}
+
 void streaming_join_with_final_having(duckdb_connection connection)
 {
     using namespace xduckdb::protocol;
@@ -1504,6 +1576,24 @@ void scan_aggregation_pipeline(duckdb_connection connection)
                       "(FORMAT parquet, FIELD_IDS {f: 2147483546, p: 2147483545})");
     split.position_deletes.push_back({deletes.string(), std::filesystem::file_size(deletes), 1});
     read(split, 1);
+    {
+        BigintScanPlan filtered;
+        filtered.columns = input.columns;
+        const Int128 day{0, static_cast<std::uint64_t>(duckdb_to_date({1998, 12, 1}).days)};
+        filtered.scan_constraints = {{2, false, {{day, day, true, true}}},
+                                     {1, true, {{std::string("a"), std::string("a"), true, true}}}};
+        filtered.scan_filter = ScalarExpression{Op::in, 0, {}, 0, {
+            {Op::input, 1}, {Op::constant, 0, std::string("a")},
+            {Op::constant, 0, std::string("a\0'", 3)}, {Op::constant}}};
+        const auto bound = bind_parquet_filter(filtered);
+        require(bound.has_value(), "Date and bytewise IN predicates did not bind");
+        xduckdb::iceberg::ParquetScan scan(connection, split, filtered.columns, {}, {}, {}, &*bound);
+        const auto rows = scan.next_columns(4096);
+        require(rows && rows->count == 1 && !scan.next_columns(4096) && scan.input_metrics().selected_rows == 5,
+                "Parquet filters must preserve delete positions, NULL semantics and split accounting");
+        filtered.scan_filter->operation = Op::like;
+        require(!bind_parquet_filter(filtered), "Unsupported predicates must retain the original scan path");
+    }
     {
         ScanAggregationPipeline abandoned(connection, split, input, {}, *plan);
         abandoned.step();
@@ -2071,6 +2161,18 @@ void scalar_like_and_decimal_division()
     }
     const Int128 large{5421010862427522170LL, 687399551400673279ULL};
     divide.left_shift = 6;
+    {
+        using namespace xduckdb::engine::decimal;
+        const auto limit = bits(large) + 1;
+        require(fits_decimal(large, 38) && fits_decimal(from_bits(1 - limit), 38) &&
+                    !fits_decimal(from_bits(limit), 38) && !fits_decimal(from_bits(0 - limit), 38),
+                "DECIMAL precision must enforce both signed boundaries");
+        try {
+            fits_decimal(large, 39);
+            throw std::runtime_error("An invalid precision indexed the decimal power table");
+        } catch (const std::overflow_error&) {
+        }
+    }
     const ProjectionPage wide{Int128Column{large}, Int128Column{large}};
     require(narrow_numeric(evaluate_numeric(divide, wide, 0).value()) == 1000000,
             "DECIMAL dividend scaling must retain a result even when the intermediate exceeds 128 bits");
@@ -2438,6 +2540,20 @@ void independent_remote_retry(duckdb_connection connection)
     consumer.cancel();
     require(consumer.state() == ScanState::canceled && consumer.retained_page_bytes() == 0,
             "Cancel must release the deferred producer and retained pages");
+
+    const auto poll = [](const RemoteSplit& split, std::uint64_t, std::string_view) -> RemoteFetch {
+        if (split.producer == "fixture.1.0.0") std::this_thread::sleep_for(std::chrono::milliseconds(35));
+        return {RemotePage{"17", 0, false, {}}, {}};
+    };
+    xduckdb::task::ScanTask delayed(connection, "lake:normal:example", ".", update, 2048, "fixture.0.0.0", poll);
+    for (int i = 0; i < 2; ++i) {
+        require(delayed.step() == ScanState::ready_for_remote, "Expected a producer to poll");
+        delayed.fetch_remote_page(lock);
+        require(delayed.step() == ScanState::running, "Empty long poll must keep the task running");
+    }
+    require(delayed.remote_retry_delay() == std::chrono::milliseconds::zero(),
+            "A completed long poll must count towards the retry interval");
+    delayed.cancel();
 }
 
 }
@@ -2631,6 +2747,7 @@ int main(int argc, char** argv)
         nullable_field_evolution(connection);
         scan_aggregation_pipeline(connection);
         final_aggregation_pipeline(connection);
+        broadcast_scan_filter(connection);
         streaming_join(connection);
         join_planning_settings(connection);
         streaming_join_aggregation(connection);

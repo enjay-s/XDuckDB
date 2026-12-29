@@ -372,6 +372,7 @@ private:
     std::unique_ptr<ScanConnection> scan_connection_;
     std::unique_ptr<iceberg::ParquetScan> scan_;
     std::optional<ScanAggregationPlan> scan_aggregation_plan_;
+    std::optional<iceberg::ParquetQuery> parquet_filter_;
     std::unique_ptr<ScanAggregationPipeline> scan_aggregation_;
     std::uint64_t scan_aggregation_splits_ = 0;
     std::optional<FinalAggregationPlan> final_aggregation_plan_;

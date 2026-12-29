@@ -35,14 +35,16 @@ Wide signed_value(Int128 value)
 
 namespace {
 
-// 返回 10^precision；precision 最大为 38，结果可放入无符号 128 位。
+// 高基数 FINAL 聚合会逐组检查精度，复用编译期算好的 10^0 到 10^38。
 UnsignedWide power_of_ten(std::uint8_t precision)
 {
-    UnsignedWide value = 1;
-    for (unsigned index = 0; index < precision; ++index) {
-        value *= 10;
-    }
-    return value;
+    static constexpr auto powers = [] {
+        std::array<UnsignedWide, 39> values{1};
+        for (std::size_t i = 1; i < values.size(); ++i) values[i] = values[i - 1] * 10;
+        return values;
+    }();
+    if (precision >= powers.size()) throw std::overflow_error("Trino DECIMAL precision exceeds 38");
+    return powers[precision];
 }
 
 // 返回有符号 128 位整数的绝对值；最小负数由无符号取负处理。

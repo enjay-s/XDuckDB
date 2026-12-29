@@ -3,7 +3,12 @@
 #include "duckdb.h"
 #include "iceberg/parquet_scan.hpp"
 
+#include <string_view>
+
 namespace xduckdb::iceberg {
+
+// 按原始字节编码受控 BLOB 字面量，支持引号、零字节和空串。
+std::string binary_literal(std::string_view value);
 
 // 可嵌入 DuckDB SQL 的 Parquet 查询片段。select 是投影表达式，suffix 包含文件和删除约束。
 // 两个字段都由绑定层生成并复制；调用方不得把未校验的外部字符串直接拼入 SQL。

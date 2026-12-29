@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <chrono>
 #include <functional>
+#include <optional>
 
 namespace xduckdb::engine {
 
@@ -50,7 +51,9 @@ public:
     // 同一连接上的 register_function 和对象构造必须先于 DuckDB pipeline 创建；
     // push()/finish() 可由取页线程调用，但 push 新 body 与 DuckDB step 的状态切换由 State 锁协调。
     RemotePageStream(duckdb_connection connection, std::vector<protocol::BlockType> layout, std::size_t channel = 0,
-                     bool parallel = false);
+                     bool parallel = false, std::optional<std::size_t> broadcast_key = {});
+    // 只在所有生产者结束且页已读完后发布完整的小广播键集。未就绪和超限均返回空 optional。
+    std::optional<std::vector<std::int64_t>> completed_broadcast_keys() const;
     // 从 DuckDB 连接状态移除通道并释放当前响应体；不得在 DuckDB 执行该通道时析构。
     ~RemotePageStream();
     RemotePageStream(const RemotePageStream&) = delete;

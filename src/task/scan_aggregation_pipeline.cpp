@@ -221,6 +221,19 @@ public:
         if (expression.operation == Op::input && columns_.at(expression.channel).type == ColumnType::boolean) {
             return engine::column_name(expression.channel);
         }
+        if (expression.operation == Op::in && args.size() >= 2 && args.front().operation == Op::input) {
+            const auto channel = args.front().channel;
+            const auto input = column(channel);
+            if (!input) return std::nullopt;
+            std::string values;
+            for (std::size_t i = 1; i < args.size(); ++i) {
+                if (args[i].operation != Op::constant) return std::nullopt;
+                const auto value = constant(args[i].constant, columns_.at(channel).type);
+                if (!value) return std::nullopt;
+                append_item(values, *value);
+            }
+            return *input + " IN (" + values + ')';
+        }
         const auto op = expression.operation;
         if (op != Op::equal && op != Op::less && op != Op::less_equal) return std::nullopt;
         const auto lhs = comparable(args.at(0), args.at(1));
@@ -235,16 +248,24 @@ public:
         if (!input) return std::nullopt;
         std::string alternatives = domain.null_allowed ? *input + " IS NULL" : "FALSE";
         for (const auto& range : domain.ranges) {
-            std::string condition = *input + " IS NOT NULL";
-            if (!std::holds_alternative<std::monostate>(range.lower)) {
-                const auto bound = constant(range.lower, columns_[domain.channel].type);
-                if (!bound) return std::nullopt;
-                condition += " AND " + *input + (range.include_lower ? " >= " : " > ") + *bound;
-            }
-            if (!std::holds_alternative<std::monostate>(range.upper)) {
-                const auto bound = constant(range.upper, columns_[domain.channel].type);
-                if (!bound) return std::nullopt;
-                condition += " AND " + *input + (range.include_upper ? " <= " : " < ") + *bound;
+            const auto type = columns_[domain.channel].type;
+            const auto lower = constant(range.lower, type);
+            const auto upper = constant(range.upper, type);
+            if (!lower || !upper) return std::nullopt;
+            std::string condition;
+            // 有界比较的 NULL 在 WHERE 自然被排除。单点区间只比较一次。
+            const bool has_lower = !std::holds_alternative<std::monostate>(range.lower);
+            const bool has_upper = !std::holds_alternative<std::monostate>(range.upper);
+            if (!has_lower && !has_upper) {
+                condition = *input + " IS NOT NULL";
+            } else if (range.include_lower && range.include_upper && lower == upper) {
+                condition = *input + " = " + *lower;
+            } else {
+                if (has_lower) condition = *input + (range.include_lower ? " >= " : " > ") + *lower;
+                if (has_upper) {
+                    if (!condition.empty()) condition += " AND ";
+                    condition += *input + (range.include_upper ? " <= " : " < ") + *upper;
+                }
             }
             alternatives += " OR (" + condition + ')';
         }
@@ -256,7 +277,11 @@ private:
     {
         const auto name = engine::column_name(channel);
         const auto type = columns_.at(channel).type;
-        if (type == ColumnType::varchar) return std::nullopt;
+        // Trino 按字节比较字符串。Parquet 是 VARCHAR，远端聚合输入仍走原有绑定路径。
+        if (type == ColumnType::varchar) {
+            if (!parquet_) return std::nullopt;
+            return "encode(" + name + ')';
+        }
         if (type == ColumnType::date || type == ColumnType::boolean) return name;
         return numeric(ScalarExpression{Op::input, channel})->sql;
     }
@@ -264,6 +289,11 @@ private:
     std::optional<std::string> constant(const ExpressionConstant& value, ColumnType type) const
     {
         if (std::holds_alternative<std::monostate>(value)) return "NULL";
+        if (type == ColumnType::varchar) {
+            const auto* text = std::get_if<std::string>(&value);
+            if (!text || !parquet_) return std::nullopt;
+            return iceberg::binary_literal(*text);
+        }
         const auto* number = std::get_if<Int128>(&value);
         if (!number) return std::nullopt;
         if (type == ColumnType::boolean) return number->low == 0 ? "FALSE" : "TRUE";
@@ -286,6 +316,24 @@ private:
     const std::vector<iceberg::ColumnProjection>& columns_;
     bool parquet_;
 };
+
+// 只处理无副作用的直接比较，不能拆开的表达式整组回退，避免改变异常和 NULL 语义。
+std::optional<std::string> bind_filter(const ExpressionBinder& binder, const std::vector<ScanDomain>& domains,
+                                       const std::optional<ScalarExpression>& filter)
+{
+    std::string sql = " WHERE TRUE";
+    for (const auto& domain : domains) {
+        const auto predicate = binder.domain(domain);
+        if (!predicate) return std::nullopt;
+        sql += " AND " + *predicate;
+    }
+    if (filter) {
+        const auto predicate = binder.predicate(*filter);
+        if (!predicate) return std::nullopt;
+        sql += " AND (" + *predicate + ')';
+    }
+    return sql;
+}
 
 // 为可下推聚合选择 DuckDB 分组键表达式。VARCHAR 在 Parquet 路径使用 encode 保持字节比较，不支持的类型返回 nullopt。
 std::optional<std::string> group_key(const iceberg::ColumnProjection& column, std::size_t channel, bool parquet)
@@ -363,6 +411,24 @@ void register_scan_aggregation_functions(duckdb_connection connection)
     register_sum<true>(connection, "xduckdb_partial_avg");
 }
 
+// 过滤放在 Iceberg 行组、分区及位置删除约束的外层，不改变 split 归属或投影通道。
+std::optional<iceberg::ParquetQuery> bind_parquet_filter(const BigintScanPlan& plan)
+{
+    if (plan.columns.empty()) return std::nullopt;
+    const auto bind = [&](const auto& domains, const auto& filter) -> std::optional<iceberg::ParquetQuery> {
+        if (domains.empty() && !filter) return std::nullopt;
+        const auto where = bind_filter(ExpressionBinder(plan.columns, true), domains, filter);
+        if (!where) return std::nullopt;
+        return iceberg::ParquetQuery{"SELECT *", *where};
+    };
+    if (plan.decimal_partial) return bind(plan.decimal_partial->constraints, plan.decimal_partial->filter);
+    if (plan.grouped_aggregation && plan.grouped_aggregation->partial && plan.joins.empty() &&
+        plan.remote_fragment.empty() && !plan.upstream_aggregation && !plan.finalize_local_aggregation) {
+        return bind(plan.grouped_aggregation->constraints, plan.grouped_aggregation->filter);
+    }
+    return bind(plan.scan_constraints, plan.scan_filter);
+}
+
 static std::optional<ScanAggregationPlan> bind_partial(const GroupedAggregationPlan& group,
     const std::vector<iceberg::ColumnProjection>& columns, bool parquet)
 {
@@ -405,18 +471,9 @@ static std::optional<ScanAggregationPlan> bind_partial(const GroupedAggregationP
     }
     if (output.empty()) return std::nullopt;
     result.query.select = "SELECT " + output;
-    std::string filter = " WHERE TRUE";
-    for (const auto& domain : group.constraints) {
-        const auto predicate = expression.domain(domain);
-        if (!predicate) return std::nullopt;
-        filter += " AND " + *predicate;
-    }
-    if (group.filter) {
-        const auto predicate = expression.predicate(*group.filter);
-        if (!predicate) return std::nullopt;
-        filter += " AND (" + *predicate + ')';
-    }
-    result.query.suffix = filter + " GROUP BY " + keys;
+    const auto filter = bind_filter(expression, group.constraints, group.filter);
+    if (!filter) return std::nullopt;
+    result.query.suffix = *filter + " GROUP BY " + keys;
     return result;
 }
 

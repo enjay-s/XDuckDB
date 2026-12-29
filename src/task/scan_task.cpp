@@ -257,6 +257,7 @@ ScanTask::ScanTask(_duckdb_connection* connection, std::string catalog_id, std::
     }
     if (scan_aggregation) {
         scan_aggregation_plan_ = ScanAggregationPlan::bind(plan_);
+        if (!scan_aggregation_plan_) parquet_filter_ = bind_parquet_filter(plan_);
     }
     if (final_aggregation) {
         final_aggregation_plan_ = FinalAggregationPlan::bind(plan_);
@@ -600,7 +601,8 @@ ScanTask::RemoteResponse ScanTask::fetch_input(std::deque<RemoteInput>::iterator
     result.input = std::move(*input);
     remotes_.erase(input);
     ++timing_.fetch_attempts;
-    started = Clock::now();
+    const auto request_start = Clock::now();
+    started = request_start;
     if (result.input.timing_index) {
         auto& timing = timing_.inputs[*result.input.timing_index];
         if (!timing.first_request) timing.first_request = started;
@@ -612,6 +614,10 @@ ScanTask::RemoteResponse ScanTask::fetch_input(std::deque<RemoteInput>::iterator
         result.failure = std::current_exception();
     }
     result.fetched_at = Clock::now();
+    // 成功空页的长轮询已消耗部分间隔，按两次 GET 的起点限速。传输失败仍从失败后退避。
+    if (result.fetch.page && !result.fetch.page->complete && result.fetch.page->body.empty()) {
+        result.input.retry_at = request_start + remote_retry_interval;
+    }
     state_lock.lock();
     return result;
 }
@@ -662,7 +668,6 @@ void ScanTask::prefetch_remote_page(std::unique_lock<std::mutex>& state_lock)
         ++timing_.fetch_empty;
         result.input.instance = page->instance;
         result.input.transport_failure_since.reset();
-        result.input.retry_at = Clock::now() + remote_retry_interval;
         prefetch_retry_at_ = result.input.retry_at;
         remotes_.push_back(std::move(result.input));
     } else {
@@ -704,7 +709,7 @@ ScanState ScanTask::consume_remote()
                 throw std::runtime_error(exchange_timeout_);
             }
         }
-        input.retry_at = Clock::now() + remote_retry_interval;
+        if (!response) input.retry_at = Clock::now() + remote_retry_interval;
         remotes_.push_back(std::move(input));
         return ScanState::running;
     }
@@ -880,6 +885,14 @@ iceberg::ProjectedRows ScanTask::filter_rows(const iceberg::ProjectedRows& rows,
 
 iceberg::ProjectedRows ScanTask::filter_scan(const iceberg::ProjectedRows& rows) const
 {
+    // 绑定成功表示整组扫描谓词已执行。仍按计划投影，允许重复列和重排。
+    if (parquet_filter_) {
+        if (plan_.scan_output.empty()) return rows;
+        protocol::ProjectionPage output;
+        output.reserve(plan_.scan_output.size());
+        for (const auto channel : plan_.scan_output) output.push_back(rows.columns.at(channel));
+        return {std::move(output), rows.count};
+    }
     return filter_rows(rows, plan_.scan_filter, plan_.scan_constraints, plan_.scan_output);
 }
 
@@ -1190,7 +1203,23 @@ void ScanTask::open_scan(iceberg::Split split, std::int64_t weight)
         return;
     }
     const ScopedElapsed elapsed{timing_.parquet};
-    scan_ = std::make_unique<iceberg::ParquetScan>(connection, split, plan_.columns, plan_.predicate, partitions, plan_.like);
+    // 仅在广播已封口后为后续 split 添加必要条件，不等待、不重放。原 Join 仍处理重复键和剩余谓词。
+    if (!parquet_filter_ && join_pipeline_ && join_pipeline_plan_->probe_key) {
+        if (const auto keys = join_pipeline_->source(1).completed_broadcast_keys()) {
+            std::string predicate = " WHERE FALSE";
+            if (!keys->empty()) {
+                predicate = " WHERE " + engine::column_name(*join_pipeline_plan_->probe_key) + " IN (";
+                for (std::size_t i = 0; i < keys->size(); ++i) {
+                    if (i) predicate += ", ";
+                    predicate += std::to_string((*keys)[i]);
+                }
+                predicate += ')';
+            }
+            parquet_filter_ = iceberg::ParquetQuery{"SELECT *", std::move(predicate)};
+        }
+    }
+    scan_ = std::make_unique<iceberg::ParquetScan>(connection, split, plan_.columns, plan_.predicate, partitions,
+                                                  plan_.like, parquet_filter_ ? &*parquet_filter_ : nullptr);
     active_local_weight_ = weight;
 }
 
@@ -1259,7 +1288,10 @@ ScanState ScanTask::step_join_pipeline()
             broadcast_connection_ ? broadcast_connection_->handle : connection_, plan);
     }
     bool waiting_for_split = false;
-    for (std::size_t channel = 0; channel < join_pipeline_plan_->sources.size(); ++channel) {
+    // 小广播和本地扫描同时请求输入时，优先交付已就绪的广播，尽早封口。未请求广播时照常扫本地。
+    const auto channels = join_pipeline_plan_->sources.size();
+    for (std::size_t index = 0; index < channels; ++index) {
+        const auto channel = join_pipeline_plan_->probe_key ? channels - index - 1 : index;
         if (join_pipeline_plan_->materializes(channel)) continue;
         auto& stream = join_pipeline_->source(channel);
         if (!stream.waiting()) continue;
@@ -1280,7 +1312,7 @@ ScanState ScanTask::step_join_pipeline()
             }
             if (scan_) {
                 if (auto rows = read_scan_columns(protocol::result_buffer_bytes)) {
-                    if (plan_.scan_filter || !plan_.scan_constraints.empty() || !plan_.scan_output.empty()) {
+                    if (!plan_.scan_output.empty() || (!parquet_filter_ && (plan_.scan_filter || !plan_.scan_constraints.empty()))) {
                         rows = filter_scan(*rows);
                     }
                     if (rows->count != 0) stream.push(std::move(*rows));

@@ -12,6 +12,8 @@ struct _duckdb_connection;
 
 namespace xduckdb::iceberg {
 
+struct ParquetQuery;
+
 using BigintRows = std::vector<std::optional<std::int64_t>>;
 
 // 已编码为连续字节的投影批次，rows 是该批次的公共行数。
@@ -44,11 +46,12 @@ struct ProjectedRows {
 class ParquetScan {
 public:
     // 打开一个 split 的 Parquet 行组并按列投影、谓词、分区值和 LIKE 约束构造扫描。
+    // filter 只接受绑定层生成的过滤查询，构造期间使用，不保留指针。
     // connection 必须在扫描对象生命周期内有效；调用方负责串行使用该连接。
     ParquetScan(_duckdb_connection* connection, const Split& split, const std::vector<ColumnProjection>& columns,
                 std::optional<ColumnComparison> predicate = {},
                 const std::unordered_map<std::int32_t, protocol::Scalar>& partitions = {},
-                const std::optional<LikePredicate>& like = {});
+                const std::optional<LikePredicate>& like = {}, const ParquetQuery* filter = nullptr);
     // 关闭 Parquet 扫描并释放 DuckDB 读取状态；调用方必须保证没有批次仍被使用。
     ~ParquetScan();
     // 读取下一批 BIGINT 列。返回 nullopt 表示 split 已读完。

@@ -158,6 +158,29 @@ bool direct_group_keys(const GroupedAggregationPlan& group)
            std::none_of(group.key_expressions.begin(), group.key_expressions.end(), [](const auto& key) { return key; });
 }
 
+// INNER JOIN 只能命中广播中已有的非空键。沿直接分组键追溯到本地列，排除可能报错的计算表达式。
+std::optional<std::size_t> broadcast_probe_key(const BigintScanPlan& plan, const GroupedAggregationPlan& group)
+{
+    if (plan.joins.size() != 1) return std::nullopt;
+    const auto& join = plan.joins.front();
+    if (!join.right.broadcast || join.kind != BigintJoinPlan::Kind::inner ||
+        join.previous_output_on_right || join.null_aware_anti || join.left.keys.size() != 1 ||
+        join.right.keys.size() != 1 || !direct_group_keys(group) || group.filter || !group.constraints.empty() ||
+        join.left.keys.front() >= group.outputs.size() || join.right.keys.front() >= join.right.layout.size() ||
+        join.right.layout[join.right.keys.front()] != BlockType::long_array) return std::nullopt;
+    for (const auto& aggregate : group.aggregates) {
+        if (aggregate.input && aggregate.input->operation != ScalarExpression::Op::input) return std::nullopt;
+    }
+    const auto& output = group.outputs[join.left.keys.front()];
+    if (output.expression || output.channel >= group.keys.size() || output.channel >= group.key_channels.size() ||
+        output.type != BlockType::long_array) {
+        return std::nullopt;
+    }
+    const auto channel = group.key_channels[output.channel];
+    if (channel >= plan.columns.size() || plan.columns[channel].type != iceberg::ColumnType::bigint) return std::nullopt;
+    return channel;
+}
+
 // 为分组聚合生成 DISTINCT 投影 SQL，仅保留可直接映射的键和输出通道。
 std::optional<std::string> distinct_projection(const GroupedAggregationPlan& group, const std::vector<BlockType>& output,
                                                bool deduplicate = true)
@@ -567,6 +590,7 @@ std::optional<JoinPipelinePlan> JoinPipelinePlan::bind(const BigintScanPlan& pla
                 preceding = '(' + *select + " FROM " + relation + ')';
             } else if (const auto aggregate = bind_partial_scan_input(upstream, plan.columns, output_layout, relation)) {
                 preceding = *aggregate;
+                result.probe_key = broadcast_probe_key(plan, upstream);
             }
         } else if (final_aggregation && !upstream.partial && !first.fragment.empty()) {
             if (const auto aggregate = final_join_input(upstream, output_layout, source(first))) {
@@ -647,8 +671,10 @@ JoinPipeline::JoinPipeline(duckdb_connection connection, const JoinPipelinePlan&
     for (std::size_t channel = 0; channel < plan.sources.size(); ++channel) {
         if (!plan.materializes(channel)) {
             // Join 的流式输入无顺序要求。广播只接收一份数据，各 reader 分领不同 chunk。
+            std::optional<std::size_t> key;
+            if (channel == 1 && plan.probe_key) key = plan.sources[channel].keys.front();
             sources_[channel] = std::make_unique<engine::RemotePageStream>(
-                connection, plan.sources[channel].layout, channel, true);
+                connection, plan.sources[channel].layout, channel, true, key);
         }
     }
     pipeline_.emplace(connection, plan.sql, engine::QueryPipeline::Planning::preserve_join_order);

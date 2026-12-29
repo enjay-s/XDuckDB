@@ -160,11 +160,15 @@ Runner 在关闭测试服务前把逐表快照、预期快照 ID 和读回 Query
 
 在运行 Runner 或启动 Compose 前设置 `XDUCKDB_SCAN_AGGREGATION=true`，可启用 DuckDB 的扫描聚合 pipeline。Worker 根据 Fragment 绑定 Iceberg 扫描、过滤、整数或 DECIMAL 投影、分组 PARTIAL `SUM`、`AVG` 和 `COUNT`。其他 Fragment 继续使用已有的 XDuckDB 算子。设置 `XDUCKDB_SCAN_AGGREGATION=false` 可使用原有路径。进程对照可追加 `--require-scan-aggregation q01`，直接向负责扫描的 Worker 核对每个 Task 已完成的 split 数，并记录在 `cases.jsonl`。
 
+开启扫描聚合时，普通扫描也会尝试把整组值域和过滤条件交给 DuckDB。支持直接列比较、常量 `IN` 和按字节比较的 VARCHAR。遇到无法等价绑定的表达式，整组仍由 Worker 执行。行组边界、分区值和位置删除先按 Iceberg 规则绑定，物理输入仍按选中的行组统计。
+
 设置 `XDUCKDB_FINAL_AGGREGATION=true` 可在无序 `RemoteSource` 上启用分组 FINAL pipeline，覆盖 DECIMAL `SUM`、`AVG` 和 `COUNT`。Worker 支持带类型保持投影的多个输入，按分支列序解码后，将 Trino Page 按批交给同一个 DuckDB 聚合，在没有输入时让出执行槽。含分支内全局 FINAL 和 PARTIAL 的计划复用 XDuckDB 的 Trino 聚合状态实现。使用 `--require-final-aggregation q01` 可核对相应 Task 的完成标记。扫描和 FINAL 都可独立开启，默认关闭。
 
 设置 `XDUCKDB_JOIN_PIPELINE=true` 可把绑定成功的等值 Join 链放到同一条 DuckDB 查询。单路广播、分区 Exchange 和本地 Iceberg 扫描按需提供输入。一个 Fragment 有多路广播时，Worker 轮转取页，将广播数据追加到受 DuckDB 共享内存和本地溢写额度约束的临时表，读完后提交原 Join 树。这样不同消费者可以独立确认各路广播。可以用 `--require-join-pipeline q09:3 --require-join-pipeline q13:4` 对照实际 Fragment 中的 Join 数与各 Task 的完成标记。该开关默认关闭。
 
 同时开启扫描聚合后，受支持的 Join 前后聚合也可以在同一条 DuckDB 查询中执行。开启 FINAL 聚合后，Join 的远端输入也可使用 DuckDB 按键合并 Trino 部分状态。标量广播 CROSS JOIN 在执行前等待右输入封口，并校验最多一行。`--require-join-input-aggregation q03:2 --require-join-input-aggregation q20:3` 核对指定 Fragment 的输入聚合和全部 Join。`--require-join-aggregation q19:1 --require-join-aggregation q21:2 --require-join-aggregation q21:4` 核对 Fragment 的全部聚合和 Join。Run156 Q21 Fragment 2 的真实形态是左侧 `AssignUniqueId -> Project -> FINAL` 九键归并聚合后进入 `LEFT JOIN`，右侧经本地 `GATHER` 和 `RemoteSource(REPLICATE)` 交付；Join 后是单阶段 SINGLE `bool_or`，再由外层 PARTIAL `count(*)` 汇总。residual 还会引用未进入 Join `rightOutputSymbols` 的物理列 `suppkey_38`。Run158 / `9fbaf29` 已在公开 GitHub CI 和四件 Artifact 语义复算中闭合 Run156 的 `LEFT/REPLICATED` 与 Run157 的 `RIGHT/PARTITIONED` 两个 Q21 形态，Tiny/SF1 Q21 均与 Java 结果一致；原始 TaskUpdate 逐字节回放、跨物理主机和生产数据验证仍是独立边界。该合同由 `tests/q21_fragment_contract_test.cpp` 和 `tests/iceberg_split_test.cpp` 的语义用例固定。
+
+当本地 PARTIAL 分组键直接参与单路广播 INNER JOIN 时，Worker 可用已收齐的 BIGINT 键提前过滤后续 split。每个通道最多收集 256 个键。广播未结束、读取未完成或收集超限时按原路径扫描。Exchange、分组、Join 和重复键匹配均保留。
 
 加上 `--baseline-worker /path/to/previous/xduckdb-local-worker`，同一轮可对比 Java、旧 XDuckDB 和当前候选。三套拓扑共享 Iceberg 快照，按轮次轮换执行顺序。`--cpus` 依次绑定 Coordinator、客户端、两台 Worker 的逻辑 CPU。`--compare-query` 选出要重复测量的查询，默认每条预热一次、测量三次。`paired.jsonl` 记录每次的 Coordinator 耗时、客户端耗时、Worker 进程 CPU、结果校验和及 Task 落点。有任何一轮未通过结果或路由检查，该查询保留原始样本并跳过性能汇总。
 
@@ -275,13 +279,13 @@ Join 用例设置 `join_distribution_type=PARTITIONED`，要求三个 Stage、�
 
 可选的 `--varchar-column label` 验证 `SELECT label, id`。该路径接受直接 TableScan 的字符串输出并按字节预算切页，保留 NULL、空串和 UTF-8。单行超出输出页预算时 Task 失败。TPC-H Runner 另行覆盖 VARCHAR、DATE、INTEGER、DECIMAL 和 BOOLEAN 在实际计划中的使用。对直接扫描中的同类型 BIGINT 或 DATE 列比较，Worker 按 Iceberg 字段 ID 绑定左右列，由 DuckDB 在扫描查询中执行比较和 NULL 过滤。
 
-每进程默认使用两个计算线程和四个远端取页线程。每个 Task 最多有一个待推进作业和一份远端结果待处理，任一时刻由一个执行者推进。HASH Task 将 1 MiB 未确认输出页预算平分给已声明的分区，各分区独立读取、确认和关闭。HTTP 线程数为活跃 Task 上限的一半，向下取整后限制在 8～32，默认 8。Task 锁等待与长轮询共享其中除 4 个预留线程外的名额，Task 更新还可使用一个预留名额。HTTP 线程超过 8 个时，未就绪的结果页最多等待 10 毫秒，避免空分区长时间占住取页线程。默认池的结果页和所有状态长轮询仍最多等待 200 毫秒。执行锁繁忙时，已登记 Task 的状态和详情查询可返回上次发布的同版本快照。结果 GET 等不到锁时返回同 token 的未完成空页。Task 更新、确认和取消在用完等待额度时返回 503。结果缓冲关闭在处理完成后返回 204。每进程默认最多准入 16 个活跃 Task，登记表总上限为 4096 条。超过容量的新 TaskUpdate 返回 503。Task 结束时释放 DuckDB 连接及执行缓冲，保留状态与各分区 token。过期五分钟的终态在新任务准入时回收。先到的结果请求最多预留 128 个尚未创建的 Task 实例。
+每进程默认使用两个计算线程和四个远端取页线程。每个 Task 最多有一个待推进作业和一份远端结果待处理，任一时刻由一个执行者推进。每次调度最多连续推进 16 步，满 500 微秒不再启动下一步。等待输入、交接远端请求或页占用变化时立即让出。HASH Task 将 1 MiB 未确认输出页预算平分给已声明的分区，各分区独立读取、确认和关闭。HTTP 线程数为活跃 Task 上限的一半，向下取整后限制在 8～32，默认 8。Task 锁等待与长轮询共享其中除 4 个预留线程外的名额，Task 更新还可使用一个预留名额。HTTP 线程超过 8 个时，未就绪的结果页最多等待 10 毫秒，避免空分区长时间占住取页线程。默认池的结果页和所有状态长轮询仍最多等待 200 毫秒。执行锁繁忙时，已登记 Task 的状态和详情查询可返回上次发布的同版本快照。新快照发布时唤醒等待的状态请求。结果 GET 等不到锁时返回同 token 的未完成空页。Task 更新、确认和取消在用完等待额度时返回 503。结果缓冲关闭在处理完成后返回 204。每进程默认最多准入 16 个活跃 Task，登记表总上限为 4096 条。超过容量的新 TaskUpdate 返回 503。Task 结束时释放 DuckDB 连接及执行缓冲，保留状态与各分区 token。过期五分钟的终态在新任务准入时回收。先到的结果请求最多预留 128 个尚未创建的 Task 实例。
 
 流式 Join 和远端 FINAL 聚合的无序输入由 DuckDB 按 `XDUCKDB_DUCKDB_THREADS` 和下游算子决定读取并行度。每个通道按可用页数唤醒读取者，封口时唤醒所有等待者。读取者在锁内领取页，在锁外解码和写入向量。同一通道在途远端页合计最多 65,536 行，最后一个读取者交付完毕才释放响应体。窗口计算保留单读取者。状态请求先于 Task 登记到达时，可借用共享等待名额等待最多 25 毫秒，超时仍返回 503。
 
 DuckDB 后台线程在流式 Join、远端聚合或窗口计算中需要下一批输入时，会通知计算线程提前执行已排队的 Task。多路输入共用一次唤醒。若 DuckDB 直接产出结果或结束，没有新的输入请求，计算线程在 2 毫秒后重试。缺少 split 或预取尚未返回时，已挂起的输入不会反复触发调度。
 
-远端结果连续 30 秒未成功应答时，Task 返回 `PAGE_TRANSPORT_TIMEOUT`，附上生产者 Task ID、缓冲区编号、token 和最后一次失败类别。正常的未完成空页会重置传输失败时间，后续仍按同一 token 读页。
+远端结果连续 30 秒未成功应答时，Task 返回 `PAGE_TRANSPORT_TIMEOUT`，附上生产者 Task ID、缓冲区编号、token 和最后一次失败类别。正常的未完成空页会重置传输失败时间，后续仍按同一 token 读页。空页按同一生产者两次请求的起点间隔 25 毫秒限速，长轮询计入间隔。传输失败从失败时刻开始退避。
 
 注册模式下，`GET /v1/xduckdb/metrics` 使用 Trino 内部认证，返回进程内按固定原因累计的 `task_http_503` 和 `task_http_413`。Worker 生成的 503 带 `X-XDuckDB-Unavailable-Reason`，可区分活跃 Task 上限、终态记录上限、未登记、锁等待上限、预留实例上限、停机和可恢复 Split 积压；不可恢复的单批过大或 tracked 生命周期额度返回 413。计数随进程重启清零。
 

@@ -15,6 +15,9 @@ namespace xduckdb::task {
 // 函数只注册到该连接，连接关闭后由 DuckDB 释放；注册失败抛出异常，由 Task 统一终态化。
 void register_scan_aggregation_functions(duckdb_connection connection);
 
+// 只绑定能整组等价执行的本地过滤。保留原始列序，无法绑定时仍由 Worker 逐行求值。
+std::optional<iceberg::ParquetQuery> bind_parquet_filter(const plan::BigintScanPlan& plan);
+
 struct UnscaledSql {
     // 未缩放 DECIMAL 表达式的 SQL 和结果精度；scale 由调用上下文另行处理。
     std::string sql;

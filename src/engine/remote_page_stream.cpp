@@ -52,7 +52,16 @@ std::string binding_key(std::int64_t channel)
 }
 
 struct RemotePageStream::State {
-    explicit State(std::vector<protocol::BlockType> types) : layout(std::move(types)) {}
+    State(std::vector<protocol::BlockType> types, std::optional<std::size_t> key)
+        : layout(std::move(types)), broadcast_key(key)
+    {
+        if (key) {
+            if (layout.at(*key) != protocol::BlockType::long_array) {
+                throw std::invalid_argument("Expected a BIGINT broadcast key");
+            }
+            keys.emplace();
+        }
+    }
 
     // 每个读取者独占一页。超过一个向量的页交还剩余游标，不复制列或底层字符串。
     struct Batch {
@@ -60,6 +69,21 @@ struct RemotePageStream::State {
         std::size_t rows = 0;
         std::size_t position = 0;
     };
+
+    // 只看新解码的整页，续读 chunk 不重复收集。超出小表预算就丢弃全部键，避免部分键造成漏行。
+    void collect_keys(const Batch& batch)
+    {
+        constexpr std::size_t limit = 256;
+        const std::lock_guard<std::mutex> lock(mutex);
+        if (!keys) return;
+        if (batch.rows > limit - keys->size()) {
+            keys.reset();
+            return;
+        }
+        for (const auto& key : std::get<protocol::BigintColumn>(batch.columns.at(*broadcast_key))) {
+            if (key) keys->push_back(*key);
+        }
+    }
 
     // 锁内区分等待下一份输入和等待其他读取者释放解码额度。
     bool needs_input() const
@@ -152,6 +176,7 @@ struct RemotePageStream::State {
                     const auto started = Clock::now();
                     batch.columns = projection ? projection->decode(page) : protocol::decode_projection(page);
                     protocol::require_projection_layout(batch.columns, layout);
+                    if (broadcast_key) collect_keys(batch);
                     delta.decode = elapsed(started);
                     ++delta.pages;
                 }
@@ -164,6 +189,7 @@ struct RemotePageStream::State {
                 // 由 DuckDB 传播原始错误。禁止后续输入覆盖尚在读取的响应体。
                 lock.lock();
                 --readers;
+                keys.reset();
                 complete = true;
                 throw;
             }
@@ -196,6 +222,8 @@ struct RemotePageStream::State {
     }
 
     const std::vector<protocol::BlockType> layout;
+    const std::optional<std::size_t> broadcast_key;
+    std::optional<std::vector<std::int64_t>> keys;
     std::mutex mutex;
     std::string body;
     std::vector<std::string_view> pages;
@@ -284,8 +312,8 @@ void RemotePageStream::register_function(duckdb_connection connection)
 // 注册通道 State。DuckDB FunctionData 与 Exchange 线程共享 shared_ptr，
 // 因此即使 query pipeline 复制 FunctionData，也仍访问同一个输入队列和唤醒状态。
 RemotePageStream::RemotePageStream(duckdb_connection connection, std::vector<protocol::BlockType> layout, std::size_t channel,
-                                   bool parallel)
-    : connection_(connection), key_(binding_key(channel)), state_(std::make_shared<State>(std::move(layout)))
+                                   bool parallel, std::optional<std::size_t> broadcast_key)
+    : connection_(connection), key_(binding_key(channel)), state_(std::make_shared<State>(std::move(layout), broadcast_key))
 {
     state_->parallel = parallel;
     auto& states = *context(connection_).registered_state;
@@ -299,6 +327,15 @@ RemotePageStream::RemotePageStream(duckdb_connection connection, std::vector<pro
 RemotePageStream::~RemotePageStream()
 {
     context(connection_).registered_state->Remove(key_);
+}
+
+// finish 可能先于最后一个读取者返回，必须同时检查响应游标、在途和续读批次。
+std::optional<std::vector<std::int64_t>> RemotePageStream::completed_broadcast_keys() const
+{
+    const std::lock_guard<std::mutex> lock(state_->mutex);
+    if (!state_->complete || state_->readers || !state_->pending.empty() ||
+        state_->page_index != state_->pages.size()) return std::nullopt;
+    return state_->keys;
 }
 
 // 查询当前是否存在 DuckDB 等待点。锁只保护 waiter 句柄是否存在，不执行唤醒回调。

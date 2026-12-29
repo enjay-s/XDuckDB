@@ -18,6 +18,19 @@
 #include <utility>
 
 namespace xduckdb::iceberg {
+
+// SQL 只包含十六进制字符，外部值不会被解释为表达式。
+std::string binary_literal(std::string_view value)
+{
+    constexpr std::string_view digits = "0123456789abcdef";
+    std::string expression = "from_hex('";
+    for (const unsigned char byte : value) {
+        expression += digits[byte >> 4];
+        expression += digits[byte & 15];
+    }
+    return expression + "')";
+}
+
 namespace {
 
 struct Prepared {
@@ -132,13 +145,7 @@ std::string logical_type(const ColumnProjection& column)
 // 输出是 DuckDB 可解码的纯 ASCII 表达式，不把原始字符串直接拼进 SQL。
 std::string string_expression(std::string_view text)
 {
-    constexpr std::string_view digits = "0123456789abcdef";
-    std::string expression = "decode(from_hex('";
-    for (const unsigned char byte : text) {
-        expression += digits[byte >> 4];
-        expression += digits[byte & 15];
-    }
-    return expression + "'))";
+    return "decode(" + binary_literal(text) + ')';
 }
 
 // 构造 identity 分区值表达式；当前仅支持 BIGINT 和 VARCHAR。
@@ -532,12 +539,12 @@ duckdb_prepared_statement prepare_parquet_query(
         *metrics = physical_metrics(selected, group_bytes, group_rows);
     }
 
-    std::string ids = std::to_string(selected.front());
-    for (std::size_t i = 1; i < selected.size(); ++i) {
-        ids += ", " + std::to_string(selected[i]);
+    auto sql = "SELECT " + columns + " FROM read_parquet(?, hive_partitioning = false) WHERE TRUE";
+    // 行组偏移严格递增，连续 split 选中的行组必然连续。整文件无需读取虚拟行组列。
+    if (selected.size() != groups.size()) {
+        sql += " AND file_row_group_number BETWEEN " + std::to_string(selected.front()) +
+               " AND " + std::to_string(selected.back());
     }
-    auto sql = "SELECT " + columns + " FROM read_parquet(?, hive_partitioning = false) "
-               "WHERE file_row_group_number IN (" + ids + ")";
     if (predicate) {
         const auto& left = names.at(predicate->left.field_id);
         const auto& right = names.at(predicate->right.field_id);
@@ -567,11 +574,11 @@ duckdb_prepared_statement prepare_parquet_query(
 ParquetScan::ParquetScan(duckdb_connection connection, const Split& split, const std::vector<ColumnProjection>& projection,
                          std::optional<ColumnComparison> predicate,
                          const std::unordered_map<std::int32_t, protocol::Scalar>& partitions,
-                         const std::optional<LikePredicate>& like)
+                         const std::optional<LikePredicate>& like, const ParquetQuery* filter)
 {
     ParquetInputMetrics metrics;
     Prepared statement{prepare_parquet_query(
-        connection, split, projection, predicate, partitions, like, nullptr, &metrics)};
+        connection, split, projection, predicate, partitions, like, filter, &metrics)};
     if (!statement.handle) {
         return;
     }
@@ -697,25 +704,32 @@ std::optional<ProjectedRows> ParquetScan::next_columns(std::size_t byte_limit)
     // 预留每列头部及首个有效位图字。每行额外预留一个有效位图字节。
     std::size_t bytes = 16 + 40 * channels.size();
     std::size_t row_bytes = 9 * channels.size();
+    bool fixed_width = true;
     for (const auto& channel : channels) {
         if (channel.storage == DUCKDB_TYPE_HUGEINT) row_bytes += 8;
+        if (channel.storage == DUCKDB_TYPE_VARCHAR) fixed_width = false;
     }
-    for (; state_->next_row < end; ++state_->next_row) {
-        const auto row = state_->next_row;
-        auto required = row_bytes;
-        for (const auto& channel : channels) {
-            if (channel.storage == DUCKDB_TYPE_VARCHAR &&
-                (!channel.validity || duckdb_validity_row_is_valid(channel.validity, row))) {
-                required += duckdb_string_t_length(static_cast<duckdb_string_t*>(channel.data)[row]);
+    // 定长列的 NULL 和非 NULL 预算相同，不必为每行遍历所有列。
+    if (fixed_width && row_bytes != 0 && bytes <= byte_limit && row_bytes <= byte_limit - bytes) {
+        state_->next_row += std::min<std::size_t>(end - start, (byte_limit - bytes) / row_bytes);
+    } else {
+        for (; state_->next_row < end; ++state_->next_row) {
+            const auto row = state_->next_row;
+            auto required = row_bytes;
+            for (const auto& channel : channels) {
+                if (channel.storage == DUCKDB_TYPE_VARCHAR &&
+                    (!channel.validity || duckdb_validity_row_is_valid(channel.validity, row))) {
+                    required += duckdb_string_t_length(static_cast<duckdb_string_t*>(channel.data)[row]);
+                }
             }
-        }
-        if (bytes > byte_limit || required > byte_limit - bytes) {
-            if (row == start) {
-                throw std::invalid_argument("Trino projection row exceeds the output buffer");
+            if (bytes > byte_limit || required > byte_limit - bytes) {
+                if (row == start) {
+                    throw std::invalid_argument("Trino projection row exceeds the output buffer");
+                }
+                break;
             }
-            break;
+            bytes += required;
         }
-        bytes += required;
     }
     const auto count = state_->next_row - start;
     // 按列分派一次并预留整批容量。先完成字节预算检查，避免跨越当前 chunk 的视图生命周期。

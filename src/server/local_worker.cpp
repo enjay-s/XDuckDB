@@ -567,6 +567,9 @@ struct TaskEntry {
     std::atomic<Clock::duration::rep> last_control_heartbeat{
         Clock::now().time_since_epoch().count()};
     std::shared_ptr<const TaskReadback> readback;
+    // 算子长时间持有 Task 锁时，状态轮询只等快照发布，不参与 Task 锁竞争。
+    std::mutex readback_mutex;
+    std::condition_variable readback_updated;
     std::mutex mutex;
     std::condition_variable updated;
     std::atomic<Clock::duration::rep> finished_at{0};
@@ -681,7 +684,13 @@ public:
                 }
                 const auto cpu_start = thread_cpu_time();
                 try {
-                    task->scan.step();
+                    // 连续的小批次复用当前计算线程。每一步都检查页额度变化，交接、等待和终态立即让出。
+                    // 到达时间片后不再启动下一步，避免长扫描一直占用 Task 锁或饿死其他查询。
+                    const auto deadline = started + std::chrono::microseconds(500);
+                    for (unsigned step = 0; step < 16; ++step) {
+                        if (task->scan.step() != ScanState::running || Clock::now() >= deadline ||
+                            task->scan.retained_page_bytes() != task->wire.page_memory) break;
+                    }
                 } catch (const exchange::UpstreamTaskFailure& error) {
                     task->scan.fail_upstream_task(error.what());
                     std::cerr << "Upstream Task failed: " << error.what() << '\n';
@@ -969,7 +978,12 @@ TaskReadback TaskEntry::make_readback() const
 // 用新快照原子替换 shared_ptr，并更新最近发布时间；HTTP 读取线程无需长时间持有 Task 状态锁。
 void TaskEntry::publish_readback()
 {
-    std::atomic_store(&readback, std::make_shared<const TaskReadback>(make_readback()));
+    auto snapshot = std::make_shared<const TaskReadback>(make_readback());
+    {
+        std::lock_guard<std::mutex> lock(readback_mutex);
+        std::atomic_store(&readback, std::move(snapshot));
+    }
+    readback_updated.notify_all();
     last_readback = Clock::now();
 }
 
@@ -1368,8 +1382,11 @@ int serve_local(duckdb_database database, std::string catalog_id,
                 auto readback = std::atomic_load(&task->readback);
                 const auto version = current_version(request);
                 if (version && *version >= readback->version && wait.acquire()) {
-                    std::this_thread::sleep_for(task_readback_interval);
-                    readback = std::atomic_load(&task->readback);
+                    std::unique_lock<std::mutex> snapshot_lock(task->readback_mutex);
+                    task->readback_updated.wait_for(snapshot_lock, task_readback_interval, [&] {
+                        readback = std::atomic_load(&task->readback);
+                        return readback->version > *version;
+                    });
                 }
                 readback->send(response, status_only);
             } else {
