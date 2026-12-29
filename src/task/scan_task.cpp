@@ -1,4 +1,5 @@
 #include "task/scan_task.hpp"
+#include "engine/duckdb_error.hpp"
 #include "engine/expression_evaluator.hpp"
 #include "engine/query_memory.hpp"
 
@@ -207,7 +208,26 @@ struct ScanTask::ScanConnection {
         }
     }
     ~ScanConnection() { duckdb_disconnect(&handle); }
+
+    // 流式 UNION ALL 默认按输入顺序交付，两个分支会串行取数。只修改本 Task 的独立扫描连接。
+    void allow_unordered_scan()
+    {
+        if (unordered) return;
+        duckdb_result result{};
+        if (duckdb_query(handle, "SET SESSION preserve_insertion_order = false", &result) != DuckDBSuccess) {
+            const auto type = duckdb_result_error_type(&result);
+            const auto* message = duckdb_result_error(&result);
+            const std::string detail = message ? message : "";
+            duckdb_destroy_result(&result);
+            engine::check_duckdb_resource_error(type, detail.c_str(), "Parallel Parquet scan setting");
+            throw std::runtime_error("Could not configure the Parquet scan connection");
+        }
+        duckdb_destroy_result(&result);
+        unordered = true;
+    }
+
     duckdb_connection handle = nullptr;
+    bool unordered = false;
 };
 
 struct ScanTask::JoinExecution {
@@ -358,7 +378,7 @@ std::vector<std::string_view> ScanTask::sources() const
 
 // 按原生 Task 当前实际持有的 split 工作项生成 Trino 调度反馈。
 // local_splits_ 是已从公共队列弹出、但尚未交给 Parquet/聚合执行器的本地 split；
-// scan_/scan_aggregation_ 存在时表示一个本地 split 正在执行。remotes_ 是已弹出并等待、
+// active_local_splits_ 计入同一条查询正在读取的所有 split。remotes_ 是已弹出并等待、
 // 重试或正在取页的远端 split。remote_response_/prefetched_response_ 会从 remotes_
 // 移出，因此分别补算为 running，避免网络 I/O 期间漏计。
 ScanTask::SplitSchedulerSnapshot ScanTask::split_scheduler_snapshot() const
@@ -381,8 +401,7 @@ ScanTask::SplitSchedulerSnapshot ScanTask::split_scheduler_snapshot() const
             running_weight, prefetched_response_->input.split.weight);
     }
     const std::int64_t queued_drivers = static_cast<std::int64_t>(queue_snapshot.queued + local_splits_.size());
-    const std::int64_t running_drivers = static_cast<std::int64_t>(
-        (scan_ || scan_aggregation_) ? 1 : 0) + static_cast<std::int64_t>(remotes_.size()) +
+    const std::int64_t running_drivers = active_local_splits_ + static_cast<std::int64_t>(remotes_.size()) +
         (remote_response_ ? 1 : 0) + (prefetched_response_ ? 1 : 0);
     const auto queued_weight = protocol::accumulate_split_weight(
         queue_snapshot.queued_weight, waiting_local_weight);
@@ -798,6 +817,9 @@ ScanState ScanTask::consume_remote()
                     if (rows == 1) scalar_broadcast_seen_[channel] = true;
                 }
                 broadcast_inputs_.at(channel)->append(columns);
+                if (channel == 1 && join_pipeline_plan_->probe_key) {
+                    materialized_keys_.append(std::get<protocol::BigintColumn>(columns.at(source.keys.front())));
+                }
             } else if (join_pipeline_plan_) {
                 // DuckDB 已结束，仍验证并确认所有上游页，让生产者正常结束。
                 protocol::require_projection_layout(columns, join_pipeline_plan_->sources.at(join_channel(input)).layout);
@@ -1147,6 +1169,7 @@ void ScanTask::close_active_scan()
     scan_.reset();
     scan_aggregation_.reset();
     active_local_weight_ = 0;
+    active_local_splits_ = 0;
 }
 
 iceberg::ParquetInputMetrics ScanTask::active_input_metrics() const
@@ -1200,12 +1223,18 @@ void ScanTask::open_scan(iceberg::Split split, std::int64_t weight)
         scan_aggregation_ = std::make_unique<ScanAggregationPipeline>(
             connection, split, plan_, partitions, *scan_aggregation_plan_);
         active_local_weight_ = weight;
+        active_local_splits_ = 1;
         return;
     }
     const ScopedElapsed elapsed{timing_.parquet};
     // 仅在广播已封口后为后续 split 添加必要条件，不等待、不重放。原 Join 仍处理重复键和剩余谓词。
-    if (!parquet_filter_ && join_pipeline_ && join_pipeline_plan_->probe_key) {
-        if (const auto keys = join_pipeline_->source(1).completed_broadcast_keys()) {
+    const bool probe = join_pipeline_ && join_pipeline_plan_->probe_key;
+    if (probe) {
+        if (!timing_.first_probe) timing_.first_probe = Clock::now();
+        // 多路广播只有在所有输入封口且临时表提交后才创建 JoinPipeline。
+        const auto keys = join_pipeline_plan_->materializes(1)
+            ? materialized_keys_.values() : join_pipeline_->source(1).completed_broadcast_keys();
+        if (keys && !parquet_filter_) {
             std::string predicate = " WHERE FALSE";
             if (!keys->empty()) {
                 predicate = " WHERE " + engine::column_name(*join_pipeline_plan_->probe_key) + " IN (";
@@ -1218,9 +1247,32 @@ void ScanTask::open_scan(iceberg::Split split, std::int64_t weight)
             parquet_filter_ = iceberg::ParquetQuery{"SELECT *", std::move(predicate)};
         }
     }
+    // 只合并已到达的输入，不为凑批等待，也不跨越 LIMIT、位置删除或分区值。
+    protocol::IcebergSplit* peer = nullptr;
+    // 大广播超过键集预算后仍可并行读取；流式广播尚未封口时保留下一次打开文件的过滤机会。
+    const bool unordered = parquet_filter_ || (probe && join_pipeline_plan_->materializes(1));
+    if (database_ && unordered && !remaining_rows_ && iceberg::can_pair_scan(split) && !local_splits_.empty() &&
+        iceberg::can_pair_scan(local_splits_.front().file)) {
+        peer = &local_splits_.front();
+        plan::bind_partition_values(plan_, peer->file);
+        authorize_parquet(peer->file.path, peer->file.file_size, warehouse_, s3_prefix_);
+        if (!scan_connection_) scan_connection_ = std::make_unique<ScanConnection>(database_, query_memory_limit_);
+        scan_connection_->allow_unordered_scan();
+        connection = scan_connection_->handle;
+    }
     scan_ = std::make_unique<iceberg::ParquetScan>(connection, split, plan_.columns, plan_.predicate, partitions,
-                                                  plan_.like, parquet_filter_ ? &*parquet_filter_ : nullptr);
-    active_local_weight_ = weight;
+                                                  plan_.like, parquet_filter_ ? &*parquet_filter_ : nullptr,
+                                                  peer ? &peer->file : nullptr);
+    active_local_weight_ = peer ? protocol::accumulate_split_weight(weight, peer->weight) : weight;
+    active_local_splits_ = peer ? 2 : 1;
+    if (peer) {
+        local_splits_.pop_front();
+        ++timing_.paired_scans;
+    }
+    if (probe) {
+        timing_.probe_splits += active_local_splits_;
+        if (parquet_filter_) timing_.filtered_probe_splits += active_local_splits_;
+    }
 }
 
 std::optional<iceberg::ProjectedRows> ScanTask::read_scan_columns(std::size_t limit)
@@ -1288,10 +1340,11 @@ ScanState ScanTask::step_join_pipeline()
             broadcast_connection_ ? broadcast_connection_->handle : connection_, plan);
     }
     bool waiting_for_split = false;
-    // 小广播和本地扫描同时请求输入时，优先交付已就绪的广播，尽早封口。未请求广播时照常扫本地。
+    // 小广播和本地扫描同时请求输入时，优先交付已就绪的广播，尽早封口。
     const auto channels = join_pipeline_plan_->sources.size();
+    bool yield_probe = false;
     for (std::size_t index = 0; index < channels; ++index) {
-        const auto channel = join_pipeline_plan_->probe_key ? channels - index - 1 : index;
+        const auto channel = join_pipeline_plan_->probe_key && channels == 2 ? 1 - index : index;
         if (join_pipeline_plan_->materializes(channel)) continue;
         auto& stream = join_pipeline_->source(channel);
         if (!stream.waiting()) continue;
@@ -1306,6 +1359,14 @@ ScanState ScanTask::step_join_pipeline()
             }
         } else {
             if (!scan_ && !local_splits_.empty()) {
+                // 广播启动或刚交付一页时，读取者可能还没挂回等待点。先让 DuckDB 执行一次，
+                // 没有新取页进展时最多让出一个调度周期，避免相互依赖的 Pipeline 一直等待。
+                if (channel == 0 && channels == 2 && join_pipeline_plan_->probe_key &&
+                    !join_pipeline_plan_->materializes(1) && probe_yield_at_fetch_ != timing_.fetch_attempts &&
+                    join_pipeline_->source(1).collecting_broadcast_keys()) {
+                    yield_probe = true;
+                    continue;
+                }
                 auto split = std::move(local_splits_.front());
                 local_splits_.pop_front();
                 open_scan(std::move(split.file), split.weight);
@@ -1330,6 +1391,12 @@ ScanState ScanTask::step_join_pipeline()
     {
         const ScopedElapsed elapsed{timing_.join_step};
         status = join_pipeline_->step();
+    }
+    if (yield_probe) {
+        probe_yield_at_fetch_ = timing_.fetch_attempts;
+        if (status == Status::waiting && !join_pipeline_->source(1).waiting()) {
+            return ScanState::waiting_for_scan;
+        }
     }
     switch (status) {
         case Status::running: return ScanState::running;
@@ -1465,8 +1532,15 @@ ScanState ScanTask::step()
                 open_scan(std::move(split.file), split.weight);
             }
         } else if (!scan_ && !scan_aggregation_) {
-            if (auto next = splits_.try_pop()) {
-                auto split = std::get<protocol::IcebergSplit>(std::move(next->split));
+            const std::size_t capacity = parquet_filter_ && !remaining_rows_ ? 2 : 1;
+            while (local_splits_.size() < capacity) {
+                auto next = splits_.try_pop();
+                if (!next) break;
+                local_splits_.push_back(std::get<protocol::IcebergSplit>(std::move(next->split)));
+            }
+            if (!local_splits_.empty()) {
+                auto split = std::move(local_splits_.front());
+                local_splits_.pop_front();
                 open_scan(std::move(split.file), split.weight);
             }
         }

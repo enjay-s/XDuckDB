@@ -42,7 +42,10 @@ struct ProjectedRows {
     std::size_t count;
 };
 
-// 单个 Iceberg split 的有界 Parquet 扫描器，串行产出批次并持有删除文件和行组状态。
+// 本地无分区、无位置删除的 split 可独立校验后并行读取。
+bool can_pair_scan(const Split& split);
+
+// 有界 Parquet 扫描器，串行交付批次，至多合并两个已就绪的无序输入。
 class ParquetScan {
 public:
     // 打开一个 split 的 Parquet 行组并按列投影、谓词、分区值和 LIKE 约束构造扫描。
@@ -51,7 +54,8 @@ public:
     ParquetScan(_duckdb_connection* connection, const Split& split, const std::vector<ColumnProjection>& columns,
                 std::optional<ColumnComparison> predicate = {},
                 const std::unordered_map<std::int32_t, protocol::Scalar>& partitions = {},
-                const std::optional<LikePredicate>& like = {}, const ParquetQuery* filter = nullptr);
+                const std::optional<LikePredicate>& like = {}, const ParquetQuery* filter = nullptr,
+                const Split* peer = nullptr);
     // 关闭 Parquet 扫描并释放 DuckDB 读取状态；调用方必须保证没有批次仍被使用。
     ~ParquetScan();
     // 读取下一批 BIGINT 列。返回 nullopt 表示 split 已读完。

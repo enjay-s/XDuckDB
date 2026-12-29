@@ -9,6 +9,18 @@
 
 namespace xduckdb::engine {
 
+// 每路广播独立收集非空键。调用方串行追加，超限后永久放弃，只有输入封口后才可使用结果。
+class BroadcastKeys {
+public:
+    // 追加已解码页中的 BIGINT 列，按整页预算判断，避免截断后误用部分键。
+    void append(const protocol::BigintColumn& column);
+    // 空向量表示未遇到非空键，空 optional 表示已超限。
+    const std::optional<std::vector<std::int64_t>>& values() const { return values_; }
+
+private:
+    std::optional<std::vector<std::int64_t>> values_{std::in_place};
+};
+
 // 单个远端输入通道的帧切分、解码、chunk 展开和行数统计，用于诊断而不是资源计费。
 struct RemotePageWork {
     std::chrono::nanoseconds framing{0};
@@ -54,6 +66,8 @@ public:
                      bool parallel = false, std::optional<std::size_t> broadcast_key = {});
     // 只在所有生产者结束且页已读完后发布完整的小广播键集。未就绪和超限均返回空 optional。
     std::optional<std::vector<std::int64_t>> completed_broadcast_keys() const;
+    // 键集仍有可能收齐时，调度器可在打开本地文件前先推进一次广播。
+    bool collecting_broadcast_keys() const;
     // 从 DuckDB 连接状态移除通道并释放当前响应体；不得在 DuckDB 执行该通道时析构。
     ~RemotePageStream();
     RemotePageStream(const RemotePageStream&) = delete;

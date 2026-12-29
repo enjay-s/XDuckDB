@@ -43,7 +43,7 @@ struct JoinPipelinePlan {
     bool partial_aggregation = false;
     std::size_t aggregations = 0;
     bool materialize_broadcasts = false;
-    // 本地 PARTIAL 分组前可安全预过滤的 Parquet 列，键集来自第二个输入的完整广播。
+    // 首个 INNER JOIN 在本地扫描上可安全预过滤的列，键集来自第二个输入的完整广播。
     std::optional<std::size_t> probe_key;
 
     bool materializes(std::size_t channel) const { return materialize_broadcasts && sources.at(channel).broadcast; }

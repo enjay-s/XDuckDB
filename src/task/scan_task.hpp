@@ -86,6 +86,11 @@ struct ScanTiming {
     std::uint64_t fetch_attempts = 0;
     std::uint64_t fetch_empty = 0;
     std::uint64_t fetch_retries = 0;
+    // 只统计具备广播过滤条件的 split，区分打开时键已收齐和按原路径扫描的情况。
+    std::uint64_t probe_splits = 0;
+    std::uint64_t filtered_probe_splits = 0;
+    std::uint64_t paired_scans = 0;
+    TaskTime first_probe;
     std::optional<std::chrono::steady_clock::time_point> fetch_started;
     TaskTime prefetch_started;
     std::optional<std::chrono::steady_clock::time_point> first_input;
@@ -381,6 +386,8 @@ private:
     std::optional<JoinPipelinePlan> join_pipeline_plan_;
     std::unique_ptr<ScanConnection> broadcast_connection_;
     std::vector<std::unique_ptr<engine::TemporaryTable>> broadcast_inputs_;
+    engine::BroadcastKeys materialized_keys_;
+    std::optional<std::uint64_t> probe_yield_at_fetch_;
     std::vector<bool> scalar_broadcast_seen_;
     std::unique_ptr<JoinPipeline> join_pipeline_;
     std::size_t pipeline_joins_ = 0;
@@ -403,6 +410,7 @@ private:
     const bool exchange_prefetch_;
     std::deque<protocol::IcebergSplit> local_splits_;
     std::int64_t active_local_weight_ = 0;
+    std::int64_t active_local_splits_ = 0;
     std::unordered_set<std::optional<std::int64_t>> distinct_;
     std::unordered_map<std::optional<std::int64_t>, std::optional<std::int64_t>> groups_;
     std::optional<std::int64_t> sum_;

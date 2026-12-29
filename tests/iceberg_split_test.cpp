@@ -1,6 +1,7 @@
 #include "exchange/bigint_partition.hpp"
 #include "exchange/result_buffer.hpp"
 #include "iceberg/parquet_scan.hpp"
+#include "iceberg/parquet_query.hpp"
 #include "plan/fragment.hpp"
 #include "protocol/bigint_page.hpp"
 #include "protocol/task_update.hpp"
@@ -1352,6 +1353,22 @@ void broadcast_scan_filter(duckdb_connection connection)
     fragment.joins.front().kind = BigintJoinPlan::Kind::left;
     const auto outer = JoinPipelinePlan::bind(fragment, true);
     require(!outer || !outer->probe_key, "An outer join must preserve unmatched probe rows");
+    fragment.upstream_aggregation.reset();
+    fragment.joins.front().kind = BigintJoinPlan::Kind::inner;
+    fragment.joins.push_back({{"middle", "", 2, {1}, {bigint, bigint}},
+                              {"second", "3", 1, {0}, {bigint}, false, true}, {0, 1}});
+    const auto materialized = JoinPipelinePlan::bind(fragment, true);
+    require(materialized && materialized->probe_key == 0 && materialized->materializes(1) &&
+            materialized->materializes(2), "The first direct broadcast must use the local BIGINT key");
+    fragment.joins.front().right.broadcast = false;
+    const auto partitioned = JoinPipelinePlan::bind(fragment, true);
+    require(!partitioned || !partitioned->probe_key, "A partitioned input cannot filter the local scan");
+    xduckdb::engine::BroadcastKeys collected;
+    collected.append(BigintColumn(256, 7));
+    require(collected.values() && collected.values()->size() == 256, "The broadcast budget must be inclusive");
+    collected.append({9});
+    collected.append({1});
+    require(!collected.values(), "A later page cannot revive an incomplete broadcast set");
 
     query(connection, "SET threads = 2");
     for (const int count : {0, 4, 258}) {
@@ -1362,7 +1379,7 @@ void broadcast_scan_filter(duckdb_connection connection)
             pipe.step();
             std::this_thread::yield();
         }
-        require(source.waiting(), "Broadcast input did not request pages");
+        require(source.waiting() && source.collecting_broadcast_keys(), "Broadcast input did not request pages");
         if (count) {
             BigintColumn first(count / 2, 7);
             first[0] = std::nullopt;
@@ -1372,6 +1389,7 @@ void broadcast_scan_filter(duckdb_connection connection)
         }
         require(!source.completed_broadcast_keys(), "A partial broadcast cannot exclude probe keys");
         source.finish();
+        require(!source.collecting_broadcast_keys(), "A sealed stream must not delay the probe");
         bool finished = false;
         int outputs = 0;
         while (!finished && std::chrono::steady_clock::now() < deadline) {
@@ -1591,6 +1609,7 @@ void scan_aggregation_pipeline(duckdb_connection connection)
         const auto rows = scan.next_columns(4096);
         require(rows && rows->count == 1 && !scan.next_columns(4096) && scan.input_metrics().selected_rows == 5,
                 "Parquet filters must preserve delete positions, NULL semantics and split accounting");
+        require(!xduckdb::iceberg::can_pair_scan(split), "Position deletes require their own file binding");
         filtered.scan_filter->operation = Op::like;
         require(!bind_parquet_filter(filtered), "Unsupported predicates must retain the original scan path");
     }
@@ -2252,6 +2271,49 @@ void parquet(duckdb_connection connection)
     auto first = xduckdb::iceberg::scan_bigint(connection, {path.string(), 0, split, length}, 17);
     auto rest = xduckdb::iceberg::scan_bigint(connection, {path.string(), split, length - split, length}, 17);
     require(!first.empty() && !rest.empty(), "Both adjacent splits must return rows");
+    {
+        using namespace xduckdb::iceberg;
+        const ParquetQuery filter{"SELECT *", " WHERE c0 IN (0, 1, 9999)"};
+        const Split left{path.string(), 0, split, length};
+        const Split right{path.string(), split, length - split, length};
+        const Split empty{path.string(), 0, 0, length};
+        const auto check = [&](const Split& a, const Split& b, BigintRows expected, std::uint64_t physical) {
+            ParquetScan scan(connection, a, {{17, ColumnType::bigint}}, {}, {}, {}, &filter, &b);
+            BigintRows values;
+            while (const auto rows = scan.next_columns(4096)) {
+                const auto& batch = std::get<xduckdb::protocol::BigintColumn>(rows->columns.front());
+                values.insert(values.end(), batch.begin(), batch.end());
+            }
+            std::sort(values.begin(), values.end());
+            const auto metrics = scan.input_metrics();
+            require(values == expected && metrics.selected_rows == physical && metrics.processed_rows == values.size(),
+                    "A paired scan must preserve row groups, multiplicity and input accounting");
+            if (physical == 10000) require(metrics.compressed_bytes == whole_metrics.compressed_bytes,
+                                            "Paired scan compressed bytes differ from whole file");
+        };
+        check(left, right, {0, 9999}, 10000);
+        check(whole, whole, {0, 0, 9999, 9999}, 20000);
+        check(empty, whole, {0, 9999}, 10000);
+        check(whole, empty, {0, 9999}, 10000);
+        check(empty, empty, {}, 0);
+        const std::filesystem::path peer_path = "iceberg-split-peer.parquet";
+        query(connection, "COPY (SELECT 42::BIGINT AS old_id) TO 'iceberg-split-peer.parquet' "
+                          "(FORMAT parquet, FIELD_IDS {old_id: 17})");
+        const auto size = std::filesystem::file_size(peer_path);
+        const Split peer{peer_path.string(), 0, size, size};
+        {
+            ParquetScan scan(connection, whole, {{17, ColumnType::bigint}}, {}, {}, {}, nullptr, &peer);
+            BigintRows values;
+            while (const auto rows = scan.next_columns(4096)) {
+                const auto& batch = std::get<xduckdb::protocol::BigintColumn>(rows->columns.front());
+                values.insert(values.end(), batch.begin(), batch.end());
+            }
+            require(values.size() == 10001 && std::count(values.begin(), values.end(), 42) == 2 &&
+                    std::count(values.begin(), values.end(), std::nullopt) == 1,
+                    "Unfiltered probe inputs must bind field IDs separately in each file");
+        }
+        std::filesystem::remove(peer_path);
+    }
     first.insert(first.end(), rest.begin(), rest.end());
     using xduckdb::protocol::decode_bigint_page;
     using xduckdb::protocol::encode_bigint_page;

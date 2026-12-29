@@ -42,7 +42,8 @@ struct Prepared {
 // SQL 已由字段映射和白名单构造；path 是精确文件路径，positions 可空。
 // 返回的 prepared handle 归调用方，失败时内部 statement 会释放。
 duckdb_prepared_statement prepare(duckdb_connection connection, const std::string& sql,
-                                  const std::string& path, duckdb_value positions = nullptr)
+                                  const std::string& path, duckdb_value positions = nullptr,
+                                  const std::string* peer_path = nullptr)
 {
     Prepared statement;
     if (duckdb_prepare(connection, sql.c_str(), &statement.handle) != DuckDBSuccess) {
@@ -50,6 +51,7 @@ duckdb_prepared_statement prepare(duckdb_connection connection, const std::strin
         throw std::runtime_error("Could not prepare DuckDB Parquet query");
     }
     if (duckdb_bind_varchar_length(statement.handle, 1, path.data(), path.size()) != DuckDBSuccess ||
+        (peer_path && duckdb_bind_varchar_length(statement.handle, 2, peer_path->data(), peer_path->size()) != DuckDBSuccess) ||
         (positions && duckdb_bind_value(statement.handle, 2, positions) != DuckDBSuccess)) {
         throw std::runtime_error("Could not prepare DuckDB Parquet query");
     }
@@ -451,14 +453,13 @@ struct DeletePositions {
 
 }
 
-// 构造并准备一个 split 的 Parquet 查询。
-// 返回 nullptr 表示按行组选择后没有可读行组，调用方应把它视为空 split 而不是错误。
+// 逐文件解析字段 ID、行组和谓词。空 SQL 表示 split 未命中行组。
 // projection、predicate、like 和 delete positions 共用同一 schema 映射和精确文件路径合同。
-duckdb_prepared_statement prepare_parquet_query(
+static std::string parquet_input_sql(
     duckdb_connection connection, const Split& split, const std::vector<ColumnProjection>& projection,
     const std::optional<ColumnComparison>& predicate, const std::unordered_map<std::int32_t, protocol::Scalar>& partitions,
-    const std::optional<LikePredicate>& like, const ParquetQuery* pipeline,
-    ParquetInputMetrics* metrics)
+    const std::optional<LikePredicate>& like, bool alias_columns,
+    ParquetInputMetrics* metrics, DeletePositions& positions)
 {
     if (projection.empty() || projection.size() > protocol::max_bigint_channels ||
         split.path.empty() || split.path.find('\0') != std::string::npos ||
@@ -487,7 +488,7 @@ duckdb_prepared_statement prepare_parquet_query(
             columns += ", ";
         }
         columns += names.at(projection[channel].field_id);
-        if (pipeline) {
+        if (alias_columns) {
             columns += " AS c" + std::to_string(channel);
         }
     }
@@ -533,7 +534,7 @@ duckdb_prepared_statement prepare_parquet_query(
     }
     const auto selected = select_row_groups(split, groups);
     if (selected.empty()) {
-        return nullptr;
+        return {};
     }
     if (metrics) {
         *metrics = physical_metrics(selected, group_bytes, group_rows);
@@ -555,18 +556,58 @@ duckdb_prepared_statement prepare_parquet_query(
             string_expression(like->pattern);
         if (like->escape) sql += " ESCAPE " + string_expression(*like->escape);
     }
-    DeletePositions positions;
     if (has_deletes) {
         positions.load(connection, split);
         if (positions.list) {
             sql += " AND file_row_number NOT IN (SELECT unnest(?::BIGINT[]))";
         }
     }
+    return sql;
+}
+
+bool can_pair_scan(const Split& split)
+{
+    return split.path.compare(0, 5, "s3://") != 0 && split.position_deletes.empty() &&
+           split.partition_blocks.empty();
+}
+
+duckdb_prepared_statement prepare_parquet_query(
+    duckdb_connection connection, const Split& split, const std::vector<ColumnProjection>& projection,
+    const std::optional<ColumnComparison>& predicate, const std::unordered_map<std::int32_t, protocol::Scalar>& partitions,
+    const std::optional<LikePredicate>& like, const ParquetQuery* pipeline, ParquetInputMetrics* metrics,
+    const Split* peer)
+{
+    DeletePositions positions;
+    const auto* first = &split.path;
+    const std::string* second = nullptr;
+    auto sql = parquet_input_sql(connection, split, projection, predicate, partitions, like, pipeline != nullptr,
+                                 metrics, positions);
+    if (peer) {
+        if (!can_pair_scan(split) || !can_pair_scan(*peer) || !partitions.empty() ||
+            (pipeline && pipeline->select != "SELECT *")) {
+            throw std::invalid_argument("Expected two independent local scan splits");
+        }
+        // UNION ALL 保留相邻区间、重复行和各文件自己的字段映射，交由同一 DuckDB 调度器并行取数。
+        ParquetInputMetrics other;
+        auto next = parquet_input_sql(connection, *peer, projection, predicate, partitions, like, pipeline != nullptr,
+                                      metrics ? &other : nullptr, positions);
+        if (sql.empty()) {
+            sql = std::move(next);
+            first = &peer->path;
+        } else if (!next.empty()) {
+            sql += " UNION ALL " + next;
+            second = &peer->path;
+        }
+        if (metrics) {
+            metrics->compressed_bytes += other.compressed_bytes;
+            metrics->selected_rows += other.selected_rows;
+        }
+    }
+    if (sql.empty()) return nullptr;
     if (pipeline) {
         sql = pipeline->select + " FROM (" + sql + ") AS iceberg_input" + pipeline->suffix;
     }
-    auto prepared = prepare(connection, sql, split.path, positions.list);
-    return prepared;
+    return prepare(connection, sql, *first, positions.list, second);
 }
 
 // 构造扫描并立即校验 DuckDB 返回列的逻辑类型与计划投影一致。
@@ -574,11 +615,11 @@ duckdb_prepared_statement prepare_parquet_query(
 ParquetScan::ParquetScan(duckdb_connection connection, const Split& split, const std::vector<ColumnProjection>& projection,
                          std::optional<ColumnComparison> predicate,
                          const std::unordered_map<std::int32_t, protocol::Scalar>& partitions,
-                         const std::optional<LikePredicate>& like, const ParquetQuery* filter)
+                         const std::optional<LikePredicate>& like, const ParquetQuery* filter, const Split* peer)
 {
     ParquetInputMetrics metrics;
     Prepared statement{prepare_parquet_query(
-        connection, split, projection, predicate, partitions, like, filter, &metrics)};
+        connection, split, projection, predicate, partitions, like, filter, &metrics, peer)};
     if (!statement.handle) {
         return;
     }

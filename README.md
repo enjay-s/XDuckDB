@@ -162,13 +162,17 @@ Runner 在关闭测试服务前把逐表快照、预期快照 ID 和读回 Query
 
 开启扫描聚合时，普通扫描也会尝试把整组值域和过滤条件交给 DuckDB。支持直接列比较、常量 `IN` 和按字节比较的 VARCHAR。遇到无法等价绑定的表达式，整组仍由 Worker 执行。行组边界、分区值和位置删除先按 Iceberg 规则绑定，物理输入仍按选中的行组统计。
 
+普通过滤扫描和物化广播的直接探测输入可把两个已到达的本地 split 放进同一条 DuckDB 查询。两个输入各自校验授权、字段 ID 和行组，通过 `UNION ALL` 保留重复行。只有独立扫描连接关闭插入顺序约束，让 DuckDB 并行取数。含 LIMIT、分区值、位置删除或 S3 输入时逐个读取。调度统计保留每个 split 的权重和数量。
+
 设置 `XDUCKDB_FINAL_AGGREGATION=true` 可在无序 `RemoteSource` 上启用分组 FINAL pipeline，覆盖 DECIMAL `SUM`、`AVG` 和 `COUNT`。Worker 支持带类型保持投影的多个输入，按分支列序解码后，将 Trino Page 按批交给同一个 DuckDB 聚合，在没有输入时让出执行槽。含分支内全局 FINAL 和 PARTIAL 的计划复用 XDuckDB 的 Trino 聚合状态实现。使用 `--require-final-aggregation q01` 可核对相应 Task 的完成标记。扫描和 FINAL 都可独立开启，默认关闭。
 
 设置 `XDUCKDB_JOIN_PIPELINE=true` 可把绑定成功的等值 Join 链放到同一条 DuckDB 查询。单路广播、分区 Exchange 和本地 Iceberg 扫描按需提供输入。一个 Fragment 有多路广播时，Worker 轮转取页，将广播数据追加到受 DuckDB 共享内存和本地溢写额度约束的临时表，读完后提交原 Join 树。这样不同消费者可以独立确认各路广播。可以用 `--require-join-pipeline q09:3 --require-join-pipeline q13:4` 对照实际 Fragment 中的 Join 数与各 Task 的完成标记。该开关默认关闭。
 
 同时开启扫描聚合后，受支持的 Join 前后聚合也可以在同一条 DuckDB 查询中执行。开启 FINAL 聚合后，Join 的远端输入也可使用 DuckDB 按键合并 Trino 部分状态。标量广播 CROSS JOIN 在执行前等待右输入封口，并校验最多一行。`--require-join-input-aggregation q03:2 --require-join-input-aggregation q20:3` 核对指定 Fragment 的输入聚合和全部 Join。`--require-join-aggregation q19:1 --require-join-aggregation q21:2 --require-join-aggregation q21:4` 核对 Fragment 的全部聚合和 Join。Run156 Q21 Fragment 2 的真实形态是左侧 `AssignUniqueId -> Project -> FINAL` 九键归并聚合后进入 `LEFT JOIN`，右侧经本地 `GATHER` 和 `RemoteSource(REPLICATE)` 交付；Join 后是单阶段 SINGLE `bool_or`，再由外层 PARTIAL `count(*)` 汇总。residual 还会引用未进入 Join `rightOutputSymbols` 的物理列 `suppkey_38`。Run158 / `9fbaf29` 已在公开 GitHub CI 和四件 Artifact 语义复算中闭合 Run156 的 `LEFT/REPLICATED` 与 Run157 的 `RIGHT/PARTITIONED` 两个 Q21 形态，Tiny/SF1 Q21 均与 Java 结果一致；原始 TaskUpdate 逐字节回放、跨物理主机和生产数据验证仍是独立边界。该合同由 `tests/q21_fragment_contract_test.cpp` 和 `tests/iceberg_split_test.cpp` 的语义用例固定。
 
-当本地 PARTIAL 分组键直接参与单路广播 INNER JOIN 时，Worker 可用已收齐的 BIGINT 键提前过滤后续 split。每个通道最多收集 256 个键。广播未结束、读取未完成或收集超限时按原路径扫描。Exchange、分组、Join 和重复键匹配均保留。
+当本地 PARTIAL 分组键直接参与广播 INNER JOIN，或本地列直接参与多路物化广播的第一个 INNER JOIN 时，Worker 可用已收齐的 BIGINT 键提前过滤。每个通道最多收集 256 个键。流式广播启动或交付新页时可先推进一次 DuckDB，没有取页进展时最多让出一个调度周期。打开文件时广播未结束、读取未完成或收集超限就跳过预过滤。Exchange、分组、Join 和重复键匹配均保留。
+
+Exchange 计时里的 `duckdb_work` 记录首次打开探测侧扫描的时间 `first_probe_ns`，参与广播过滤判断的 split 数 `probe_splits`，实际使用完整键集的 split 数 `filtered_probe_splits` 和一次读取两个 split 的次数 `paired_scans`。
 
 加上 `--baseline-worker /path/to/previous/xduckdb-local-worker`，同一轮可对比 Java、旧 XDuckDB 和当前候选。三套拓扑共享 Iceberg 快照，按轮次轮换执行顺序。`--cpus` 依次绑定 Coordinator、客户端、两台 Worker 的逻辑 CPU。`--compare-query` 选出要重复测量的查询，默认每条预热一次、测量三次。`paired.jsonl` 记录每次的 Coordinator 耗时、客户端耗时、Worker 进程 CPU、结果校验和及 Task 落点。有任何一轮未通过结果或路由检查，该查询保留原始样本并跳过性能汇总。
 

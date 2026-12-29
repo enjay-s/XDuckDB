@@ -158,20 +158,29 @@ bool direct_group_keys(const GroupedAggregationPlan& group)
            std::none_of(group.key_expressions.begin(), group.key_expressions.end(), [](const auto& key) { return key; });
 }
 
-// INNER JOIN 只能命中广播中已有的非空键。沿直接分组键追溯到本地列，排除可能报错的计算表达式。
-std::optional<std::size_t> broadcast_probe_key(const BigintScanPlan& plan, const GroupedAggregationPlan& group)
+// 只有首个 INNER JOIN 的原始广播键才可用于扫描；右侧另有聚合时，传输键不一定是 Join 键。
+std::optional<std::size_t> broadcast_probe_key(const BigintScanPlan& plan)
 {
-    if (plan.joins.size() != 1) return std::nullopt;
     const auto& join = plan.joins.front();
-    if (!join.right.broadcast || join.kind != BigintJoinPlan::Kind::inner ||
+    if (!join.left.fragment.empty() || join.right.fragment.empty() || !join.right.broadcast || plan.aggregate_join_right ||
+        join.kind != BigintJoinPlan::Kind::inner || !plan.join_input_projection.empty() ||
+        !plan.scan_output.empty() || plan.scan_filter || !plan.scan_constraints.empty() ||
         join.previous_output_on_right || join.null_aware_anti || join.left.keys.size() != 1 ||
-        join.right.keys.size() != 1 || !direct_group_keys(group) || group.filter || !group.constraints.empty() ||
-        join.left.keys.front() >= group.outputs.size() || join.right.keys.front() >= join.right.layout.size() ||
+        join.right.keys.size() != 1 || join.right.keys.front() >= join.right.layout.size() ||
         join.right.layout[join.right.keys.front()] != BlockType::long_array) return std::nullopt;
+    const auto probe = join.left.keys.front();
+    if (!plan.upstream_aggregation) {
+        if (probe >= plan.columns.size() || plan.columns[probe].type != iceberg::ColumnType::bigint) return std::nullopt;
+        return probe;
+    }
+    // 沿 PARTIAL 的直接分组键追溯到本地列，排除可能报错的计算表达式。
+    const auto& group = *plan.upstream_aggregation;
+    if (!group.partial || !direct_group_keys(group) || group.filter || !group.constraints.empty() ||
+        probe >= group.outputs.size()) return std::nullopt;
     for (const auto& aggregate : group.aggregates) {
         if (aggregate.input && aggregate.input->operation != ScalarExpression::Op::input) return std::nullopt;
     }
-    const auto& output = group.outputs[join.left.keys.front()];
+    const auto& output = group.outputs[probe];
     if (output.expression || output.channel >= group.keys.size() || output.channel >= group.key_channels.size() ||
         output.type != BlockType::long_array) {
         return std::nullopt;
@@ -590,7 +599,7 @@ std::optional<JoinPipelinePlan> JoinPipelinePlan::bind(const BigintScanPlan& pla
                 preceding = '(' + *select + " FROM " + relation + ')';
             } else if (const auto aggregate = bind_partial_scan_input(upstream, plan.columns, output_layout, relation)) {
                 preceding = *aggregate;
-                result.probe_key = broadcast_probe_key(plan, upstream);
+                result.probe_key = broadcast_probe_key(plan);
             }
         } else if (final_aggregation && !upstream.partial && !first.fragment.empty()) {
             if (const auto aggregate = final_join_input(upstream, output_layout, source(first))) {
@@ -602,6 +611,7 @@ std::optional<JoinPipelinePlan> JoinPipelinePlan::bind(const BigintScanPlan& pla
         ++result.aggregations;
     } else {
         preceding = source(first);
+        if (partial_aggregation && result.materialize_broadcasts) result.probe_key = broadcast_probe_key(plan);
     }
     for (std::size_t index = 0; index < plan.joins.size(); ++index) {
         const auto& join = plan.joins[index];

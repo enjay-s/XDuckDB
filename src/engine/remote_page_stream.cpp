@@ -51,6 +51,20 @@ std::string binding_key(std::int64_t channel)
 
 }
 
+// 只保存可直接生成有界 IN 谓词的小集合，多路物化广播和流式广播使用同一上限。
+void BroadcastKeys::append(const protocol::BigintColumn& column)
+{
+    constexpr std::size_t limit = 256;
+    if (!values_) return;
+    if (column.size() > limit - values_->size()) {
+        values_.reset();
+        return;
+    }
+    for (const auto& key : column) {
+        if (key) values_->push_back(*key);
+    }
+}
+
 struct RemotePageStream::State {
     State(std::vector<protocol::BlockType> types, std::optional<std::size_t> key)
         : layout(std::move(types)), broadcast_key(key)
@@ -73,16 +87,8 @@ struct RemotePageStream::State {
     // 只看新解码的整页，续读 chunk 不重复收集。超出小表预算就丢弃全部键，避免部分键造成漏行。
     void collect_keys(const Batch& batch)
     {
-        constexpr std::size_t limit = 256;
         const std::lock_guard<std::mutex> lock(mutex);
-        if (!keys) return;
-        if (batch.rows > limit - keys->size()) {
-            keys.reset();
-            return;
-        }
-        for (const auto& key : std::get<protocol::BigintColumn>(batch.columns.at(*broadcast_key))) {
-            if (key) keys->push_back(*key);
-        }
+        if (keys) keys->append(std::get<protocol::BigintColumn>(batch.columns.at(*broadcast_key)));
     }
 
     // 锁内区分等待下一份输入和等待其他读取者释放解码额度。
@@ -223,7 +229,7 @@ struct RemotePageStream::State {
 
     const std::vector<protocol::BlockType> layout;
     const std::optional<std::size_t> broadcast_key;
-    std::optional<std::vector<std::int64_t>> keys;
+    std::optional<BroadcastKeys> keys;
     std::mutex mutex;
     std::string body;
     std::vector<std::string_view> pages;
@@ -335,7 +341,14 @@ std::optional<std::vector<std::int64_t>> RemotePageStream::completed_broadcast_k
     const std::lock_guard<std::mutex> lock(state_->mutex);
     if (!state_->complete || state_->readers || !state_->pending.empty() ||
         state_->page_index != state_->pages.size()) return std::nullopt;
-    return state_->keys;
+    if (!state_->keys) return std::nullopt;
+    return state_->keys->values();
+}
+
+bool RemotePageStream::collecting_broadcast_keys() const
+{
+    const std::lock_guard<std::mutex> lock(state_->mutex);
+    return !state_->complete && state_->keys && state_->keys->values().has_value();
 }
 
 // 查询当前是否存在 DuckDB 等待点。锁只保护 waiter 句柄是否存在，不执行唤醒回调。
