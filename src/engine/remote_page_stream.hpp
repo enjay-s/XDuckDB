@@ -3,6 +3,7 @@
 #include "engine/query_pipeline.hpp"
 
 #include <algorithm>
+#include <bitset>
 #include <chrono>
 #include <functional>
 #include <optional>
@@ -19,6 +20,21 @@ public:
 
 private:
     std::optional<std::vector<std::int64_t>> values_{std::in_place};
+};
+
+// 流式广播超出精确键集时，用有界位图排除确定不匹配的行。哈希冲突由原 INNER JOIN 复核。
+class BroadcastMask {
+public:
+    // 每个输入最多接收 65536 行。超限时调用方丢弃整个位图。
+    bool append(const protocol::BigintColumn& column);
+    // 广播封口后按键列原地筛选，所有列使用相同的行下标。
+    void filter(iceberg::ProjectedRows& rows, std::size_t channel) const;
+
+private:
+    static constexpr unsigned bits = 18;
+    static std::size_t index(std::int64_t key);
+    std::bitset<1U << bits> entries_;
+    std::size_t remaining_ = 65536;
 };
 
 // 单个远端输入通道的帧切分、解码、chunk 展开和行数统计，用于诊断而不是资源计费。
@@ -66,6 +82,8 @@ public:
                      bool parallel = false, std::optional<std::size_t> broadcast_key = {});
     // 只在所有生产者结束且页已读完后发布完整的小广播键集。未就绪和超限均返回空 optional。
     std::optional<std::vector<std::int64_t>> completed_broadcast_keys() const;
+    // 仅当精确集合超限且广播全部读完时返回只读位图。
+    std::shared_ptr<const BroadcastMask> completed_broadcast_mask() const;
     // 键集仍有可能收齐时，调度器可在打开本地文件前先推进一次广播。
     bool collecting_broadcast_keys() const;
     // 从 DuckDB 连接状态移除通道并释放当前响应体；不得在 DuckDB 执行该通道时析构。

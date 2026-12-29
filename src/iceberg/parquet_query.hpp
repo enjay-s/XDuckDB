@@ -15,6 +15,8 @@ std::string binary_literal(std::string_view value);
 struct ParquetQuery {
     std::string select;
     std::string suffix;
+    // 扫描过滤后仅物化 Join 所需列。空向量沿用原投影，允许输出通道重排或重复。
+    std::vector<std::size_t> output_channels{};
 };
 
 // 准备绑定好文件、位置删除和分区参数的 Parquet 查询。

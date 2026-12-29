@@ -605,7 +605,18 @@ duckdb_prepared_statement prepare_parquet_query(
     }
     if (sql.empty()) return nullptr;
     if (pipeline) {
-        sql = pipeline->select + " FROM (" + sql + ") AS iceberg_input" + pipeline->suffix;
+        auto select = pipeline->select;
+        if (!pipeline->output_channels.empty()) {
+            if (select != "SELECT *") throw std::invalid_argument("Cannot project an aggregate scan");
+            select = "SELECT ";
+            for (std::size_t i = 0; i < pipeline->output_channels.size(); ++i) {
+                const auto channel = pipeline->output_channels[i];
+                if (channel >= projection.size()) throw std::invalid_argument("Invalid Parquet output channel");
+                if (i) select += ", ";
+                select += "c" + std::to_string(channel);
+            }
+        }
+        sql = select + " FROM (" + sql + ") AS iceberg_input" + pipeline->suffix;
     }
     return prepare(connection, sql, *first, positions.list, second);
 }
@@ -625,9 +636,13 @@ ParquetScan::ParquetScan(duckdb_connection connection, const Split& split, const
     }
     input_metrics_.compressed_bytes = metrics.compressed_bytes;
     input_metrics_.selected_rows = metrics.selected_rows;
-    state_ = std::make_unique<State>(statement, projection);
-    for (idx_t index = 0; index < projection.size(); ++index) {
-        const auto& column = projection[index];
+    std::vector<ColumnProjection> output;
+    if (filter) {
+        for (const auto channel : filter->output_channels) output.push_back(projection.at(channel));
+    }
+    state_ = std::make_unique<State>(statement, output.empty() ? projection : output);
+    for (idx_t index = 0; index < state_->columns.size(); ++index) {
+        const auto& column = state_->columns[index];
         auto type = duckdb_column_logical_type(&state_->result.value, index);
         const auto actual = duckdb_get_type_id(type);
         const auto expected = [&] {

@@ -1355,6 +1355,9 @@ void broadcast_scan_filter(duckdb_connection connection)
     require(!outer || !outer->probe_key, "An outer join must preserve unmatched probe rows");
     fragment.upstream_aggregation.reset();
     fragment.joins.front().kind = BigintJoinPlan::Kind::inner;
+    const auto direct = JoinPipelinePlan::bind(fragment, true);
+    require(direct && direct->probe_key == 0 && !direct->materializes(1),
+            "A direct broadcast probe must retain the streaming join");
     fragment.joins.push_back({{"middle", "", 2, {1}, {bigint, bigint}},
                               {"second", "3", 1, {0}, {bigint}, false, true}, {0, 1}});
     const auto materialized = JoinPipelinePlan::bind(fragment, true);
@@ -1369,9 +1372,21 @@ void broadcast_scan_filter(duckdb_connection connection)
     collected.append({9});
     collected.append({1});
     require(!collected.values(), "A later page cannot revive an incomplete broadcast set");
+    {
+        xduckdb::engine::BroadcastMask mask;
+        require(mask.append({INT64_MIN, INT64_MAX, -1, 0, std::nullopt}) &&
+                mask.append(BigintColumn(65531, 0)), "A full broadcast mask rejected a valid page");
+        xduckdb::iceberg::ProjectedRows rows{{VarcharColumn{"a", "b", "c", "d", "e", "f", "g"},
+            BigintColumn{INT64_MIN, std::nullopt, 1, INT64_MAX, -1, 0, 0}}, 7};
+        mask.filter(rows, 1);
+        require(rows.count == 5 && std::get<VarcharColumn>(rows.columns[0]) == VarcharColumn{"a", "d", "e", "f", "g"} &&
+                std::get<BigintColumn>(rows.columns[1]) == BigintColumn{INT64_MIN, INT64_MAX, -1, 0, 0},
+                "Broadcast mask changed probe multiplicity, sign or payload alignment");
+        require(!mask.append({7}), "A broadcast mask cannot silently truncate a page");
+    }
 
     query(connection, "SET threads = 2");
-    for (const int count : {0, 4, 258}) {
+    for (const int count : {0, 4, 258, 65538}) {
         xduckdb::engine::RemotePageStream source(connection, {bigint}, 0, true, 0);
         QueryPipeline pipe(connection, "SELECT count(*) FROM xduckdb_remote_pages(0)");
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
@@ -1388,6 +1403,7 @@ void broadcast_scan_filter(duckdb_connection connection)
                                                 encode_projection({second}, second.size())}), 2);
         }
         require(!source.completed_broadcast_keys(), "A partial broadcast cannot exclude probe keys");
+        require(!source.completed_broadcast_mask(), "A partial mask must never exclude probe keys");
         source.finish();
         require(!source.collecting_broadcast_keys(), "A sealed stream must not delay the probe");
         bool finished = false;
@@ -1405,10 +1421,20 @@ void broadcast_scan_filter(duckdb_connection connection)
         }
         require(finished && outputs == 1, "Broadcast collection did not terminate");
         auto keys = source.completed_broadcast_keys();
-        if (count > 256) {
+        if (count > 65536) {
+            require(!keys && !source.completed_broadcast_mask(),
+                    "A stream exceeding both budgets must not retain a partial filter");
+        } else if (count > 256) {
             require(!keys, "An oversized broadcast must discard all collected keys");
+            const auto mask = source.completed_broadcast_mask();
+            require(mask != nullptr, "A complete medium-sized broadcast lost its mask");
+            xduckdb::iceberg::ProjectedRows rows{{BigintColumn{7, 2, -2, 7, std::nullopt}}, 5};
+            mask->filter(rows, 0);
+            require(std::get<BigintColumn>(rows.columns[0]) == BigintColumn{7, -2, 7},
+                    "Broadcast mask lost a match across pages");
         } else {
             require(keys.has_value(), "A fully consumed small broadcast lost its keys");
+            require(!source.completed_broadcast_mask(), "Small broadcasts should use the exact filter");
             std::sort(keys->begin(), keys->end());
             require(count ? *keys == std::vector<std::int64_t>{-2, -2, 7} : keys->empty(),
                     "Broadcast collection lost keys or included NULL");
@@ -1610,6 +1636,14 @@ void scan_aggregation_pipeline(duckdb_connection connection)
         require(rows && rows->count == 1 && !scan.next_columns(4096) && scan.input_metrics().selected_rows == 5,
                 "Parquet filters must preserve delete positions, NULL semantics and split accounting");
         require(!xduckdb::iceberg::can_pair_scan(split), "Position deletes require their own file binding");
+        auto projected = *bound;
+        projected.output_channels = {2, 0, 2};
+        xduckdb::iceberg::ParquetScan probe(connection, split, filtered.columns, {}, {}, {}, &projected);
+        const auto batch = probe.next_columns(4096);
+        require(batch && batch->count == 1 && batch->columns.size() == 3 &&
+                std::get<Int32Column>(batch->columns[0]) == std::get<Int32Column>(batch->columns[2]) &&
+                std::holds_alternative<Int128Column>(batch->columns[1]) && !probe.next_columns(4096),
+                "Join projection must preserve filter-only columns, output order and duplicate channels");
         filtered.scan_filter->operation = Op::like;
         require(!bind_parquet_filter(filtered), "Unsupported predicates must retain the original scan path");
     }

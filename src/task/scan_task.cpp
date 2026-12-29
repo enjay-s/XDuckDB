@@ -288,6 +288,7 @@ ScanTask::ScanTask(_duckdb_connection* connection, std::string catalog_id, std::
     if (join_pipeline) {
         join_pipeline_plan_ = JoinPipelinePlan::bind(
             plan_, scan_aggregation, static_cast<std::int64_t>(unique_id_prefix_), final_aggregation);
+        if (join_pipeline_plan_ && parquet_filter_) parquet_filter_->output_channels = plan_.scan_output;
     }
     if (plan_.grouped_aggregation && !scan_aggregation_plan_ && !final_aggregation_plan_ &&
         (!join_pipeline_plan_ || !join_pipeline_plan_->partial_aggregation)) {
@@ -1245,12 +1246,14 @@ void ScanTask::open_scan(iceberg::Split split, std::int64_t weight)
                 predicate += ')';
             }
             parquet_filter_ = iceberg::ParquetQuery{"SELECT *", std::move(predicate)};
+        } else if (!keys && !join_pipeline_plan_->materializes(1)) {
+            probe_mask_ = join_pipeline_->source(1).completed_broadcast_mask();
         }
     }
     // 只合并已到达的输入，不为凑批等待，也不跨越 LIMIT、位置删除或分区值。
     protocol::IcebergSplit* peer = nullptr;
     // 大广播超过键集预算后仍可并行读取；流式广播尚未封口时保留下一次打开文件的过滤机会。
-    const bool unordered = parquet_filter_ || (probe && join_pipeline_plan_->materializes(1));
+    const bool unordered = parquet_filter_ || probe_mask_ || (probe && join_pipeline_plan_->materializes(1));
     if (database_ && unordered && !remaining_rows_ && iceberg::can_pair_scan(split) && !local_splits_.empty() &&
         iceberg::can_pair_scan(local_splits_.front().file)) {
         peer = &local_splits_.front();
@@ -1271,7 +1274,7 @@ void ScanTask::open_scan(iceberg::Split split, std::int64_t weight)
     }
     if (probe) {
         timing_.probe_splits += active_local_splits_;
-        if (parquet_filter_) timing_.filtered_probe_splits += active_local_splits_;
+        if (parquet_filter_ || probe_mask_) timing_.filtered_probe_splits += active_local_splits_;
     }
 }
 
@@ -1373,9 +1376,10 @@ ScanState ScanTask::step_join_pipeline()
             }
             if (scan_) {
                 if (auto rows = read_scan_columns(protocol::result_buffer_bytes)) {
-                    if (!plan_.scan_output.empty() || (!parquet_filter_ && (plan_.scan_filter || !plan_.scan_constraints.empty()))) {
+                    if (!parquet_filter_ && (!plan_.scan_output.empty() || plan_.scan_filter || !plan_.scan_constraints.empty())) {
                         rows = filter_scan(*rows);
                     }
+                    if (probe_mask_) probe_mask_->filter(*rows, *join_pipeline_plan_->probe_key);
                     if (rows->count != 0) stream.push(std::move(*rows));
                 } else {
                     close_active_scan();

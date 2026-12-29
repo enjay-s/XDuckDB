@@ -65,6 +65,42 @@ void BroadcastKeys::append(const protocol::BigintColumn& column)
     }
 }
 
+std::size_t BroadcastMask::index(std::int64_t key)
+{
+    // 取乘法散列的高位，避免递增键或低位固定的键集中在少量槽位。
+    return (static_cast<std::uint64_t>(key) * 11400714819323198485ULL) >> (64 - bits);
+}
+
+bool BroadcastMask::append(const protocol::BigintColumn& column)
+{
+    if (column.size() > remaining_) return false;
+    remaining_ -= column.size();
+    for (const auto& key : column) {
+        if (key) entries_.set(index(*key));
+    }
+    return true;
+}
+
+void BroadcastMask::filter(iceberg::ProjectedRows& rows, std::size_t channel) const
+{
+    const auto& keys = std::get<protocol::BigintColumn>(rows.columns.at(channel));
+    if (keys.size() != rows.count) throw std::invalid_argument("Broadcast probe key size mismatch");
+    std::vector<std::size_t> selected;
+    selected.reserve(rows.count);
+    for (std::size_t i = 0; i < rows.count; ++i) {
+        if (keys[i] && entries_[index(*keys[i])]) selected.push_back(i);
+    }
+    if (selected.size() == rows.count) return;
+    for (auto& column : rows.columns) {
+        std::visit([&](auto& values) {
+            if (values.size() != rows.count) throw std::invalid_argument("Broadcast probe column size mismatch");
+            for (std::size_t i = 0; i < selected.size(); ++i) values[i] = values[selected[i]];
+            values.resize(selected.size());
+        }, column);
+    }
+    rows.count = selected.size();
+}
+
 struct RemotePageStream::State {
     State(std::vector<protocol::BlockType> types, std::optional<std::size_t> key)
         : layout(std::move(types)), broadcast_key(key)
@@ -74,6 +110,7 @@ struct RemotePageStream::State {
                 throw std::invalid_argument("Expected a BIGINT broadcast key");
             }
             keys.emplace();
+            mask = std::make_shared<BroadcastMask>();
         }
     }
 
@@ -84,11 +121,20 @@ struct RemotePageStream::State {
         std::size_t position = 0;
     };
 
-    // 只看新解码的整页，续读 chunk 不重复收集。超出小表预算就丢弃全部键，避免部分键造成漏行。
+    // 只看新解码的整页，续读 chunk 不重复收集。精确集合和位图分别超限后永久放弃。
     void collect_keys(const Batch& batch)
     {
         const std::lock_guard<std::mutex> lock(mutex);
-        if (keys) keys->append(std::get<protocol::BigintColumn>(batch.columns.at(*broadcast_key)));
+        if (!keys) return;
+        const auto& column = std::get<protocol::BigintColumn>(batch.columns.at(*broadcast_key));
+        keys->append(column);
+        if (mask && !mask->append(column)) mask.reset();
+    }
+
+    // finish 可能先于最后一个读取者返回。精确集合和位图必须遵循同一封口条件。
+    bool broadcast_complete() const
+    {
+        return keys && complete && readers == 0 && pending.empty() && page_index == pages.size();
     }
 
     // 锁内区分等待下一份输入和等待其他读取者释放解码额度。
@@ -230,6 +276,7 @@ struct RemotePageStream::State {
     const std::vector<protocol::BlockType> layout;
     const std::optional<std::size_t> broadcast_key;
     std::optional<BroadcastKeys> keys;
+    std::shared_ptr<BroadcastMask> mask;
     std::mutex mutex;
     std::string body;
     std::vector<std::string_view> pages;
@@ -335,20 +382,24 @@ RemotePageStream::~RemotePageStream()
     context(connection_).registered_state->Remove(key_);
 }
 
-// finish 可能先于最后一个读取者返回，必须同时检查响应游标、在途和续读批次。
 std::optional<std::vector<std::int64_t>> RemotePageStream::completed_broadcast_keys() const
 {
     const std::lock_guard<std::mutex> lock(state_->mutex);
-    if (!state_->complete || state_->readers || !state_->pending.empty() ||
-        state_->page_index != state_->pages.size()) return std::nullopt;
-    if (!state_->keys) return std::nullopt;
+    if (!state_->broadcast_complete()) return std::nullopt;
     return state_->keys->values();
+}
+
+std::shared_ptr<const BroadcastMask> RemotePageStream::completed_broadcast_mask() const
+{
+    const std::lock_guard<std::mutex> lock(state_->mutex);
+    if (!state_->broadcast_complete() || state_->keys->values()) return {};
+    return state_->mask;
 }
 
 bool RemotePageStream::collecting_broadcast_keys() const
 {
     const std::lock_guard<std::mutex> lock(state_->mutex);
-    return !state_->complete && state_->keys && state_->keys->values().has_value();
+    return !state_->complete && state_->keys && (state_->keys->values() || state_->mask);
 }
 
 // 查询当前是否存在 DuckDB 等待点。锁只保护 waiter 句柄是否存在，不执行唤醒回调。

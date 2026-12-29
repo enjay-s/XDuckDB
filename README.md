@@ -170,7 +170,9 @@ Runner 在关闭测试服务前把逐表快照、预期快照 ID 和读回 Query
 
 同时开启扫描聚合后，受支持的 Join 前后聚合也可以在同一条 DuckDB 查询中执行。开启 FINAL 聚合后，Join 的远端输入也可使用 DuckDB 按键合并 Trino 部分状态。标量广播 CROSS JOIN 在执行前等待右输入封口，并校验最多一行。`--require-join-input-aggregation q03:2 --require-join-input-aggregation q20:3` 核对指定 Fragment 的输入聚合和全部 Join。`--require-join-aggregation q19:1 --require-join-aggregation q21:2 --require-join-aggregation q21:4` 核对 Fragment 的全部聚合和 Join。Run156 Q21 Fragment 2 的真实形态是左侧 `AssignUniqueId -> Project -> FINAL` 九键归并聚合后进入 `LEFT JOIN`，右侧经本地 `GATHER` 和 `RemoteSource(REPLICATE)` 交付；Join 后是单阶段 SINGLE `bool_or`，再由外层 PARTIAL `count(*)` 汇总。residual 还会引用未进入 Join `rightOutputSymbols` 的物理列 `suppkey_38`。Run158 / `9fbaf29` 已在公开 GitHub CI 和四件 Artifact 语义复算中闭合 Run156 的 `LEFT/REPLICATED` 与 Run157 的 `RIGHT/PARTITIONED` 两个 Q21 形态，Tiny/SF1 Q21 均与 Java 结果一致；原始 TaskUpdate 逐字节回放、跨物理主机和生产数据验证仍是独立边界。该合同由 `tests/q21_fragment_contract_test.cpp` 和 `tests/iceberg_split_test.cpp` 的语义用例固定。
 
-当本地 PARTIAL 分组键直接参与广播 INNER JOIN，或本地列直接参与多路物化广播的第一个 INNER JOIN 时，Worker 可用已收齐的 BIGINT 键提前过滤。每个通道最多收集 256 个键。流式广播启动或交付新页时可先推进一次 DuckDB，没有取页进展时最多让出一个调度周期。打开文件时广播未结束、读取未完成或收集超限就跳过预过滤。Exchange、分组、Join 和重复键匹配均保留。
+当本地 PARTIAL 分组键或本地列直接参与首个广播 INNER JOIN 时，Worker 可用已收齐的 BIGINT 键提前过滤。每个通道最多保留 256 个精确键。流式广播超过精确集合预算时，最多对 65,536 行使用 32 KiB 位图，排除肯定不匹配的探测行。哈希冲突、重复键和剩余谓词仍由原 Join 处理。普通过滤条件已完整绑定时，扫描只向 Join 交付投影需要的列，过滤专用列仍计入物理输入。
+
+流式广播启动或交付新页时可先推进一次 DuckDB，没有取页进展时最多让出一个调度周期。打开文件时广播未结束、读取未完成或两个预算都超限就跳过预过滤。Exchange、分组和 Join 全部保留。
 
 Exchange 计时里的 `duckdb_work` 记录首次打开探测侧扫描的时间 `first_probe_ns`，参与广播过滤判断的 split 数 `probe_splits`，实际使用完整键集的 split 数 `filtered_probe_splits` 和一次读取两个 split 的次数 `paired_scans`。
 

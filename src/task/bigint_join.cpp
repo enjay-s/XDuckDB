@@ -611,7 +611,9 @@ std::optional<JoinPipelinePlan> JoinPipelinePlan::bind(const BigintScanPlan& pla
         ++result.aggregations;
     } else {
         preceding = source(first);
-        if (partial_aggregation && result.materialize_broadcasts) result.probe_key = broadcast_probe_key(plan);
+        if (partial_aggregation && (result.materialize_broadcasts || plan.joins.size() == 1)) {
+            result.probe_key = broadcast_probe_key(plan);
+        }
     }
     for (std::size_t index = 0; index < plan.joins.size(); ++index) {
         const auto& join = plan.joins[index];

@@ -387,6 +387,7 @@ private:
     std::unique_ptr<ScanConnection> broadcast_connection_;
     std::vector<std::unique_ptr<engine::TemporaryTable>> broadcast_inputs_;
     engine::BroadcastKeys materialized_keys_;
+    std::shared_ptr<const engine::BroadcastMask> probe_mask_;
     std::optional<std::uint64_t> probe_yield_at_fetch_;
     std::vector<bool> scalar_broadcast_seen_;
     std::unique_ptr<JoinPipeline> join_pipeline_;
