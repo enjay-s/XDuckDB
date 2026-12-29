@@ -1251,6 +1251,43 @@ void final_aggregation_pipeline(duckdb_connection connection)
         }
         require(limit_hit, "FINAL source did not enforce its vector byte budget");
     }
+    // 同时停住两个 reader，再分批投递。多次封口不得重复回调或遗漏挂起任务。
+    query(connection, "SET threads = 2");
+    for (const bool cancel : {true, false}) {
+        RemoteQueryPipeline parallel(connection, "SELECT count(*), min(c0), max(c0) FROM xduckdb_remote_pages(0)",
+                                     {bigint}, {bigint, bigint, bigint}, true);
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        while (parallel.input().work().peak_waiters < 2 && std::chrono::steady_clock::now() < deadline) {
+            parallel.step();
+            std::this_thread::yield();
+        }
+        require(parallel.input().work().peak_waiters == 2, "RemoteSource did not park two PipelineTasks");
+        if (cancel) continue;
+        for (int batch = 0; batch < 3; ++batch) {
+            const auto page = encode_projection({BigintColumn(1024, batch)}, 1024);
+            while (!parallel.input().waiting() && std::chrono::steady_clock::now() < deadline) parallel.step();
+            parallel.input().push(frame_serialized_pages({page, page}), 2);
+        }
+        while (!parallel.input().waiting() && std::chrono::steady_clock::now() < deadline) parallel.step();
+        parallel.input().finish();
+        parallel.input().finish();
+        bool finished = false;
+        std::size_t outputs = 0;
+        while (!finished && std::chrono::steady_clock::now() < deadline) {
+            const auto status = parallel.step();
+            if (status == Status::output) {
+                const auto result = parallel.output();
+                require(result.count == 1 && std::get<BigintColumn>(result.columns.at(0)).at(0) == 6144 &&
+                            std::get<BigintColumn>(result.columns.at(1)).at(0) == 0 &&
+                            std::get<BigintColumn>(result.columns.at(2)).at(0) == 2,
+                        "Parallel readers lost or duplicated rows");
+                ++outputs;
+            }
+            finished = status == Status::finished;
+        }
+        require(finished && outputs == 1 && parallel.input().work().pages == 6, "Parallel EOS did not drain");
+    }
+    query(connection, "SET threads = 1");
 }
 
 void streaming_join_with_final_having(duckdb_connection connection)

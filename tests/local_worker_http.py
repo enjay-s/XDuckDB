@@ -1430,16 +1430,16 @@ def check_node_plan_rejection(executable, directory):
 
 def check_node_request_burst(executable, directory):
     """占满 HTTP 读线程后突发节点查询，核对高并发配置的排队能力和默认配置的拒绝计数。"""
-    for limit, expect_rejection in ((48, False), (16, True)):
+    for limit, readers_count, expect_rejection in ((48, 24, False), (16, 8, True), (96, 32, False)):
         headers, env = fixture_auth()
         env.update(XDUCKDB_MAX_ACTIVE_TASKS=str(limit), XDUCKDB_SHUTDOWN_GRACE_SECONDS="1")
         with running_worker(executable, CATALOG, directory, ("1", "native-burst", "fixture"), env) as (port, _):
             address = ("127.0.0.1", port)
             with ExitStack() as requests:
                 clients = []
-                # 8 条未发完的请求只阻塞读头阶段，退出时先释放它们，再读取队列中全部响应。
+                # 按各档 HTTP 线程上限占满读头阶段，再检查队列容量和拒绝计数。
                 with ExitStack() as readers:
-                    for _ in range(8):
+                    for _ in range(readers_count):
                         reader = readers.enter_context(socket.create_connection(address, timeout=3))
                         reader.sendall(b"GET /v1/info HTTP/1.1\r\n")
                     for _ in range(48):
@@ -1472,6 +1472,18 @@ def check_admission_and_long_poll(executable, directory):
     waiting["splitAssignments"][0].update(splits=[], noMoreSplits=False)
     active = "/v1/task/admission.0.0.0"
     queued = "/v1/task/admission.0.1.0"
+    # 高并发池不能让多个空分区连续占用取页线程。重复拉取必须保留原 token。
+    with running_worker(executable, CATALOG, directory, ("1", "native-poll", "fixture"),
+                        {**env, "XDUCKDB_MAX_ACTIVE_TASKS": "96"}) as (port, _):
+        require(fetch(port, "POST", active, waiting, headers)[0] == 200, "Could not start poll fixture")
+        began = time.monotonic()
+        for _ in range(3):
+            status, result, _ = fetch(port, "GET", active + "/results/0/0", headers=headers)
+            require(status == 204 and result["x-trino-page-end-sequence-id"] == "0" and
+                    result["x-trino-buffer-complete"] == "false", "Empty poll advanced its token")
+        require(time.monotonic() - began < 0.4, "Empty partitions monopolized the fetch pool")
+        require(fetch(port, "DELETE", active, headers=headers)[0] == 200, "Could not cancel poll fixture")
+
     with running_worker(executable, CATALOG, directory, ("1", "native-admission", "fixture"), env) as (port, _):
         def call(method, path, payload=None, extra=None):
             """通过受信 fixture JWT 发起一次 HTTP 请求，并返回状态码、响应头和 JSON 或原始响应体。"""

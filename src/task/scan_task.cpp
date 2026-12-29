@@ -1067,12 +1067,25 @@ void ScanTask::publish_projection(const iceberg::ProjectedRows& rows)
             continue;
         }
         auto& output = *results_[partition];
-        auto columns = protocol::empty_projection(rows.columns);
-        const auto overhead = 16 + 40 * columns.size();
+        const auto overhead = 16 + 40 * rows.columns.size();
         auto bytes = overhead;
-        std::size_t count = 0;
-        const auto publish = [&] {
-            auto encoded = protocol::encode_projection(columns, count);
+        std::size_t begin = 0;
+        const auto publish = [&](std::size_t end) {
+            const auto count = end - begin;
+            // 先按字节预算切页，再按列收集分区行。整批发往同一分区时直接编码源列。
+            protocol::ProjectionPage selected;
+            if (count != rows.count) {
+                selected.reserve(rows.columns.size());
+                for (const auto& column : rows.columns) {
+                    selected.push_back(std::visit([&](const auto& values) -> protocol::ProjectionColumn {
+                        std::decay_t<decltype(values)> part;
+                        part.reserve(count);
+                        for (auto i = begin; i < end; ++i) part.push_back(values[indices[i]]);
+                        return part;
+                    }, column));
+                }
+            }
+            auto encoded = protocol::encode_projection(count == rows.count ? rows.columns : selected, count);
             if (plan_.round_robin) {
                 arbitrary_bytes_ += encoded.size();
                 output_bytes_ += encoded.size();
@@ -1084,22 +1097,23 @@ void ScanTask::publish_projection(const iceberg::ProjectedRows& rows)
             }
             pending_ = true;
         };
-        for (const auto row : indices) {
-            const auto size = protocol::projection_row_bytes(rows.columns, row);
+        const bool variable = std::any_of(rows.columns.begin(), rows.columns.end(), [](const auto& column) {
+            return std::holds_alternative<protocol::VarcharColumn>(column);
+        });
+        const auto width = variable ? 0 : protocol::projection_row_bytes(rows.columns, indices.front());
+        for (std::size_t i = 0; i < indices.size(); ++i) {
+            const auto size = variable ? protocol::projection_row_bytes(rows.columns, indices[i]) : width;
             if (overhead > output.limit || size > output.limit - overhead) {
                 throw std::invalid_argument("Trino projection row exceeds the output buffer");
             }
             if (size > output.limit - bytes) {
-                publish();
-                columns = protocol::empty_projection(rows.columns);
-                count = 0;
+                publish(i);
+                begin = i;
                 bytes = overhead;
             }
-            protocol::append_projection_row(columns, rows.columns, row);
             bytes += size;
-            ++count;
         }
-        publish();
+        publish(indices.size());
     }
 }
 
@@ -1379,7 +1393,7 @@ ScanState ScanTask::step()
                         connection_, plan_.window->sql, plan_.window->input_layout, plan_.window->layout)
                         : std::make_unique<engine::RemoteQueryPipeline>(
                             connection_, final_aggregation_plan_->sql, plan_.grouped_aggregation->input_layout,
-                            final_aggregation_plan_->intermediate);
+                            final_aggregation_plan_->intermediate, true);
                 }
                 if (remote_pipeline_->input().waiting()) {
                     if (!remotes_.empty()) return state_ = ScanState::ready_for_remote;

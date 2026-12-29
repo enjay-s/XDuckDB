@@ -646,7 +646,9 @@ JoinPipeline::JoinPipeline(duckdb_connection connection, const JoinPipelinePlan&
     sources_.resize(plan.sources.size());
     for (std::size_t channel = 0; channel < plan.sources.size(); ++channel) {
         if (!plan.materializes(channel)) {
-            sources_[channel] = std::make_unique<engine::RemotePageStream>(connection, plan.sources[channel].layout, channel);
+            // Join 的流式输入无顺序要求。广播只接收一份数据，各 reader 分领不同 chunk。
+            sources_[channel] = std::make_unique<engine::RemotePageStream>(
+                connection, plan.sources[channel].layout, channel, true);
         }
     }
     pipeline_.emplace(connection, plan.sql, engine::QueryPipeline::Planning::preserve_join_order);

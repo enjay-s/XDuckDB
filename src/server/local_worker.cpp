@@ -40,18 +40,23 @@ namespace {
 using namespace duckdb_httplib_openssl;
 using task::ScanState;
 constexpr std::size_t pending_task_limit = 128;
-constexpr std::size_t http_threads = 8;
-constexpr std::size_t max_blocking_requests = http_threads / 2;
+constexpr std::size_t reserved_http_threads = 4;
 constexpr std::size_t reserved_update_waiters = 1;
 constexpr auto task_readback_interval = std::chrono::milliseconds(200);
 using Clock = std::chrono::steady_clock;
 using WallClock = std::chrono::system_clock;
 using Nanoseconds = std::chrono::nanoseconds;
 
+// 每台 Worker 独立计数，等待名额随 HTTP 池一起扩展。
+struct RequestWaitBudget {
+    const std::size_t limit;
+    std::atomic<std::size_t> used{0};
+};
+
 // Task 锁与长轮询共享等待额度，为无关 Task 和节点控制请求预留 HTTP 线程。
 class RequestWaitSlot {
 public:
-    explicit RequestWaitSlot(std::atomic<std::size_t>& waiting, std::atomic<std::size_t>* update_waiters = nullptr)
+    explicit RequestWaitSlot(RequestWaitBudget& waiting, std::atomic<std::size_t>* update_waiters = nullptr)
         : waiting_(waiting), update_waiters_(update_waiters) {}
 
     bool acquire()
@@ -59,7 +64,7 @@ public:
         if (acquired_ != nullptr) {
             return true;
         }
-        return reserve(waiting_, max_blocking_requests) ||
+        return reserve(waiting_.used, waiting_.limit) ||
                (update_waiters_ != nullptr && reserve(*update_waiters_, reserved_update_waiters));
     }
     ~RequestWaitSlot()
@@ -84,7 +89,7 @@ private:
         return false;
     }
 
-    std::atomic<std::size_t>& waiting_;
+    RequestWaitBudget& waiting_;
     std::atomic<std::size_t>* update_waiters_;
     std::atomic<std::size_t>* acquired_ = nullptr;
 };
@@ -944,6 +949,7 @@ std::string exchange_timing(const task::ScanTiming& timing, const TaskWire& wire
     }
     const auto& work = timing.remote_page_work;
     json << "],\"duckdb_work\":{\"remote_pages_decoded\":" << work.pages << ",\"input_rows\":" << work.rows
+         << ",\"peak_waiters\":" << work.peak_waiters
          << ",\"page_framing_ns\":" << work.framing.count() << ",\"page_decode_ns\":" << work.decode.count()
          << ",\"input_chunk_ns\":" << work.chunk.count() << ",\"join_step_ns\":" << timing.join_step.count() << "}}";
     return json.str();
@@ -1086,12 +1092,14 @@ int serve_local(duckdb_database database, std::string catalog_id,
     // TaskStatus 和 TaskInfo 可同时到达。队列满时 httplib 会在解析路由前断开连接，包括 /v1/info。
     // 按准入上限给两类轮询留出排队空间，默认仍为 32，限制排队套接字总量。
     const auto queue_limit = std::clamp<std::size_t>(active_task_limit * 2, 32, 256);
-    server.new_task_queue = [queue_limit] { return new ThreadPool(http_threads, http_threads, queue_limit); };
+    // 等待名额耗尽时空响应会触发新一轮请求。高并发下增加等待者，同时保留更新和控制请求的处理能力。
+    const auto http_threads = std::clamp<std::size_t>(active_task_limit / 2, 8, 32);
+    server.new_task_queue = [queue_limit, http_threads] { return new ThreadPool(http_threads, http_threads, queue_limit); };
     TaskHttpRejections rejections;
     server.set_error_logger([&rejections](const Error& error, const Request*) {
         if (error == Error::ResourceExhaustion) rejections.record_queue_rejection();
     });
-    std::atomic<std::size_t> blocking_requests{0};
+    RequestWaitBudget blocking_requests{http_threads - reserved_http_threads};
     NodePageMemory node_memory(exchange_memory_bytes);
     std::unordered_map<std::string, std::shared_ptr<TaskEntry>> tasks;
     struct PendingTask {
@@ -1101,6 +1109,7 @@ int serve_local(duckdb_database database, std::string catalog_id,
     };
     std::unordered_map<std::string, PendingTask> pending_tasks;
     std::mutex registry_mutex;
+    std::condition_variable registered;
     std::atomic<bool> shutting_down{false};
     // 注册线程发布单调时钟截止点。即使下一次注册阻塞，探针也不会永久返回就绪。
     std::atomic<Clock::time_point> registration_deadline{Clock::time_point::min()};
@@ -1303,6 +1312,7 @@ int serve_local(duckdb_database database, std::string catalog_id,
                     pending_tasks.erase(pending);
                 }
                 tasks.emplace(id, task);
+                registered.notify_all();
                 created = true;
             }
         }
@@ -1330,13 +1340,24 @@ int serve_local(duckdb_database database, std::string catalog_id,
         respond(*task, response, false);
     });
     const auto get_task = [&](const Request& request, Response& response, bool status_only) {
-        const auto task = lookup(request);
+        RequestWaitSlot wait{blocking_requests};
+        auto task = lookup(request);
+        if (!task && node && wait.acquire()) {
+            // Coordinator 并发发出 POST 与状态请求。短等首包登记，避免正常乱序触发 503 和重试退避。
+            const auto id = task_id(request);
+            std::unique_lock<std::mutex> registry_lock(registry_mutex);
+            registered.wait_for(registry_lock, std::chrono::milliseconds(25), [&] {
+                const auto found = tasks.find(id);
+                if (found == tasks.end()) return false;
+                task = found->second;
+                return true;
+            });
+        }
         if (!task) {
             if (node) rejections.reject(response, TaskHttpRejections::unregistered_task);
             else response.status = 404;
             return;
         }
-        RequestWaitSlot wait{blocking_requests};
         auto lock = node ? std::unique_lock<std::mutex>(task->mutex, std::try_to_lock)
                          : lock_task(task->mutex, wait);
         if (!lock) {
@@ -1454,7 +1475,10 @@ int serve_local(duckdb_database database, std::string catalog_id,
             scheduler.schedule(task);
         }
         if (result.pages.empty() && !result.complete && result.token == token && wait.acquire()) {
-            task->updated.wait_for(lock, std::chrono::milliseconds(200), [&] {
+            // 多路空分区长轮询会占满消费端的取页线程，阻塞已有数据的分区。
+            // 高并发池把单次空等限制在一次取页重试间隔内，保留默认池和状态请求的等待语义。
+            const auto timeout = std::chrono::milliseconds(http_threads > 8 ? 10 : 200);
+            task->updated.wait_for(lock, timeout, [&] {
                 result = task->scan.results(buffer, token, maximum);
                 task->pages_changed();
                 return !result.pages.empty() || result.complete || task->ended();

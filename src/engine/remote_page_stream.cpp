@@ -68,7 +68,8 @@ struct RemotePageStream::State {
                 if (!input.interrupt_state || input.results_execution_mode != duckdb::AsyncResultsExecutionMode::TASK_EXECUTOR) {
                     throw duckdb::InternalException("RemoteSource requires asynchronous DuckDB execution");
                 }
-                waiter = *input.interrupt_state;
+                waiters.push_back(*input.interrupt_state);
+                work.peak_waiters = std::max(work.peak_waiters, waiters.size());
                 input.async_result = duckdb::AsyncResultType::BLOCKED;
                 std::function<void()> wake;
                 wake.swap(input_needed);
@@ -122,8 +123,9 @@ struct RemotePageStream::State {
     std::size_t page_index = 0;
     std::size_t row_count = 0;
     std::size_t position = 0;
-    std::optional<duckdb::InterruptState> waiter;
+    std::vector<duckdb::InterruptState> waiters;
     std::function<void()> input_needed;
+    bool parallel = false;
     bool complete = false;
     RemotePageWork work;
 };
@@ -150,6 +152,19 @@ struct ConnectionSource : duckdb::ClientContextState {
     explicit ConnectionSource(std::shared_ptr<RemotePageStream::State> source) : input(std::move(source)) {}
     std::shared_ptr<RemotePageStream::State> input;
 };
+
+// 无序 Join 和最终聚合允许两个 PipelineTask 轮流领取不同的 chunk。实际宽度仍受 DuckDB 线程和下游算子限制。
+struct ParallelSource : duckdb::GlobalTableFunctionState {
+    duckdb::idx_t MaxThreads() const override { return 2; }
+};
+
+// 有序输入和本地扫描沿用单任务约束。
+duckdb::unique_ptr<duckdb::GlobalTableFunctionState> init_source(duckdb::ClientContext&,
+                                                                 duckdb::TableFunctionInitInput& input)
+{
+    if (input.bind_data->Cast<BoundSource>().source->parallel) return duckdb::make_uniq<ParallelSource>();
+    return duckdb::make_uniq<duckdb::GlobalTableFunctionState>();
+}
 
 // DuckDB bind 阶段按 channel 找回共享 State，并按已校验的 Page layout 声明输出列。
 duckdb::unique_ptr<duckdb::FunctionData> bind_source(duckdb::ClientContext& client, duckdb::TableFunctionBindInput& input,
@@ -180,16 +195,18 @@ void RemotePageStream::register_function(duckdb_connection connection)
     auto& client = context(connection);
     client.RunFunctionInTransaction([&] {
         duckdb::CreateTableFunctionInfo info(
-            duckdb::TableFunction(function_name, {duckdb::LogicalType::BIGINT}, read_source, bind_source));
+            duckdb::TableFunction(function_name, {duckdb::LogicalType::BIGINT}, read_source, bind_source, init_source));
         duckdb::Catalog::GetSystemCatalog(client).CreateTableFunction(client, info);
     });
 }
 
 // 注册通道 State。DuckDB FunctionData 与 Exchange 线程共享 shared_ptr，
 // 因此即使 query pipeline 复制 FunctionData，也仍访问同一个输入队列和唤醒状态。
-RemotePageStream::RemotePageStream(duckdb_connection connection, std::vector<protocol::BlockType> layout, std::size_t channel)
+RemotePageStream::RemotePageStream(duckdb_connection connection, std::vector<protocol::BlockType> layout, std::size_t channel,
+                                   bool parallel)
     : connection_(connection), key_(binding_key(channel)), state_(std::make_shared<State>(std::move(layout)))
 {
+    state_->parallel = parallel;
     auto& states = *context(connection_).registered_state;
     if (states.Get<ConnectionSource>(key_)) {
         throw std::logic_error("A DuckDB Task input channel is already bound");
@@ -207,7 +224,7 @@ RemotePageStream::~RemotePageStream()
 bool RemotePageStream::waiting() const
 {
     const std::lock_guard<std::mutex> lock(state_->mutex);
-    return state_->waiter.has_value();
+    return !state_->waiters.empty();
 }
 
 // 重新检查 waiter 和安装回调在同一把锁下完成，覆盖 step 返回到定时作业入队之间的通知窗口。
@@ -216,7 +233,7 @@ void RemotePageStream::wake_on_input(std::function<void()> wake)
     {
         const std::lock_guard<std::mutex> lock(state_->mutex);
         if (state_->complete) return;
-        if (!state_->waiter) {
+        if (state_->waiters.empty()) {
             state_->input_needed = std::move(wake);
             return;
         }
@@ -244,10 +261,10 @@ RemotePageWork RemotePageStream::work() const
 void RemotePageStream::push(std::string body, std::uint64_t page_count, const protocol::PageProjection* projection)
 {
     // 仅在 DuckDB 已注册等待点时接受响应。锁内替换 body 和 page views，锁外回调，避免在状态锁上唤醒 DuckDB。
-    std::optional<duckdb::InterruptState> waiter;
+    std::vector<duckdb::InterruptState> waiters;
     {
         const std::lock_guard<std::mutex> lock(state_->mutex);
-        if (!state_->waiter || state_->complete) {
+        if (state_->waiters.empty() || state_->complete) {
             throw std::logic_error("RemoteSource input is not waiting for a response");
         }
         state_->body = std::move(body);
@@ -258,22 +275,22 @@ void RemotePageStream::push(std::string body, std::uint64_t page_count, const pr
             throw std::runtime_error("Trino RemoteSource token differs from the page count");
         }
         state_->work.framing += elapsed(framing_started);
-        waiter.swap(state_->waiter);
+        waiters.swap(state_->waiters);
     }
-    waiter->Callback();
+    for (auto& waiter : waiters) waiter.Callback();
 }
 
 // 发布 EOS 并唤醒等待中的 DuckDB 读取。重复结束只改变完成状态，不会重复向执行线程投递旧响应。
 void RemotePageStream::finish()
 {
     // 标记 EOS 并唤醒可能阻塞的 DuckDB 读取；重复 finish 只影响是否还有 waiter。
-    std::optional<duckdb::InterruptState> waiter;
+    std::vector<duckdb::InterruptState> waiters;
     {
         const std::lock_guard<std::mutex> lock(state_->mutex);
         state_->complete = true;
-        waiter.swap(state_->waiter);
+        waiters.swap(state_->waiters);
     }
-    if (waiter) waiter->Callback();
+    for (auto& waiter : waiters) waiter.Callback();
 }
 
 // 接收本地 Parquet 扫描批次。该重载不经过 HTTP Page 帧，只校验投影布局并把已解码列交给同一等待协议。
@@ -281,23 +298,23 @@ void RemotePageStream::push(iceberg::ProjectedRows rows)
 {
     // 本地扫描批次走同一等待/唤醒协议，但直接持有已解码列，避免再经过 HTTP Page 生命周期。
     protocol::require_projection_layout(rows.columns, state_->layout);
-    std::optional<duckdb::InterruptState> waiter;
+    std::vector<duckdb::InterruptState> waiters;
     {
         const std::lock_guard<std::mutex> lock(state_->mutex);
-        if (!state_->waiter || state_->complete || rows.count == 0) {
+        if (state_->waiters.empty() || state_->complete || rows.count == 0) {
             throw std::logic_error("DuckDB source cannot accept the local batch");
         }
         state_->columns = std::move(rows.columns);
         state_->row_count = rows.count;
         state_->position = 0;
-        waiter.swap(state_->waiter);
+        waiters.swap(state_->waiters);
     }
-    waiter->Callback();
+    for (auto& waiter : waiters) waiter.Callback();
 }
 
 RemoteQueryPipeline::RemoteQueryPipeline(duckdb_connection connection, const std::string& sql,
                                          const std::vector<protocol::BlockType>& input_layout,
-                                         const std::vector<protocol::BlockType>& output_layout)
-    : output_layout_(output_layout), input_(connection, input_layout), pipeline_(connection, sql) {}
+                                         const std::vector<protocol::BlockType>& output_layout, bool parallel)
+    : output_layout_(output_layout), input_(connection, input_layout, 0, parallel), pipeline_(connection, sql) {}
 
 }

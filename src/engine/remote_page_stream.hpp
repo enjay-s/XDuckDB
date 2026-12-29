@@ -2,6 +2,7 @@
 
 #include "engine/query_pipeline.hpp"
 
+#include <algorithm>
 #include <chrono>
 #include <functional>
 
@@ -14,6 +15,8 @@ struct RemotePageWork {
     std::chrono::nanoseconds chunk{0};
     std::uint64_t pages = 0;
     std::uint64_t rows = 0;
+    // 同一路输入同时挂起的 PipelineTask 峰值，不等同于 CPU 占用。
+    std::size_t peak_waiters = 0;
 
     RemotePageWork& operator+=(const RemotePageWork& other)
     {
@@ -22,6 +25,7 @@ struct RemotePageWork {
         chunk += other.chunk;
         pages += other.pages;
         rows += other.rows;
+        peak_waiters = std::max(peak_waiters, other.peak_waiters);
         return *this;
     }
 };
@@ -38,10 +42,12 @@ public:
 
     // 创建命名输入通道并登记到 DuckDB 连接状态。
     // layout 是远端 Trino Page 的物理 Block 顺序，channel 区分同一 Fragment 的多路输入。
+    // parallel 只用于允许乱序的算子。每批数据在锁内分配给一个读取者，后续计算可并行。
     // 通道名称由 channel 决定，析构时会先从连接状态注销，再释放共享状态和响应体。
     // 同一连接上的 register_function 和对象构造必须先于 DuckDB pipeline 创建；
     // push()/finish() 可由取页线程调用，但 push 新 body 与 DuckDB step 的状态切换由 State 锁协调。
-    RemotePageStream(duckdb_connection connection, std::vector<protocol::BlockType> layout, std::size_t channel = 0);
+    RemotePageStream(duckdb_connection connection, std::vector<protocol::BlockType> layout, std::size_t channel = 0,
+                     bool parallel = false);
     // 从 DuckDB 连接状态移除通道并释放当前响应体；不得在 DuckDB 执行该通道时析构。
     ~RemotePageStream();
     RemotePageStream(const RemotePageStream&) = delete;
@@ -72,14 +78,14 @@ private:
     std::shared_ptr<State> state_;
 };
 
-// 将一个远端输入通道和一条 DuckDB SQL 绑定为串行执行管线。
+// 将一个远端输入通道绑定到一条 DuckDB SQL。无序输入可由多个 PipelineTask 分批读取。
 // input 的响应体由 RemotePageStream 持有，output 视图只在当前 step/output 周期有效。
 class RemoteQueryPipeline {
 public:
     // 为一条 SQL 同时创建指定布局的 RemoteSource 输入和输出校验管线。
     RemoteQueryPipeline(duckdb_connection connection, const std::string& sql,
                         const std::vector<protocol::BlockType>& input_layout,
-                        const std::vector<protocol::BlockType>& output_layout);
+                        const std::vector<protocol::BlockType>& output_layout, bool parallel = false);
     // 返回管线持有的唯一 RemoteSource 通道；引用在 RemoteQueryPipeline 析构前有效。
     RemotePageStream& input() { return input_; }
     // 推进内部 QueryPipeline；调用方必须串行使用，等待状态不代表输入已封口。
@@ -88,7 +94,7 @@ public:
     iceberg::ProjectedRows output() const { return pipeline_.output(output_layout_); }
 
 private:
-    const std::vector<protocol::BlockType>& output_layout_;
+    const std::vector<protocol::BlockType> output_layout_;
     RemotePageStream input_;
     QueryPipeline pipeline_;
 };
