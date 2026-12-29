@@ -54,42 +54,40 @@ std::string binding_key(std::int64_t channel)
 struct RemotePageStream::State {
     explicit State(std::vector<protocol::BlockType> types) : layout(std::move(types)) {}
 
-    // 在 DuckDB 执行线程中推进当前 Page。无数据时保存 InterruptState 并返回 BLOCKED，取页线程 push 后负责唤醒。
-    void read(duckdb::TableFunctionInput& input, duckdb::DataChunk& output)
+    // 每个读取者独占一页。超过一个向量的页交还剩余游标，不复制列或底层字符串。
+    struct Batch {
+        protocol::ProjectionPage columns;
+        std::size_t rows = 0;
+        std::size_t position = 0;
+    };
+
+    // 锁内区分等待下一份输入和等待其他读取者释放解码额度。
+    bool needs_input() const
     {
-        std::unique_lock<std::mutex> lock(mutex);
-        while (position == row_count) {
-            columns.clear();
-            if (page_index == pages.size()) {
-                pages.clear();
-                std::string{}.swap(body);
-                page_index = 0;
-                if (complete) return;
-                if (!input.interrupt_state || input.results_execution_mode != duckdb::AsyncResultsExecutionMode::TASK_EXECUTOR) {
-                    throw duckdb::InternalException("RemoteSource requires asynchronous DuckDB execution");
-                }
-                waiters.push_back(*input.interrupt_state);
-                work.peak_waiters = std::max(work.peak_waiters, waiters.size());
-                input.async_result = duckdb::AsyncResultType::BLOCKED;
-                std::function<void()> wake;
-                wake.swap(input_needed);
-                lock.unlock();
-                if (wake) wake();
-                return;
-            }
-            const auto decode_started = Clock::now();
-            const auto page = pages[page_index++];
-            columns = projection ? projection->decode(page) : protocol::decode_projection(page);
-            protocol::require_projection_layout(columns, layout);
-            row_count = std::visit([](const auto& column) { return column.size(); }, columns.front());
-            position = 0;
-            work.decode += elapsed(decode_started);
-            ++work.pages;
+        return !complete && !waiters.empty() && readers == 0 && pending.empty() && page_index == pages.size();
+    }
+
+    // 只唤醒有页可领的任务。调用方在解锁后执行回调。
+    void take_waiters(std::vector<duckdb::InterruptState>& ready, std::size_t count)
+    {
+        if (count >= waiters.size()) {
+            ready.swap(waiters);
+            return;
         }
+        while (count-- > 0) {
+            ready.push_back(std::move(waiters.back()));
+            waiters.pop_back();
+        }
+    }
+
+    // 当前页的解码和向量写入均不占用游标锁，保留单向量的展开字节上限。
+    static std::size_t copy_chunk(Batch& batch, duckdb::DataChunk& output)
+    {
         // 字典或 RLE 的多个位置可能引用同一字符串，复制到 DuckDB 前限制展开后大小。
-        const auto chunk_started = Clock::now();
+        const auto& columns = batch.columns;
+        const auto position = batch.position;
         auto remaining = protocol::result_buffer_bytes;
-        const auto capacity = std::min<std::size_t>(output.GetCapacity(), row_count - position);
+        const auto capacity = std::min<std::size_t>(output.GetCapacity(), batch.rows - position);
         // 固定宽度列的预算与 NULL 无关，按首行一次计算整批容量。
         const bool variable = std::any_of(columns.begin(), columns.end(), [](const auto& column) {
             return std::holds_alternative<protocol::VarcharColumn>(column);
@@ -109,9 +107,92 @@ struct RemotePageStream::State {
             throw duckdb::OutOfMemoryException("Trino RemoteSource row exceeds the vector byte budget");
         }
         write_projection_chunk(reinterpret_cast<duckdb_data_chunk>(&output), columns, position, count);
-        position += count;
-        work.chunk += elapsed(chunk_started);
-        work.rows += count;
+        batch.position += count;
+        return count;
+    }
+
+    // 在锁内领取页并预留位置数。未交付的剩余行继续占用原页的全部额度。
+    void read(duckdb::TableFunctionInput& input, duckdb::DataChunk& output)
+    {
+        for (;;) {
+            Batch batch;
+            std::string_view page;
+            std::function<void()> wake;
+            std::vector<duckdb::InterruptState> ready;
+            std::unique_lock<std::mutex> lock(mutex);
+            if (!pending.empty()) {
+                batch = std::move(pending.back());
+                pending.pop_back();
+            } else {
+                const bool available = page_index < pages.size();
+                const auto rows = available ? protocol::page_positions(pages[page_index]) : 0;
+                if (!available || rows > protocol::max_page_positions - reserved_rows) {
+                    if (!available && complete) return;
+                    if (!input.interrupt_state || input.results_execution_mode != duckdb::AsyncResultsExecutionMode::TASK_EXECUTOR) {
+                        throw duckdb::InternalException("RemoteSource requires asynchronous DuckDB execution");
+                    }
+                    waiters.push_back(*input.interrupt_state);
+                    work.peak_waiters = std::max(work.peak_waiters, waiters.size());
+                    input.async_result = duckdb::AsyncResultType::BLOCKED;
+                    if (needs_input()) wake.swap(input_needed);
+                    lock.unlock();
+                    if (wake) wake();
+                    return;
+                }
+                page = pages[page_index++];
+                batch.rows = rows;
+                reserved_rows += rows;
+            }
+            work.peak_readers = std::max(work.peak_readers, ++readers);
+            lock.unlock();
+
+            RemotePageWork delta;
+            try {
+                if (!page.empty()) {
+                    const auto started = Clock::now();
+                    batch.columns = projection ? projection->decode(page) : protocol::decode_projection(page);
+                    protocol::require_projection_layout(batch.columns, layout);
+                    delta.decode = elapsed(started);
+                    ++delta.pages;
+                }
+                if (batch.rows) {
+                    const auto started = Clock::now();
+                    delta.rows = copy_chunk(batch, output);
+                    delta.chunk = elapsed(started);
+                }
+            } catch (...) {
+                // 由 DuckDB 传播原始错误。禁止后续输入覆盖尚在读取的响应体。
+                lock.lock();
+                --readers;
+                complete = true;
+                throw;
+            }
+
+            // 列存储先于额度释放，避免新读者在前一页析构前重复使用同一份预算。
+            if (batch.position == batch.rows) batch.columns.clear();
+            lock.lock();
+            work += delta;
+            --readers;
+            if (batch.position < batch.rows) {
+                pending.push_back(std::move(batch));
+            } else {
+                reserved_rows -= batch.rows;
+            }
+            if (readers == 0 && pending.empty() && page_index == pages.size()) {
+                // 最后一份借用视图已复制完毕，才可释放 HTTP body 或让本地扫描推进。
+                pages.clear();
+                std::string{}.swap(body);
+                page_index = 0;
+                if (complete) ready.swap(waiters);
+                else if (needs_input()) wake.swap(input_needed);
+            } else if (!waiters.empty() && (!pending.empty() || page_index < pages.size())) {
+                take_waiters(ready, 1);
+            }
+            lock.unlock();
+            for (auto& waiter : ready) waiter.Callback();
+            if (wake) wake();
+            if (delta.rows) return;
+        }
     }
 
     const std::vector<protocol::BlockType> layout;
@@ -119,10 +200,10 @@ struct RemotePageStream::State {
     std::string body;
     std::vector<std::string_view> pages;
     const protocol::PageProjection* projection = nullptr;
-    protocol::ProjectionPage columns;
+    std::vector<Batch> pending;
     std::size_t page_index = 0;
-    std::size_t row_count = 0;
-    std::size_t position = 0;
+    std::size_t readers = 0;
+    std::size_t reserved_rows = 0;
     std::vector<duckdb::InterruptState> waiters;
     std::function<void()> input_needed;
     bool parallel = false;
@@ -153,9 +234,9 @@ struct ConnectionSource : duckdb::ClientContextState {
     std::shared_ptr<RemotePageStream::State> input;
 };
 
-// 无序 Join 和最终聚合允许两个 PipelineTask 轮流领取不同的 chunk。实际宽度仍受 DuckDB 线程和下游算子限制。
+// 无序输入由 DuckDB 按调度器线程数和下游算子决定并行度，通道另外约束在途页的展开量。
 struct ParallelSource : duckdb::GlobalTableFunctionState {
-    duckdb::idx_t MaxThreads() const override { return 2; }
+    duckdb::idx_t MaxThreads() const override { return MAX_THREADS; }
 };
 
 // 有序输入和本地扫描沿用单任务约束。
@@ -224,7 +305,7 @@ RemotePageStream::~RemotePageStream()
 bool RemotePageStream::waiting() const
 {
     const std::lock_guard<std::mutex> lock(state_->mutex);
-    return !state_->waiters.empty();
+    return state_->needs_input();
 }
 
 // 重新检查 waiter 和安装回调在同一把锁下完成，覆盖 step 返回到定时作业入队之间的通知窗口。
@@ -233,7 +314,7 @@ void RemotePageStream::wake_on_input(std::function<void()> wake)
     {
         const std::lock_guard<std::mutex> lock(state_->mutex);
         if (state_->complete) return;
-        if (state_->waiters.empty()) {
+        if (!state_->needs_input()) {
             state_->input_needed = std::move(wake);
             return;
         }
@@ -264,7 +345,7 @@ void RemotePageStream::push(std::string body, std::uint64_t page_count, const pr
     std::vector<duckdb::InterruptState> waiters;
     {
         const std::lock_guard<std::mutex> lock(state_->mutex);
-        if (state_->waiters.empty() || state_->complete) {
+        if (!state_->needs_input()) {
             throw std::logic_error("RemoteSource input is not waiting for a response");
         }
         state_->body = std::move(body);
@@ -275,7 +356,7 @@ void RemotePageStream::push(std::string body, std::uint64_t page_count, const pr
             throw std::runtime_error("Trino RemoteSource token differs from the page count");
         }
         state_->work.framing += elapsed(framing_started);
-        waiters.swap(state_->waiters);
+        state_->take_waiters(waiters, state_->pages.size());
     }
     for (auto& waiter : waiters) waiter.Callback();
 }
@@ -301,13 +382,12 @@ void RemotePageStream::push(iceberg::ProjectedRows rows)
     std::vector<duckdb::InterruptState> waiters;
     {
         const std::lock_guard<std::mutex> lock(state_->mutex);
-        if (state_->waiters.empty() || state_->complete || rows.count == 0) {
+        if (!state_->needs_input() || rows.count == 0) {
             throw std::logic_error("DuckDB source cannot accept the local batch");
         }
-        state_->columns = std::move(rows.columns);
-        state_->row_count = rows.count;
-        state_->position = 0;
-        waiters.swap(state_->waiters);
+        state_->pending.push_back({std::move(rows.columns), rows.count, 0});
+        state_->reserved_rows = rows.count;
+        state_->take_waiters(waiters, 1);
     }
     for (auto& waiter : waiters) waiter.Callback();
 }

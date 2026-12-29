@@ -950,6 +950,7 @@ std::string exchange_timing(const task::ScanTiming& timing, const TaskWire& wire
     const auto& work = timing.remote_page_work;
     json << "],\"duckdb_work\":{\"remote_pages_decoded\":" << work.pages << ",\"input_rows\":" << work.rows
          << ",\"peak_waiters\":" << work.peak_waiters
+         << ",\"peak_readers\":" << work.peak_readers
          << ",\"page_framing_ns\":" << work.framing.count() << ",\"page_decode_ns\":" << work.decode.count()
          << ",\"input_chunk_ns\":" << work.chunk.count() << ",\"join_step_ns\":" << timing.join_step.count() << "}}";
     return json.str();

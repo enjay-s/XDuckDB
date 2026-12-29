@@ -277,7 +277,7 @@ Join 用例设置 `join_distribution_type=PARTITIONED`，要求三个 Stage、�
 
 每进程默认使用两个计算线程和四个远端取页线程。每个 Task 最多有一个待推进作业和一份远端结果待处理，任一时刻由一个执行者推进。HASH Task 将 1 MiB 未确认输出页预算平分给已声明的分区，各分区独立读取、确认和关闭。HTTP 线程数为活跃 Task 上限的一半，向下取整后限制在 8～32，默认 8。Task 锁等待与长轮询共享其中除 4 个预留线程外的名额，Task 更新还可使用一个预留名额。HTTP 线程超过 8 个时，未就绪的结果页最多等待 10 毫秒，避免空分区长时间占住取页线程。默认池的结果页和所有状态长轮询仍最多等待 200 毫秒。执行锁繁忙时，已登记 Task 的状态和详情查询可返回上次发布的同版本快照。结果 GET 等不到锁时返回同 token 的未完成空页。Task 更新、确认和取消在用完等待额度时返回 503。结果缓冲关闭在处理完成后返回 204。每进程默认最多准入 16 个活跃 Task，登记表总上限为 4096 条。超过容量的新 TaskUpdate 返回 503。Task 结束时释放 DuckDB 连接及执行缓冲，保留状态与各分区 token。过期五分钟的终态在新任务准入时回收。先到的结果请求最多预留 128 个尚未创建的 Task 实例。
 
-流式 Join 和远端 FINAL 聚合的无序输入最多允许两个 DuckDB PipelineTask 并行消费，实际数量受 `XDUCKDB_DUCKDB_THREADS` 和下游算子限制。读取者在锁内领取互不重复的数据批次，随后各自执行计算。输入到达或结束时唤醒该通道的全部等待者。窗口计算保留单读取者。状态请求先于 Task 登记到达时，可借用共享等待名额等待最多 25 毫秒，超时仍返回 503。
+流式 Join 和远端 FINAL 聚合的无序输入由 DuckDB 按 `XDUCKDB_DUCKDB_THREADS` 和下游算子决定读取并行度。每个通道按可用页数唤醒读取者，封口时唤醒所有等待者。读取者在锁内领取页，在锁外解码和写入向量。同一通道在途远端页合计最多 65,536 行，最后一个读取者交付完毕才释放响应体。窗口计算保留单读取者。状态请求先于 Task 登记到达时，可借用共享等待名额等待最多 25 毫秒，超时仍返回 503。
 
 DuckDB 后台线程在流式 Join、远端聚合或窗口计算中需要下一批输入时，会通知计算线程提前执行已排队的 Task。多路输入共用一次唤醒。若 DuckDB 直接产出结果或结束，没有新的输入请求，计算线程在 2 毫秒后重试。缺少 split 或预取尚未返回时，已挂起的输入不会反复触发调度。
 
@@ -291,7 +291,7 @@ DuckDB 后台线程在流式 Join、远端聚合或窗口计算中需要下一�
 
 每条输入还记录 `accepted_bytes` 和 `accepted_pages`。固定输出的 `partition_acknowledgements` 记录每分区经显式 ACK 或下一次 GET 确认释放的字节，以及首末确认时刻。两侧字节都按序列化 Page 计算，扣除 HTTP 响应中的 16 字节共用帧头。重复 token、关闭缓冲和取消丢弃的数据不增加确认量。广播和 ARBITRARY 输出的确认数组为空。
 
-`duckdb_work` 记录流式输入的累计处理量。`peak_waiters` 是单通道同时等待输入的 PipelineTask 数量峰值，不代表活跃 CPU 核数。`page_framing_ns` 统计响应帧切分和校验，`page_decode_ns` 统计序列化 Page 解码及列布局检查，`input_chunk_ns` 统计展开字节预算检查与 DataChunk 写入。`remote_pages_decoded` 是成功解码的远端页数，`input_rows` 包含经同一表函数交付的本地批次与远端行。`join_step_ns` 是流式 Join 的 `QueryPipeline::step()` 累计墙钟，包含该调用内的输入解码和 DataChunk 写入，不应与两项相加。多路广播临时表的物化不经过这些输入计数。旧 Worker 的响应可以省略整个 `duckdb_work`。
+`duckdb_work` 记录流式输入的累计处理量。`peak_waiters` 是单通道同时等待输入或解码额度的 PipelineTask 数量峰值。`peak_readers` 是同时领取到页且尚未写完向量的读取者峰值，两者均不代表活跃 CPU 核数。`page_framing_ns` 统计响应帧切分和校验，`page_decode_ns` 统计序列化 Page 解码及列布局检查，`input_chunk_ns` 统计展开字节预算检查与 DataChunk 写入。`remote_pages_decoded` 是成功解码的远端页数，`input_rows` 包含经同一表函数交付的本地批次与远端行。`join_step_ns` 是流式 Join 的 `QueryPipeline::step()` 累计墙钟，包含该调用内的输入解码和 DataChunk 写入，不应与两项相加。多路广播临时表的物化不经过这些输入计数。旧 Worker 的响应可以省略整个 `duckdb_work`。
 
 ### DuckDB 内存、溢写和 I/O 配置
 

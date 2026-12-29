@@ -1295,6 +1295,35 @@ void final_aggregation_pipeline(duckdb_connection connection)
         require(finished && parallel.input().work().pages == 6, "Parallel EOS did not drain");
         require(std::find(seen.begin(), seen.end(), false) == seen.end(), "Parallel readers lost a row");
     }
+    // 四个读取者共享一页的展开额度。两张满页不能同时解码，封口早于最后一批读完也必须唤醒所有任务。
+    query(connection, "SET threads = 4");
+    {
+        RemoteQueryPipeline bounded(connection, "SELECT count(*), count(c0) FROM xduckdb_remote_pages(0)",
+                                    {bigint}, {bigint, bigint}, true);
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+        while (bounded.input().work().peak_waiters < 4 && std::chrono::steady_clock::now() < deadline) {
+            bounded.step();
+            std::this_thread::yield();
+        }
+        require(bounded.input().work().peak_waiters == 4, "RemoteSource did not use the configured thread count");
+        const auto page = encode_projection({BigintColumn(max_page_positions)}, max_page_positions);
+        bounded.input().push(frame_serialized_pages({page, page}), 2);
+        bounded.input().finish();
+        bool finished = false;
+        std::size_t outputs = 0;
+        while (!finished && std::chrono::steady_clock::now() < deadline) {
+            const auto status = bounded.step();
+            if (status == Status::output) {
+                const auto result = bounded.output();
+                require(result.count == 1 && std::get<BigintColumn>(result.columns.at(0)).at(0) == 2 * max_page_positions &&
+                            std::get<BigintColumn>(result.columns.at(1)).at(0) == 0, "Parallel decode lost NULL rows");
+                ++outputs;
+            }
+            finished = status == Status::finished;
+        }
+        require(finished && outputs == 1 && bounded.input().work().peak_readers == 1 &&
+                    bounded.input().retained_page_bytes() == 0, "Parallel decode exceeded the shared page budget");
+    }
     query(connection, "SET threads = 1");
 }
 

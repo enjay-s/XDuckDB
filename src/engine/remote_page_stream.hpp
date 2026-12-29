@@ -17,6 +17,8 @@ struct RemotePageWork {
     std::uint64_t rows = 0;
     // 同一路输入同时挂起的 PipelineTask 峰值，不等同于 CPU 占用。
     std::size_t peak_waiters = 0;
+    // 同一通道已领取、尚未写完 DataChunk 的读取者峰值。
+    std::size_t peak_readers = 0;
 
     RemotePageWork& operator+=(const RemotePageWork& other)
     {
@@ -26,6 +28,7 @@ struct RemotePageWork {
         pages += other.pages;
         rows += other.rows;
         peak_waiters = std::max(peak_waiters, other.peak_waiters);
+        peak_readers = std::max(peak_readers, other.peak_readers);
         return *this;
     }
 };

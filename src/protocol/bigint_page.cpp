@@ -13,7 +13,7 @@ namespace xduckdb::protocol {
 namespace {
 
 constexpr std::string_view encoding_name = "LONG_ARRAY";
-constexpr std::size_t max_positions = 65536;
+constexpr std::size_t max_positions = max_page_positions;
 constexpr std::size_t max_response_bytes = 32 * 1024 * 1024;
 constexpr std::uint32_t pages_magic = 0xfea4f001;
 constexpr std::uint64_t no_checksum = 0x0123456789abcdef;
@@ -556,6 +556,12 @@ BigintPage decode_bigint_columns(std::string_view bytes)
         throw std::invalid_argument("Unexpected bytes after Trino BIGINT columns");
     }
     return columns;
+}
+
+// 取页和完整解码共用页头校验，拒绝越界的行数和列数。
+std::size_t page_positions(std::string_view bytes)
+{
+    return read_page_header(bytes).positions;
 }
 
 // 解码完整投影 Page，支持 BIGINT、INT、INT128、BYTE、BOOLEAN 和 VARCHAR Block。

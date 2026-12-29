@@ -50,6 +50,10 @@ BigintColumn decode_bigint_page(std::string_view bytes);
 std::string encode_bigint_columns(const BigintPage& columns);
 // 将多类型列编码为一个 Trino Page；positions 是各列共同的行数。
 std::string encode_projection(const std::vector<ProjectionColumn>& columns, std::size_t positions);
+// 同一输入的并行解码共享单页位置上限，防止字典或 RLE 展开量随线程数翻倍。
+inline constexpr std::size_t max_page_positions = 65536;
+// 校验页头并返回行数，不解码列或持有输入视图。
+std::size_t page_positions(std::string_view bytes);
 // 字符串视图在输入序列化 Page 的内存释放前有效；调用方不得缓存到响应体之外。
 ProjectionPage decode_projection(std::string_view bytes);
 // 校验解码后的物理 Block 顺序与计划声明的布局完全一致。
