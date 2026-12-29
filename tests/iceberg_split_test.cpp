@@ -1254,8 +1254,8 @@ void final_aggregation_pipeline(duckdb_connection connection)
     // 同时停住两个 reader，再分批投递。多次封口不得重复回调或遗漏挂起任务。
     query(connection, "SET threads = 2");
     for (const bool cancel : {true, false}) {
-        RemoteQueryPipeline parallel(connection, "SELECT count(*), min(c0), max(c0) FROM xduckdb_remote_pages(0)",
-                                     {bigint}, {bigint, bigint, bigint}, true);
+        RemoteQueryPipeline parallel(connection, "SELECT c0, count(*) FROM xduckdb_remote_pages(0) GROUP BY c0",
+                                     {bigint}, {bigint, bigint}, true);
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
         while (parallel.input().work().peak_waiters < 2 && std::chrono::steady_clock::now() < deadline) {
             parallel.step();
@@ -1263,29 +1263,37 @@ void final_aggregation_pipeline(duckdb_connection connection)
         }
         require(parallel.input().work().peak_waiters == 2, "RemoteSource did not park two PipelineTasks");
         if (cancel) continue;
+        // 每行一个连续编号，防止重复一页、漏掉另一页时总数仍然正确。
+        const auto page = [](int index) {
+            BigintColumn values(1024);
+            for (int row = 0; row < 1024; ++row) values[row] = index * 1024 + row;
+            return encode_projection({values}, values.size());
+        };
         for (int batch = 0; batch < 3; ++batch) {
-            const auto page = encode_projection({BigintColumn(1024, batch)}, 1024);
             while (!parallel.input().waiting() && std::chrono::steady_clock::now() < deadline) parallel.step();
-            parallel.input().push(frame_serialized_pages({page, page}), 2);
+            parallel.input().push(frame_serialized_pages({page(batch * 2), page(batch * 2 + 1)}), 2);
         }
         while (!parallel.input().waiting() && std::chrono::steady_clock::now() < deadline) parallel.step();
         parallel.input().finish();
         parallel.input().finish();
         bool finished = false;
-        std::size_t outputs = 0;
+        std::vector<bool> seen(6144);
         while (!finished && std::chrono::steady_clock::now() < deadline) {
             const auto status = parallel.step();
             if (status == Status::output) {
                 const auto result = parallel.output();
-                require(result.count == 1 && std::get<BigintColumn>(result.columns.at(0)).at(0) == 6144 &&
-                            std::get<BigintColumn>(result.columns.at(1)).at(0) == 0 &&
-                            std::get<BigintColumn>(result.columns.at(2)).at(0) == 2,
-                        "Parallel readers lost or duplicated rows");
-                ++outputs;
+                const auto& ids = std::get<BigintColumn>(result.columns.at(0));
+                const auto& counts = std::get<BigintColumn>(result.columns.at(1));
+                for (std::size_t row = 0; row < result.count; ++row) {
+                    const auto id = ids.at(row).value();
+                    require(counts.at(row) == 1 && !seen.at(id), "Parallel readers duplicated a row");
+                    seen.at(id) = true;
+                }
             }
             finished = status == Status::finished;
         }
-        require(finished && outputs == 1 && parallel.input().work().pages == 6, "Parallel EOS did not drain");
+        require(finished && parallel.input().work().pages == 6, "Parallel EOS did not drain");
+        require(std::find(seen.begin(), seen.end(), false) == seen.end(), "Parallel readers lost a row");
     }
     query(connection, "SET threads = 1");
 }
