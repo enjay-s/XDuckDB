@@ -2099,7 +2099,15 @@ def check_node_query_memory(executable, directory):
         submit("overcommit.0.0.0", "FLUSHING",
                {"query_max_memory_per_node": "0B", "resource_overcommit": "true"})
         call("DELETE", "/v1/task/overcommit.0.0.0")
-        submit("zero.0.0.0", "FAILED", {"query_max_memory_per_node": "0B"})
+        failed = submit("zero.0.0.0", "FAILED", {"query_max_memory_per_node": "0B"})
+        # 广播生产者可能在另一消费者第一次取页前已超限，不能让未知分区覆盖上游错误。
+        late = "/v1/task/zero.0.0.0/results/1/"
+        code, result, body = fetch(port, "GET", late + "0", headers=headers)
+        require(code == 204 and not body and result["x-trino-task-failed"] == "true" and
+                result["x-trino-task-instance-id"] == str(failed["taskInstanceId"]) and
+                result["x-trino-page-end-sequence-id"] == "0", f"Late broadcast lost producer failure: {code}")
+        require(fetch(port, "GET", late + "1", headers=headers)[0] == 404,
+                "A late failure response must not create a broadcast consumer")
         _, pool = call("GET", "/v1/memory")
         require(pool["pool"]["reservedBytes"] == 0 and not pool["pool"]["taskMemoryReservations"],
                 "Per-node limit test left memory reserved")

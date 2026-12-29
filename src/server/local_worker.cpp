@@ -1466,6 +1466,14 @@ int serve_local(duckdb_database database, std::string catalog_id,
             return;
         }
         if (!task->scan.has_buffer(buffer)) {
+            // 广播超限后已禁止新增消费者。晚到的首个 GET 仍须按实例读取失败状态，
+            // 否则 404 会覆盖原始资源错误。这里不登记消费者，也不推进 token。
+            if (node && token == 0 && task->scan.state() == ScanState::failed &&
+                !task->scan.resource_failure().empty() && std::string_view(task->scan.output_buffer_type()) == "BROADCAST") {
+                set_result_headers(response, task->instance_id, token, token, true, true);
+                response.status = 204;
+                return;
+            }
             response.status = 404;
             return;
         }
